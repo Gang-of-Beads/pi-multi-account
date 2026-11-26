@@ -127,6 +127,20 @@ upstream 429 stays a 429 with its `Retry-After` rather than turning into a 502.
 Once content has been sent, failure ends that stream; it never silently replays on another account.
 Aborts propagate upstream and release admission reservations.
 
+Two options change how a route fails over; both are off unless set in `pi-multi-account-routes.json`:
+
+| Option | Effect |
+| --- | --- |
+| `"retry429": 3` | A target that answers 429 is tried again up to that many times (0-5) before the route moves on. The wait is the vendor's `Retry-After`, capped at 15 s, otherwise 1 s, 2 s, 4 s. A burst clears; an exhausted window does not, and then the next target takes over a few seconds later. |
+| `"translate": "lossy"` | Translation drops what the other protocol has no place for instead of refusing the request: a vendor's signature on its own thinking (the words stay), redacted or encrypted reasoning, vendor-only request fields such as `metadata` or extra keys inside `thinking`. Needed when the targets of one route speak different protocols and a client with thinking turned on talks to it: without it the second vendor cannot take over a conversation the first one started. Forced tool choices, native server tools, remote images and stateful Responses are still refused. |
+
+A target that cannot take a request in its protocol (`unsupported_translation`) is passed over like a failed one: the
+next target gets the request, and only when none is left does the caller get that 400.
+The same holds for a translated target that answers 400, 413 or 422 itself: it refused the translation, or its own
+limits (a conversation that fits the native target's context window can be too long for this one). A native target's
+400 is still the caller's and ends the request. A Messages `system` message between turns is translated like the chat
+protocol's system/developer message.
+
 Routes are re-read for each HTTP request. Changes affect new calls; in-flight calls keep their
 snapshot. Invalid configuration fails closed and is not overwritten as an empty configuration.
 Legacy Anthropic `/pool-*` commands and stored pool definitions remain compatible; new cross-

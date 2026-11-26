@@ -15,8 +15,37 @@ export interface Route {
 	id: string;
 	mode: "order" | "rotate" | "weighted" | "usage";
 	targets: Target[];
-	translate?: boolean;
+	/**
+	 * false: a target must speak the caller's wire protocol. true (default): translate, and refuse what cannot be
+	 * carried over exactly. "lossy": translate and drop what the other protocol has no place for (a provider's
+	 * signature on its own thinking, vendor-only request fields), so a failover target can take over a conversation
+	 * another vendor started. The reply is still complete; only the dropped inputs are lost.
+	 */
+	translate?: boolean | "lossy";
+	/** Attempts on the same target after a 429 before the route moves on (0-5, default 0). */
+	retry429?: number;
 }
+/** Base of the 429 backoff; an env override keeps the tests from sleeping for seconds. */
+const RETRY_BASE_MS = (): number => {
+	const v = Number(process.env.PI_MULTI_ACCOUNT_RETRY_BASE_MS);
+	return Number.isFinite(v) && v >= 0 ? v : 1000;
+};
+/** Wait before retry number `attempt` (1-based) of a rate-limited target: the vendor's Retry-After, capped, or 1s/2s/4s… */
+export const retry429Delay = (attempt: number, retryAfterSeconds?: number): number =>
+	Math.min(15_000, retryAfterSeconds && retryAfterSeconds > 0 ? retryAfterSeconds * 1000 : RETRY_BASE_MS() * 2 ** (attempt - 1));
+export const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
+	new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(signal.reason);
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", abort);
+			resolve();
+		}, ms);
+		const abort = () => {
+			clearTimeout(timer);
+			reject(signal?.reason);
+		};
+		signal?.addEventListener("abort", abort, { once: true });
+	});
 export interface RoutesFile {
 	version: 1;
 	routes: Route[];
@@ -45,7 +74,8 @@ export function validateRoutes(value: unknown): RoutesFile {
 			!Array.isArray(r.targets) ||
 			!r.targets.length ||
 			r.targets.length > 100 ||
-			(r.translate !== undefined && typeof r.translate !== "boolean")
+			(r.translate !== undefined && typeof r.translate !== "boolean" && r.translate !== "lossy") ||
+			(r.retry429 !== undefined && (!Number.isSafeInteger(r.retry429) || (r.retry429 as number) < 0 || (r.retry429 as number) > 5))
 		)
 			throw new Error("Invalid or duplicate route");
 		names.add(r.id);
@@ -173,6 +203,7 @@ export class RouteRouter {
 					} catch {
 						continue;
 					}
+					for (let attempt = 0; ; attempt++) {
 					let status: number | undefined;
 					let committed = false;
 					const held: AssistantMessageEvent[] = [];
@@ -218,6 +249,10 @@ export class RouteRouter {
 							output.end();
 							return;
 						}
+					}
+					// a rate limit is often a burst: the same target gets its retries before the route gives it up
+					if (status !== 429 || attempt >= (route.retry429 ?? 0)) break;
+					await sleep(retry429Delay(attempt + 1), options.signal);
 					}
 				}
 				throw new Error(last?.errorMessage ?? `Route ${route.id} exhausted its targets`);

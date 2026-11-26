@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Routes: `retry429` (0-5) retries a rate-limited target before the route moves on, honouring `Retry-After` up to 15 s.
+- Routes: `translate: "lossy"` lets a target of another protocol take over a conversation that carries signed thinking or
+  vendor-only request fields; exact translation (`true`) is unchanged.
+- Gateway: a target that cannot take a request in its protocol is skipped instead of ending the request. A Messages
+  client with adaptive thinking in front of a route whose first target was Codex got a 400 for every request, though the
+  second target was native and free (Letta, 2026-11-26).
+- Gateway: a translated target's own 400/413/422 moves on to the next target; a native target's still ends the request.
+- Translation: a Messages `system` message between turns is carried over instead of being refused as an invalid role.
+
 ## 1.1.1
 
 - Fix the abort self-check asserting a rejection that a fast runner can miss.

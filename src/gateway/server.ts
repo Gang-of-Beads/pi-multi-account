@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { randomUUID, createHash } from "node:crypto";
 import { join } from "node:path";
 import type { PmaEngine, ResolvedTarget } from "../core/engine.ts";
-import { readRoutes, RouteRouter, retryable, targetId, type Route } from "../core/routes.ts";
+import { readRoutes, RouteRouter, retry429Delay, retryable, sleep, targetId, type Route } from "../core/routes.ts";
 import { updateJson, record } from "../core/storage.ts";
 import { authenticate, GatewayError, GatewayUsage, permits } from "./access.ts";
 import { decodeRequest, encodeResponse, ProtocolEncoder, protocolOf, type Protocol } from "./protocols.ts";
@@ -235,16 +235,24 @@ export async function startGateway(
 			// Reserve a conservative byte-based input upper bound and the model's full output ceiling.
 			reservation = Buffer.byteLength(JSON.stringify(body)) + outputLimit;
 			finish = usage.reserve(key, reservation);
-			let lastFailure: UpstreamFailure | undefined;
-			for (const target of targets) {
+			let lastFailure: GatewayError | undefined;
+			const retries429 = route.retry429 ?? 0;
+			for (let index = 0, attempt = 0; index < targets.length; ) {
+				const target = targets[index];
+				const next = () => {
+					index++;
+					attempt = 0;
+				};
 				signal.throwIfAborted();
 				let resolved: ResolvedTarget;
 				try {
 					resolved = engine.resolve(target);
 				} catch {
+					next();
 					continue;
 				}
 				chosen = targetId({ provider: resolved.provider, account: resolved.account, model: resolved.model.id });
+				let translated = false;
 				try {
 					const native = resolved.model.api !== "azure-openai-responses" && protocolOf(resolved.model.api) === proto;
 					if (native) {
@@ -258,7 +266,8 @@ export async function startGateway(
 					} else {
 						if (route.translate === false)
 							throw new GatewayError(400, "Cross-protocol translation is disabled on this route", "unsupported_translation");
-						const decoded = decodeRequest(proto, body, resolved.model);
+						translated = true;
+						const decoded = decodeRequest(proto, body, resolved.model, route.translate === "lossy");
 						const encoder = new ProtocolEncoder(
 							proto,
 							routeName,
@@ -309,10 +318,37 @@ export async function startGateway(
 					res.end();
 					return;
 				} catch (error) {
-					lastFailure = error instanceof UpstreamFailure ? error : new UpstreamFailure(undefined);
 					if (res.headersSent || signal.aborted) throw error;
+					// This target cannot take the request in its protocol: that is a fact about the target, found before
+					// anything was sent, so the next one gets its turn. With no target left, the caller sees this reason.
+					if (error instanceof GatewayError && !(error instanceof UpstreamFailure) && error.code === "unsupported_translation") {
+						lastFailure = error;
+						next();
+						continue;
+					}
+					// A translated target that refuses the request (400/413/422) refuses the translation, or its own smaller
+					// limits: a conversation that fits the native target's window can be too long for this one. That is no
+					// verdict on the caller's request, so the next target decides. A native target's 400 is the caller's.
+					if (
+						translated &&
+						index < targets.length - 1 &&
+						((error instanceof UpstreamFailure && [400, 413, 422].includes(error.upstreamStatus ?? 0)) ||
+							(error instanceof GatewayError && !(error instanceof UpstreamFailure) && error.status === 400))
+					) {
+						lastFailure = error;
+						next();
+						continue;
+					}
+					lastFailure = error instanceof UpstreamFailure ? error : new UpstreamFailure(undefined);
 					if (error instanceof GatewayError && !(error instanceof UpstreamFailure)) throw error;
 					if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus)) throw error;
+					// a rate limit is often a burst: the same target gets its retries before the route gives it up
+					if (error instanceof UpstreamFailure && error.upstreamStatus === 429 && attempt < retries429) {
+						attempt++;
+						await sleep(retry429Delay(attempt, error.retryAfter), signal);
+						continue;
+					}
+					next();
 				}
 			}
 			throw lastFailure ?? new UpstreamFailure(undefined, "All route targets failed before output");
