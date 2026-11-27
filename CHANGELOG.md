@@ -14,7 +14,9 @@
   the first Anthropic turn after a lossy failover was refused with a 400 on every retry.
 - Gateway: a 429 with a long window (Retry-After or "try again in ~N min" over a minute) is not retried and the target
   rests until the window ends; a target still limited after `retry429` rests five minutes. Resting targets are tried last.
-- Gateway: the vendor's reason for a refusal and why a target was passed over go to the service log (never to the caller).
+- Gateway: the vendor's reason for a refusal and why a target was passed over go to the service log.
+- Gateway: a refused request (400/413/422) carries the vendor's own error type and message, taken only from its JSON error
+  object, so a client can act on it (Letta compacts on "prompt is too long"; with a bare "HTTP 400" it failed every turn).
 
 ## 1.1.1
 

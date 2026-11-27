@@ -226,6 +226,27 @@ export async function nativeRequest(
 	return response;
 }
 
+/**
+ * The vendor's own error type and message for a refused request (400/413/422), when its body is the vendor's JSON error.
+ * A client acts on it: Letta compacts and retries when the message says "prompt is too long", and with only "HTTP 400"
+ * the main conversation failed every turn at 1,001,055 tokens (2026-11-27). Anything else in the body stays out, and so
+ * do bodies that are not a vendor error object; key-like strings are masked.
+ */
+export function vendorReason(status: number, body: string): string {
+	if (![400, 413, 422].includes(status) || !body) return "";
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(body);
+	} catch {
+		return "";
+	}
+	const e = record(parsed) && record(parsed.error) ? parsed.error : record(parsed) ? parsed : undefined;
+	const message = e && typeof e.message === "string" ? e.message : "";
+	if (!message) return "";
+	const type = e && typeof e.type === "string" ? `${e.type}: ` : "";
+	return `: ${(type + message).replace(/\b(sk|pk|rk|sess|pmak)[-_][A-Za-z0-9_-]{8,}|Bearer\s+\S+/g, "[redacted]").slice(0, 300)}`;
+}
+
 export async function relayNative(
 	response: Response,
 	options: { streaming: boolean; signal: AbortSignal; commit: (sse: boolean) => void; write: (chunk: Uint8Array) => Promise<void> },
@@ -244,7 +265,7 @@ export async function relayNative(
 		const seconds = retry ? Number(retry) || Math.ceil((Date.parse(retry) - Date.now()) / 1000) : undefined;
 		throw new UpstreamFailure(
 			response.status,
-			"Upstream request failed",
+			`Upstream request failed${vendorReason(response.status, reason)}`,
 			seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? seconds : undefined,
 		);
 	}

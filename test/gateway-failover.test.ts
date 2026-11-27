@@ -14,7 +14,7 @@ import { PmaEngine } from "../src/core/engine.ts";
 import { retry429Delay, saveRoute, validateRoutes, type Route } from "../src/core/routes.ts";
 import { createCallerKey } from "../src/gateway/access.ts";
 import { decodeRequest } from "../src/gateway/protocols.ts";
-import { anthropicToolIds } from "../src/gateway/native.ts";
+import { anthropicToolIds, vendorReason } from "../src/gateway/native.ts";
 import { restingTargets, startGateway } from "../src/gateway/server.ts";
 process.env.PI_OFFLINE = "1";
 process.env.PI_MULTI_ACCOUNT_LOG = "0";
@@ -154,6 +154,14 @@ function provider(id: string, api: "openai-responses" | "openai-completions"): P
 	assert.equal(a.content[0].id, "call_ab12_fc_cd34");
 	assert.equal(u.content[0].tool_use_id, a.content[0].id, "a rewritten id still pairs with its result");
 	assert.equal(a.content[1].id, "toolu_ok-1", "a valid id is untouched");
+}
+// --- the vendor's reason reaches the client, so it can compact on an overflow -----------------------------------
+{
+	const body = JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "prompt is too long: 1001055 tokens > 1000000 maximum" } });
+	assert.equal(vendorReason(400, body), ": invalid_request_error: prompt is too long: 1001055 tokens > 1000000 maximum");
+	assert.equal(vendorReason(400, "fixture-upstream-token"), "", "a body that is not the vendor's error object stays out");
+	assert.equal(vendorReason(429, body), "", "only refusals of the request itself");
+	assert.equal(vendorReason(400, JSON.stringify({ error: { message: "bad key sk-ant-abcdefghijkl123 here" } })).includes("sk-ant"), false);
 }
 // --- the route file ---------------------------------------------------------------------------------------------
 {
