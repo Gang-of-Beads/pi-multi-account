@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Providers: a defined model may carry `compat` (pi-ai OpenAI-compatible settings), so a vLLM/SGLang server gets its
+  thinking switch, e.g. `{"thinkingFormat": "chat-template", "chatTemplateKwargs": {"thinking": true, "reasoning_effort": "max"}}`.
+  Without it a translated request sent only `reasoning_effort`, which such a server ignores.
 - Routes: `retry429` (0-5) retries a rate-limited target before the route moves on, honouring `Retry-After` up to 15 s.
 - Routes: `translate: "lossy"` lets a target of another protocol take over a conversation that carries signed thinking or
   vendor-only request fields; exact translation (`true`) is unchanged.

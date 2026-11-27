@@ -41,6 +41,8 @@ export interface DefinedModel {
 	maxTokens?: number;
 	reasoning?: boolean;
 	input?: ("text" | "image")[];
+	/** pi-ai OpenAI-compatible settings, e.g. thinkingFormat "chat-template" + chatTemplateKwargs for a vLLM/SGLang server. */
+	compat?: Record<string, unknown>;
 }
 
 /** How a key reaches the endpoint. A literal key lives in the (0600) definitions file. */
@@ -89,6 +91,8 @@ function checkModel(raw: unknown, index: number): DefinedModel {
 	const input = m["input"] ?? ["text"];
 	if (!Array.isArray(input) || input.length === 0 || input.some((v) => v !== "text" && v !== "image"))
 		fail(`models[${index}].input must be a non-empty list of "text" and "image"`);
+	const compat = m["compat"];
+	if (compat !== undefined && (!compat || typeof compat !== "object" || Array.isArray(compat))) fail(`models[${index}].compat must be an object`);
 	return {
 		id: m["id"].trim(),
 		...(typeof m["name"] === "string" ? { name: m["name"] } : {}),
@@ -96,6 +100,7 @@ function checkModel(raw: unknown, index: number): DefinedModel {
 		maxTokens: maxTokens as number,
 		...(m["reasoning"] === true ? { reasoning: true } : {}),
 		input: input as ("text" | "image")[],
+		...(compat ? { compat: compat as Record<string, unknown> } : {}),
 	};
 }
 
@@ -215,6 +220,7 @@ export function definitionToProvider(definition: ProviderDefinition): Provider {
 				reasoning: m.reasoning === true,
 				contextWindow: m.context ?? 128_000,
 				maxTokens: m.maxTokens ?? 8_192,
+				...(m.compat ? { compat: { ...m.compat } } : {}),
 				...(definition.headers ? { headers: { ...definition.headers } } : {}),
 			}) as Model<Api>,
 	);
