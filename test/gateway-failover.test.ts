@@ -279,6 +279,8 @@ try {
 	hosts.length = 0;
 	r = await post("/v1/responses", { model: "retry", input: "hi" });
 	assert.deepEqual(hosts, ["second.test"], "a resting target is passed over while its window lasts");
+	const until = [...restingTargets.values()][0];
+	assert.ok(until > Date.now() && until <= Date.now() + 30 * 60_000 + 1000, "a long window rests the target 30 minutes at most, then it is looked at again");
 	// every target resting: they are still tried, in order
 	capped = new Set(["first.test", "second.test"]);
 	await post("/v1/responses", { model: "retry", input: "hi" });

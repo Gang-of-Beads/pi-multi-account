@@ -373,8 +373,12 @@ export async function startGateway(
 					if (error instanceof UpstreamFailure && error.upstreamStatus === 429) {
 						const window = error.retryAfter ?? 0;
 						if (window > 60) {
-							resting.set(chosen, Date.now() + window * 1000);   // a cap, not a burst: no retries, rest until it lifts
-							if (process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`rest ${chosen} for ${Math.round(window / 60)} min`);
+							// A cap, not a burst: no retries. Rest at most 30 minutes, then the next request looks again: on
+							// 2026-11-27 a "try again in ~8049 min" was lifted within the hour (the account was reset), and
+							// trusting the window would have parked the route's first target for 5.6 days.
+							resting.set(chosen, Date.now() + Math.min(window, 1800) * 1000);
+							if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
+								console.error(`rest ${chosen} for ${Math.round(Math.min(window, 1800) / 60)} min (vendor said ${Math.round(window / 60)} min)`);
 						} else if (attempt < retries429) {
 							attempt++;
 							await sleep(retry429Delay(attempt, error.retryAfter), signal);

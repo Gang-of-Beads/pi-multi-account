@@ -13,7 +13,7 @@
 - Gateway: tool ids another vendor made (`call_…|fc_…`) are rewritten to Anthropic's pattern on a native Messages request;
   the first Anthropic turn after a lossy failover was refused with a 400 on every retry.
 - Gateway: a 429 with a long window (Retry-After or "try again in ~N min" over a minute) is not retried and the target
-  rests until the window ends; a target still limited after `retry429` rests five minutes. Resting targets are tried last.
+  rests (30 minutes at most, then it is tried again: a cap can be lifted early); a target still limited after `retry429` rests five minutes. Resting targets are tried last.
 - Gateway: the vendor's reason for a refusal and why a target was passed over go to the service log.
 - Gateway: a refused request (400/413/422) carries the vendor's own error type and message, taken only from its JSON error
   object, so a client can act on it (Letta compacts on "prompt is too long"; with a bare "HTTP 400" it failed every turn).
