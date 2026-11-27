@@ -110,6 +110,25 @@ export class SseInspector {
 	}
 }
 
+/**
+ * Anthropic accepts tool ids matching ^[a-zA-Z0-9_-]+$ only. A conversation another vendor answered through a lossy
+ * route carries that vendor's ids (OpenAI Responses: "call_…|fc_…"), and the first turn Anthropic got afterwards was
+ * refused with a 400 on every retry (2026-11-27, Letta). The ids only pair a tool_use with its tool_result inside one
+ * request, so each invalid id is rewritten the same way in both places; valid ids are untouched.
+ */
+export function anthropicToolIds(body: Record<string, unknown>): void {
+	const fix = (id: unknown) => (typeof id === "string" && !/^[a-zA-Z0-9_-]+$/.test(id) ? id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 200) || "tool" : id);
+	if (!Array.isArray(body.messages)) return;
+	for (const m of body.messages) {
+		if (!record(m) || !Array.isArray(m.content)) continue;
+		for (const b of m.content) {
+			if (!record(b)) continue;
+			if ((b.type === "tool_use" || b.type === "server_tool_use") && "id" in b) b.id = fix(b.id);
+			if (b.type === "tool_result" && "tool_use_id" in b) b.tool_use_id = fix(b.tool_use_id);
+		}
+	}
+}
+
 export async function nativeRequest(
 	engine: PmaEngine,
 	target: ResolvedTarget,
@@ -137,6 +156,7 @@ export async function nativeRequest(
 	headers.set("accept", raw.stream === true ? "text/event-stream" : "application/json");
 	let base = auth.baseUrl ?? target.model.baseUrl;
 	let body: Record<string, unknown> = structuredClone({ ...raw, model: target.model.id });
+	if (proto === "messages") anthropicToolIds(body);
 	let path = proto === "messages" ? "/v1/messages" : proto === "chat" ? "/chat/completions" : "/responses";
 	if (target.provider === "xai" && target.model.baseUrl.includes("cli-chat-proxy.grok.com")) {
 		base = "https://cli-chat-proxy.grok.com/v1";
@@ -211,7 +231,15 @@ export async function relayNative(
 	options: { streaming: boolean; signal: AbortSignal; commit: (sse: boolean) => void; write: (chunk: Uint8Array) => Promise<void> },
 ): Promise<MeasuredUsage> {
 	if (!response.ok) {
-		await response.body?.cancel();
+		// The vendor's reason stays out of the caller's reply (it can quote the request), but the operator needs it: a bare
+		// "HTTP 400" left a broken conversation undiagnosable (2026-11-27, a 1M-token context). It goes to the service log.
+		let reason = "";
+		try {
+			reason = (await response.text()).slice(0, 600).replace(/\s+/g, " ");
+		} catch {
+			await response.body?.cancel().catch(() => undefined);
+		}
+		if (reason && process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`upstream ${response.status}: ${reason}`);
 		const retry = response.headers.get("retry-after");
 		const seconds = retry ? Number(retry) || Math.ceil((Date.parse(retry) - Date.now()) / 1000) : undefined;
 		throw new UpstreamFailure(

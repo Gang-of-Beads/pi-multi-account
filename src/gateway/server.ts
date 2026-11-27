@@ -116,6 +116,22 @@ async function write(res: ServerResponse, chunk: string | Uint8Array, signal: Ab
 }
 
 /** Both /gateway start and the standalone CLI call this, with no agent session in the request path. */
+/**
+ * Targets that said "not for a while". A 429 whose window is long (a weekly subscription cap answered "try again in
+ * ~8049 min" on 2026-11-27) is not retried, and the target is passed over until the window ends; a target still 429
+ * after its retries rests five minutes. In memory: a restart forgets, and the first request re-learns it.
+ */
+const resting = new Map<string, number>();
+export const restingTargets = resting;
+function retryAfterSeconds(value: unknown, message = ""): number | undefined {
+	const n = typeof value === "string" ? Number(value) || Math.ceil((Date.parse(value) - Date.now()) / 1000) : typeof value === "number" ? value : NaN;
+	if (Number.isFinite(n) && n > 0) return n;
+	const m = /try again in ~?\s*(\d+(?:\.\d+)?)\s*(s|sec|second|m|min|minute|h|hour)/i.exec(message);
+	if (!m) return undefined;
+	const unit = m[2].toLowerCase();
+	return Number(m[1]) * (unit.startsWith("h") ? 3600 : unit.startsWith("m") ? 60 : 1);
+}
+
 export async function startGateway(
 	engine: PmaEngine,
 	options: GatewayOptions = {},
@@ -222,7 +238,10 @@ export async function startGateway(
 			const session = req.headers["x-session-id"] ?? req.headers["session-id"];
 			if (session !== undefined && (typeof session !== "string" || session.length > 256)) throw new GatewayError(400, "Invalid session id");
 			const sessionId = session ? createHash("sha256").update(`${key.id}\0${session}`).digest("hex") : undefined;
-			const targets = await router.candidates(route, sessionId);
+			const ordered = await router.candidates(route, sessionId);
+			const now = Date.now();
+			// a resting target goes to the back, not away: when every target rests, they are still tried in order
+			const targets = [...ordered.filter((t) => (resting.get(targetId(t)) ?? 0) <= now), ...ordered.filter((t) => (resting.get(targetId(t)) ?? 0) > now)];
 			const outputLimit = Math.max(
 				...targets.map((t) => {
 					try {
@@ -274,18 +293,25 @@ export async function startGateway(
 							record(body.stream_options) && body.stream_options.include_usage === true,
 						);
 						let responseStatus: number | undefined;
+						let responseRetryAfter: unknown;
 						const stream = engine.stream(resolved, decoded.context, {
 							...decoded.options,
 							signal,
 							sessionId,
 							onResponse: (r) => {
 								responseStatus = r.status;
+								const h = (r as { headers?: Record<string, string> }).headers;
+								responseRetryAfter = h?.["retry-after"] ?? h?.["Retry-After"];
 							},
 						});
 						let start = "";
 						let final;
 						for await (const event of stream) {
-							if (event.type === "error") throw new UpstreamFailure(responseStatus);
+							if (event.type === "error") {
+							if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
+								console.error(`translated ${chosen} ${responseStatus ?? "-"}: ${String(event.error?.errorMessage ?? "").slice(0, 400).replace(/\s+/g, " ")}`);
+							throw new UpstreamFailure(responseStatus, undefined, retryAfterSeconds(responseRetryAfter, String(event.error?.errorMessage ?? "")));
+						}
 							if (event.type === "done") final = event.message;
 							if (body.stream === true) {
 								const chunk = encoder.encode(event);
@@ -322,6 +348,7 @@ export async function startGateway(
 					// This target cannot take the request in its protocol: that is a fact about the target, found before
 					// anything was sent, so the next one gets its turn. With no target left, the caller sees this reason.
 					if (error instanceof GatewayError && !(error instanceof UpstreamFailure) && error.code === "unsupported_translation") {
+						if (process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`skip ${chosen}: ${error.message}`);
 						lastFailure = error;
 						next();
 						continue;
@@ -343,10 +370,16 @@ export async function startGateway(
 					if (error instanceof GatewayError && !(error instanceof UpstreamFailure)) throw error;
 					if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus)) throw error;
 					// a rate limit is often a burst: the same target gets its retries before the route gives it up
-					if (error instanceof UpstreamFailure && error.upstreamStatus === 429 && attempt < retries429) {
-						attempt++;
-						await sleep(retry429Delay(attempt, error.retryAfter), signal);
-						continue;
+					if (error instanceof UpstreamFailure && error.upstreamStatus === 429) {
+						const window = error.retryAfter ?? 0;
+						if (window > 60) {
+							resting.set(chosen, Date.now() + window * 1000);   // a cap, not a burst: no retries, rest until it lifts
+							if (process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`rest ${chosen} for ${Math.round(window / 60)} min`);
+						} else if (attempt < retries429) {
+							attempt++;
+							await sleep(retry429Delay(attempt, error.retryAfter), signal);
+							continue;
+						} else if (retries429 > 0) resting.set(chosen, Date.now() + 5 * 60_000);
 					}
 					next();
 				}

@@ -10,6 +10,11 @@
   second target was native and free (Letta, 2026-11-26).
 - Gateway: a translated target's own 400/413/422 moves on to the next target; a native target's still ends the request.
 - Translation: a Messages `system` message between turns is carried over instead of being refused as an invalid role.
+- Gateway: tool ids another vendor made (`call_…|fc_…`) are rewritten to Anthropic's pattern on a native Messages request;
+  the first Anthropic turn after a lossy failover was refused with a 400 on every retry.
+- Gateway: a 429 with a long window (Retry-After or "try again in ~N min" over a minute) is not retried and the target
+  rests until the window ends; a target still limited after `retry429` rests five minutes. Resting targets are tried last.
+- Gateway: the vendor's reason for a refusal and why a target was passed over go to the service log (never to the caller).
 
 ## 1.1.1
 

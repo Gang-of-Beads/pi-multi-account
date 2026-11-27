@@ -14,7 +14,8 @@ import { PmaEngine } from "../src/core/engine.ts";
 import { retry429Delay, saveRoute, validateRoutes, type Route } from "../src/core/routes.ts";
 import { createCallerKey } from "../src/gateway/access.ts";
 import { decodeRequest } from "../src/gateway/protocols.ts";
-import { startGateway } from "../src/gateway/server.ts";
+import { anthropicToolIds } from "../src/gateway/native.ts";
+import { restingTargets, startGateway } from "../src/gateway/server.ts";
 process.env.PI_OFFLINE = "1";
 process.env.PI_MULTI_ACCOUNT_LOG = "0";
 process.env.PI_MULTI_ACCOUNT_RETRY_BASE_MS = "1";
@@ -22,12 +23,14 @@ const dir = mkdtempSync(join(tmpdir(), "pma-failover-"));
 const hosts: string[] = [];
 let limited = new Set<string>();
 let limitedTimes = Infinity;
+let capped = new Set<string>();
 let seen: Context | undefined;
 let reasoning: unknown;
 let refuse = new Set<string>();
 const mockFetch = (async (url, init) => {
 	const host = new URL(String(url)).hostname;
 	hosts.push(host);
+	if (capped.has(host)) return new Response("weekly cap", { status: 429, headers: { "retry-after": "482940" } });
 	if (limited.has(host) && hosts.filter((h) => h === host).length <= limitedTimes) return new Response("limited", { status: 429 });
 	const body = JSON.parse(String(init?.body));
 	return Response.json({
@@ -140,6 +143,18 @@ function provider(id: string, api: "openai-responses" | "openai-completions"): P
 	assert.equal(decodeRequest("responses", { input: [{ type: "reasoning", id: "rs_1", encrypted_content: "sealed" }, { type: "message", role: "user", content: "go" }] },
 		model, true).context.messages.length, 1, "opaque reasoning with no readable summary is left out");
 }
+// --- tool ids another vendor made, sent on to Anthropic --------------------------------------------------------
+{
+	const body = { messages: [
+		{ role: "assistant", content: [{ type: "tool_use", id: "call_ab12|fc_cd34", name: "Bash", input: {} }, { type: "tool_use", id: "toolu_ok-1", name: "Bash", input: {} }] },
+		{ role: "user", content: [{ type: "tool_result", tool_use_id: "call_ab12|fc_cd34", content: "x" }, { type: "tool_result", tool_use_id: "toolu_ok-1", content: "y" }] },
+	] } as Record<string, unknown>;
+	anthropicToolIds(body);
+	const [a, u] = body.messages as { content: Record<string, string>[] }[];
+	assert.equal(a.content[0].id, "call_ab12_fc_cd34");
+	assert.equal(u.content[0].tool_use_id, a.content[0].id, "a rewritten id still pairs with its result");
+	assert.equal(a.content[1].id, "toolu_ok-1", "a valid id is untouched");
+}
 // --- the route file ---------------------------------------------------------------------------------------------
 {
 	const t = [{ provider: "a", model: "m" }];
@@ -170,6 +185,8 @@ const reset = () => {
 	limitedTimes = Infinity;
 	seen = undefined;
 	refuse = new Set();
+	capped = new Set();
+	restingTargets.clear();
 };
 try {
 	// a stateful Responses request cannot be translated to the chat target: it is skipped, the native one answers
@@ -245,6 +262,22 @@ try {
 	r = await post("/v1/messages", { model: "skip", max_tokens: 20, messages: [{ role: "tool", content: "hi" }] });
 	assert.equal(r.status, 400);
 	assert.deepEqual(hosts, []);
+	// a long window: no retries, and the next request does not knock on that door again
+	reset();
+	capped = new Set(["first.test"]);
+	r = await post("/v1/responses", { model: "retry", input: "hi" });
+	assert.equal(r.status, 200);
+	assert.deepEqual(hosts, ["first.test", "second.test"], "a weekly cap is not retried");
+	hosts.length = 0;
+	r = await post("/v1/responses", { model: "retry", input: "hi" });
+	assert.deepEqual(hosts, ["second.test"], "a resting target is passed over while its window lasts");
+	// every target resting: they are still tried, in order
+	capped = new Set(["first.test", "second.test"]);
+	await post("/v1/responses", { model: "retry", input: "hi" });
+	hosts.length = 0;
+	r = await post("/v1/responses", { model: "retry", input: "hi" });
+	assert.equal(r.status, 429);
+	assert.deepEqual(hosts, ["first.test", "second.test"]);
 	console.log("gateway failover: ok");
 } finally {
 	await handle.close();
