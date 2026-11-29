@@ -439,6 +439,8 @@ export async function startGateway(
 					if (!capped || routeRestartSeconds() <= 0) break;
 					const wait = [2000, 5000, 10000, 30000, 60000][Math.min(round++, 4)];
 					if (waited + wait > routeRestartSeconds() * 1000) break;
+					// A wait the caller's deadline cannot cover is not started: hand back the 429, not a 504.
+					if (started + (options.timeoutMs ?? 120_000) - Date.now() < wait + 1000) break;
 					waited += wait;
 					if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
 						console.error(`route ${route.id}: every target refused, waiting ${Math.round(wait / 1000)} s and trying again (${Math.round(waited / 1000)} s of ${routeRestartSeconds()} s)`);
