@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Provider definitions hardened: alias-shaped ids (`anthropic-work`) and colons in model ids both work, the definitions file is watched while a daemon runs, one provider object per definition is reused, `saveProviderDefs` takes the same lock as add/remove, `baseUrls` gives a shape its own URL, and a key stored for the provider beats the definition's own source.
+
 ## 1.3.0
 
 - Upgrade to pi 1.7.0 and pi-accounts 0.54.8. The account file, its schema and its lock are unchanged; the account menu also offers the OpenAI and Meta logins pi-accounts 0.53 added.
