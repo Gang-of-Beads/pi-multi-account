@@ -12,7 +12,7 @@ const engine = {
 	agentDir: mkdtempSync(join(tmpdir(), "pma-adapter-")),
 	dynamicProviders: [],
 	accountProviders: [],
-	definitions: [],
+	definedProviders: [],
 	syncAccounts: async () => {
 		calls.push("syncAccounts");
 	},

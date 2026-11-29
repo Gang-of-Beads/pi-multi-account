@@ -1,12 +1,18 @@
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { watch, statSync, type FSWatcher } from "node:fs";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
-import { definitionToProvider } from "./core/provider-defs.ts";
 import { PmaEngine } from "./core/engine.ts";
 import { readRoutes, RouteRouter, saveRoute, parseTarget } from "./core/routes.ts";
 import { createCallerKey } from "./gateway/access.ts";
 import { startGateway, type GatewayHandle } from "./gateway/server.ts";
 import { logError } from "./debug-log.ts";
+
+/** Files whose change needs a re-sync: accounts, routes, and the provider definitions. */
+const WATCHED_FILES: ReadonlySet<string> = new Set([
+	"pi-accounts.json",
+	"pi-multi-account-routes.json",
+	"pi-multi-account-providers.json",
+]);
 
 // Pi-web can retain registered provider objects across sessions. Their shared core must outlive
 // any one session; only watchers/listeners below belong to the extension instance.
@@ -71,11 +77,12 @@ export function registerPiProviders(
 				wanted.add(provider.id);
 				pi.registerProvider(provider);
 			}
-		// User-defined providers are Pi providers of their own: `relay/model` becomes selectable.
-		for (const definition of engine.definitions) {
-			if (!enabled(definition.id)) continue;
-			wanted.add(definition.id);
-			pi.registerProvider(definitionToProvider(definition));
+		// User-defined providers are Pi providers of their own: `relay/model` becomes selectable. They
+		// come from the engine cached, so a publish never re-registers a new object for the same id.
+		for (const provider of engine.definedProviders) {
+			if (!enabled(provider.id)) continue;
+			wanted.add(provider.id);
+			pi.registerProvider(provider);
 		}
 		for (const id of registered) if (!wanted.has(id) && !(id === "anthropic" && options.skipNativeAnthropic?.())) pi.unregisterProvider(id);
 		if (ctx)
@@ -102,10 +109,18 @@ export function registerPiProviders(
 			await engine.syncAccounts();
 			if (context)
 				for (const id of context.modelRegistry.getRegisteredProviderIds()) {
-					if (id === "pma" || engine.accountProviders.some((p) => p.id === id) || id === "anthropic") continue;
+					// Ours: the router, the account providers, the definitions. Only the rest are imported.
+					if (id === "pma" || id === "anthropic" || engine.accountProviders.some((p) => p.id === id)) continue;
+					if (engine.definedProviders.some((p) => p.id === id)) continue;
 					const provider = context.modelRegistry.getProvider?.(id);
 					if (provider) engine.importProvider(provider);
 				}
+			// A definition written while this runs is live before the next publish, and before the refresh.
+			try {
+				engine.reloadDefinitions();
+			} catch (error) {
+				logError("provider_defs.invalid", { detail: error instanceof Error ? error.message : String(error) });
+			}
 			if (refresh) {
 				await engine.refresh();
 				lastRefresh = Date.now();
@@ -121,7 +136,7 @@ export function registerPiProviders(
 		if (timer) return;
 		try {
 			watcher = watch(engine.agentDir, (_event, file) => {
-				if (!file || !["pi-accounts.json", "pi-multi-account-routes.json"].includes(String(file))) return;
+				if (!file || !WATCHED_FILES.has(String(file))) return;
 				if (debounce) clearTimeout(debounce);
 				debounce = setTimeout(() => {
 					if (!stopped)

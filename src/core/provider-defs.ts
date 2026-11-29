@@ -11,7 +11,7 @@
  * provider (`pma/<route>`, `relay/model`), so routing, failover, the gateway and the pi models all
  * work without a special case.
  */
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model, Provider, StreamFunction, TranscriptContext } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
@@ -56,7 +56,10 @@ export interface ProviderDefinition {
 	/** Defaults to the id. */
 	name?: string;
 	api: ProviderApi;
+	/** Base URL for the provider's own api. */
 	baseUrl: string;
+	/** A base URL per api shape, for a provider that serves two shapes on different paths or hosts. */
+	baseUrls?: Partial<Record<ProviderApi, string>>;
 	auth: DefinedAuth;
 	/** Extra request headers, e.g. a vendor's client-version header. */
 	headers?: Record<string, string>;
@@ -73,6 +76,13 @@ export const providerDefsPath = (agentDir: string): string => join(agentDir, "pi
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** Built-in ids are the four the engine owns; a definition may not shadow them. */
 export const BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github-copilot"] as const;
+
+/**
+ * Account aliases are `<builtin>-<account>` (`anthropic-work`) and come and go with the accounts, so a
+ * definition of that shape would collide silently and lose its models to the account. Those the
+ * resolver owns are listed too, since a definition may not take them either.
+ */
+const RESERVED_ID = /^(anthropic|anthropic-|codex|codex-|xai|xai-|copilot|copilot-|pma$)/;
 
 function fail(message: string): never {
 	throw new Error(message);
@@ -111,6 +121,7 @@ export function checkProviderDefinition(raw: unknown, index = 0): ProviderDefini
 	const id = p["id"];
 	if (typeof id !== "string" || !ID.test(id)) fail(`providers[${index}].id must match ${String(ID)}`);
 	if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(id)) fail(`provider id "${id}" is built in`);
+	if (RESERVED_ID.test(id)) fail(`provider id "${id}" is reserved for account aliases (use another id)`);
 	if (!PROVIDER_APIS.includes(p["api"] as ProviderApi))
 		fail(`providers[${index}].api must be one of ${PROVIDER_APIS.join(", ")}`);
 	const baseUrl = p["baseUrl"];
@@ -123,6 +134,14 @@ export function checkProviderDefinition(raw: unknown, index = 0): ProviderDefini
 	else if (a["kind"] === "env" && typeof a["env"] === "string" && /^[A-Z0-9_]+$/.test(a["env"])) checkedAuth = { kind: "env", env: a["env"] };
 	else if (a["kind"] === "none") checkedAuth = { kind: "none" };
 	else fail(`providers[${index}].auth must be { kind: "key", key } , { kind: "env", env } or { kind: "none" }`);
+	if (p["baseUrls"] !== undefined) {
+		const urls = p["baseUrls"];
+		if (!urls || typeof urls !== "object" || Array.isArray(urls)) fail(`providers[${index}].baseUrls must be an object`);
+		for (const [api, url] of Object.entries(urls)) {
+			if (!PROVIDER_APIS.includes(api as ProviderApi)) fail(`providers[${index}].baseUrls.${api} is not an api shape`);
+			if (typeof url !== "string" || !/^https?:\/\//.test(url)) fail(`providers[${index}].baseUrls.${api} must be an http(s) URL`);
+		}
+	}
 	if (p["headers"] !== undefined) {
 		const h = p["headers"];
 		if (!h || typeof h !== "object" || Array.isArray(h)) fail(`providers[${index}].headers must be an object`);
@@ -139,6 +158,7 @@ export function checkProviderDefinition(raw: unknown, index = 0): ProviderDefini
 		api: p["api"] as ProviderApi,
 		baseUrl,
 		auth: checkedAuth,
+		...(p["baseUrls"] === undefined ? {} : { baseUrls: { ...(p["baseUrls"] as Partial<Record<ProviderApi, string>>) } }),
 		...(p["headers"] === undefined ? {} : { headers: { ...(p["headers"] as Record<string, string>) } }),
 		models: checkedModels,
 	};
@@ -166,20 +186,20 @@ export function readProviderDefs(agentDir: string): ProviderDefsFile {
 	return parseProviderDefs(JSON.parse(text) as unknown);
 }
 
-/** Whole-file write for importers and tests: validated first, then renamed into place at 0600. */
-export function saveProviderDefs(agentDir: string, file: ProviderDefsFile): void {
-	const path = providerDefsPath(agentDir);
-	const temporary = `${path}.${process.pid}.tmp`;
-	writeFileSync(temporary, `${JSON.stringify(parseProviderDefs(file), null, "\t")}\n`, { mode: 0o600 });
-	chmodSync(temporary, 0o600);
-	renameSync(temporary, path);
-}
-
 /** The definitions file is rewritten whole under the account store's lock. */
 async function mutate(agentDir: string, update: (file: ProviderDefsFile) => ProviderDefsFile): Promise<void> {
 	await updateJson<ProviderDefsFile, void>(providerDefsPath(agentDir), { version: 1, providers: [] }, (current) =>
 		Promise.resolve({ value: parseProviderDefs(update(parseProviderDefs(current))), result: undefined }),
 	);
+}
+
+/** Whole-file write for importers and tests; the same lock `add`/`remove` take, so neither can lose the other. */
+export async function saveProviderDefs(agentDir: string, file: ProviderDefsFile): Promise<void> {
+	const checked = parseProviderDefs(file);
+	await updateJson<ProviderDefsFile, void>(providerDefsPath(agentDir), { version: 1, providers: [] }, () =>
+		Promise.resolve({ value: checked, result: undefined }),
+	);
+	chmodSync(providerDefsPath(agentDir), 0o600);
 }
 
 export async function addProviderDef(agentDir: string, definition: unknown): Promise<ProviderDefinition> {
@@ -199,7 +219,9 @@ export async function removeProviderDef(agentDir: string, id: string): Promise<b
 	return readProviderDefs(agentDir).providers.length < before;
 }
 
-function keyOf(auth: DefinedAuth): string | undefined {
+/** A key stored for the provider (Pi's account UI) wins; the definition's own source is the fallback. */
+function keyOf(auth: DefinedAuth, stored?: string): string | undefined {
+	if (stored) return stored;
 	if (auth.kind === "key") return auth.key;
 	if (auth.kind === "env") return process.env[auth.env];
 	return undefined;
@@ -214,7 +236,7 @@ export function definitionToProvider(definition: ProviderDefinition): Provider {
 				name: m.name ?? m.id,
 				api: m.api ?? definition.api,
 				provider: definition.id,
-				baseUrl: definition.baseUrl,
+				baseUrl: definition.baseUrls?.[m.api ?? definition.api] ?? definition.baseUrl,
 				input: m.input ?? ["text"],
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 				reasoning: m.reasoning === true,
@@ -232,9 +254,10 @@ export function definitionToProvider(definition: ProviderDefinition): Provider {
 		auth: {
 			apiKey: {
 				name: `${definition.id} key`,
-				check: () => Promise.resolve(keyOf(definition.auth) === undefined ? undefined : { type: "api_key" as const, source }),
-				resolve: () => {
-					const key = keyOf(definition.auth);
+				check: (input) =>
+					Promise.resolve(keyOf(definition.auth, input.credential?.key) === undefined ? undefined : { type: "api_key" as const, source }),
+				resolve: (input) => {
+					const key = keyOf(definition.auth, input.credential?.key);
 					return Promise.resolve(key === undefined ? undefined : { auth: { apiKey: key }, source });
 				},
 			},

@@ -17,7 +17,9 @@ const dir = mkdtempSync(join(tmpdir(), "pma-protocol-switch-"));
 test("a target names the shape it is served on", () => {
 	assert.deepEqual(parseTarget("relay/model:openai-responses"), { provider: "relay", model: "model", api: "openai-responses" });
 	assert.deepEqual(parseTarget("relay@work/model"), { provider: "relay", account: "work", model: "model" });
-	assert.throws(() => parseTarget("relay/model:grpc"), /api|Invalid target/);
+	// An unknown tail is part of the model id, so ids carrying colons survive.
+	assert.deepEqual(parseTarget("relay/model:grpc"), { provider: "relay", model: "model:grpc" });
+	assert.deepEqual(parseTarget("relay/vendor/x:1m"), { provider: "relay", model: "vendor/x:1m" });
 });
 
 test("the route override reaches the resolved model, the provider default without it", async () => {

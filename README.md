@@ -73,6 +73,7 @@ A pool named `anthropic` deliberately replaces the native Anthropic provider, so
 | `/sub-accounts` | List Claude Code accounts available for import |
 | `/sub-import [name...]` | Import detected accounts; names accept `A-Za-z0-9._-` (max 64 chars) |
 | `/anthropic-account-providers` | Re-sync `anthropic-<name>` entries in `/model` |
+| `pi-multi-account provider add\|list\|remove` | Define a relay or self-hosted provider as data (CLI, not a slash command) |
 | `/pools` | List legacy Anthropic aggregate pools |
 | `/pma-models` | Refresh live subscription model catalogs |
 | `/routes [add <id> <provider/model>...]` | List or create shared cross-provider routes |
@@ -91,7 +92,7 @@ Independently means an independent **process** (`node bin/pi-multi-account.mjs s
 
 Use `/routes add daily codex/gpt-6.2-sol xai/grok-4.7`, then select `pma/daily` in Pi or send `"model":"daily"` over HTTP. Advanced routes support ordered, rotating, weighted and observed-usage scheduling, explicit accounts and account groups.
 
-A target may also name the protocol shape it is served on, `relay/model:openai-responses` or `:anthropic-messages`, and a definition's model may pin its own (`"api"`). The client's shape decides when nothing is pinned; a pinned one wins over it, so the same upstream can be asked the shape that behaves best for it.
+Providers can also be defined as data — a relay, a self-hosted gateway, a vendor nobody wired — with `pi-multi-account provider add` (see [Defined providers](docs/gateway.md#defined-providers)). A target may also name the protocol shape it is served on, `relay/model:openai-responses` or `:anthropic-messages`, and a definition's model may pin its own (`"api"`). The client's shape decides when nothing is pinned; a pinned one wins over it, so the same upstream can be asked the shape that behaves best for it.
 
 Read [the full guide](docs/gateway.md) before sharing subscriptions. Native protocols are preserved where possible; translation has explicit rejection boundaries and is not lossless for every vendor feature. The gateway is not started automatically.
 

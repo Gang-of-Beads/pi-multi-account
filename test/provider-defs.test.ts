@@ -11,11 +11,17 @@ import {
 	providerDefsPath,
 	readProviderDefs,
 	removeProviderDef,
-	saveProviderDefs as _save,
+	saveProviderDefs,
 } from "../src/core/provider-defs.ts";
 import { PmaEngine } from "../src/core/engine.ts";
 
-const dir = mkdtempSync(join(tmpdir(), "pma-provider-defs-"));
+/** A fresh agent directory per test: nothing here depends on another test's leftovers. */
+function agentDir(): string {
+	const dir = mkdtempSync(join(tmpdir(), "pma-provider-defs-"));
+	test.after(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
 const definition = {
 	id: "relay",
 	api: "openai-completions",
@@ -29,12 +35,19 @@ test("a definition is validated field by field, and a typo is a load error", () 
 	const bad: [unknown, RegExp][] = [
 		[{ ...definition, id: "Anthropic" }, /id must match/],
 		[{ ...definition, id: "anthropic" }, /built in/],
+		// Alias-shaped ids belong to the account resolver and would shadow the definition.
+		[{ ...definition, id: "anthropic-work" }, /reserved for account aliases/],
+		[{ ...definition, id: "codex-main" }, /reserved for account aliases/],
+		[{ ...definition, id: "pma" }, /reserved for account aliases/],
 		[{ ...definition, api: "grpc" }, /api must be one of/],
 		[{ ...definition, baseUrl: "relay.example" }, /baseUrl must be an http/],
+		[{ ...definition, baseUrls: { grpc: "http://x/y" } }, /is not an api shape/],
+		[{ ...definition, baseUrls: { "openai-responses": "relay.example" } }, /must be an http/],
 		[{ ...definition, auth: { kind: "key" } }, /auth must be/],
 		[{ ...definition, auth: { kind: "env", env: "relay key" } }, /auth must be/],
 		[{ ...definition, models: [] }, /models must be a non-empty list/],
 		[{ ...definition, models: [{ id: "a", context: 10 }] }, /context must be an integer/],
+		[{ ...definition, models: [{ id: "a", api: "grpc" }] }, /models\[0\].api must be one of/],
 		[{ ...definition, models: [{ id: "a" }, { id: "a" }] }, /duplicate id/],
 		[{ ...definition, models: [{ id: "a", input: ["audio"] }] }, /input must be/],
 	];
@@ -42,6 +55,7 @@ test("a definition is validated field by field, and a typo is a load error", () 
 });
 
 test("definitions persist 0600, refuse a duplicate, and are removable", async () => {
+	const dir = agentDir();
 	await addProviderDef(dir, definition);
 	assert.equal(statSync(providerDefsPath(dir)).mode & 0o777, 0o600);
 	await assert.rejects(addProviderDef(dir, definition), /already exists/);
@@ -51,31 +65,79 @@ test("definitions persist 0600, refuse a duplicate, and are removable", async ()
 	assert.deepEqual(readProviderDefs(dir).providers, []);
 });
 
-test("an unreadable file fails closed instead of routing to the wrong endpoint", () => {
-	const file = providerDefsPath(dir);
-	rmSync(file, { force: true });
+test("an unreadable or wrong-version file fails closed instead of routing elsewhere", async () => {
+	const dir = agentDir();
+	rmSync(providerDefsPath(dir), { force: true });
 	assert.deepEqual(readProviderDefs(dir).providers, []);
-	_save(dir, { version: 1, providers: [checkProviderDefinition(definition)] });
-	assert.match(readFileSync(file, "utf8"), /"version": 1/);
+	await saveProviderDefs(dir, { version: 1, providers: [checkProviderDefinition(definition)] });
+	assert.equal(statSync(providerDefsPath(dir)).mode & 0o777, 0o600);
+	assert.match(readFileSync(providerDefsPath(dir), "utf8"), /"version": 1/);
 	assert.throws(() => parseProviderDefs({ version: 2, providers: [] }), /version 1/);
 	assert.throws(() => parseProviderDefs({ version: 1, providers: [definition, definition] }), /share an id/);
 });
 
-test("a definition becomes a provider Pi and the gateway can use", async () => {
-	if (!readProviderDefs(dir).providers.length) await addProviderDef(dir, definition);
+test("a shape may have its own base URL, and the transport follows each model", () => {
+	const both = checkProviderDefinition({
+		...definition,
+		baseUrls: { "anthropic-messages": "https://relay.example/anthropic" },
+		models: [{ id: "chat" }, { id: "messages", api: "anthropic-messages" }],
+	});
+	const provider = definitionToProvider(both);
+	assert.deepEqual(provider.getModels().map((m) => m.baseUrl), ["https://relay.example/v1", "https://relay.example/anthropic"]);
+	assert.deepEqual(provider.getModels().map((m) => m.api), ["openai-completions", "anthropic-messages"]);
+});
+
+test("a key stored for the provider wins over the definition's own source", async () => {
+	delete process.env.RELAY_KEY;
+	const provider = definitionToProvider(checkProviderDefinition(definition));
+	const input = { credential: { type: "api_key", key: "sk-stored" } } as never;
+	assert.deepEqual(await provider.auth.apiKey?.check(input), { type: "api_key", source: "provider-def:relay" });
+	assert.deepEqual(await provider.auth.apiKey?.resolve(input), { auth: { apiKey: "sk-stored" }, source: "provider-def:relay" });
+	process.env.RELAY_KEY = "sk-env";
+	assert.deepEqual(await provider.auth.apiKey?.resolve({} as never), { auth: { apiKey: "sk-env" }, source: "provider-def:relay" });
+	delete process.env.RELAY_KEY;
+});
+
+test("a definition becomes an available model, and one id keeps one provider object", async () => {
+	const dir = agentDir();
+	await addProviderDef(dir, definition);
 	const engine = new PmaEngine(dir);
 	const provider = engine.models.getProvider("relay");
 	assert.ok(provider);
 	assert.deepEqual(provider.getModels().map((m) => m.id), ["gpt-x"]);
 	assert.equal(provider.getModels()[0]?.baseUrl, "https://relay.example/v1");
 	// The env key decides whether it is configured at all; `checkAuth` answers the check's shape.
-	delete process.env.RELAY_KEY;
 	assert.equal(await engine.models.checkAuth("relay"), undefined);
 	process.env.RELAY_KEY = "sk-test";
 	assert.deepEqual(await engine.models.checkAuth("relay"), { type: "api_key", source: "provider-def:relay" });
 	assert.ok((await engine.models.getAvailable()).some((m) => m.provider === "relay" && m.id === "gpt-x"));
-	const built = definitionToProvider(checkProviderDefinition({ ...definition, auth: { kind: "key", key: "sk-inline" } }));
-	assert.equal(built.auth.apiKey?.name, "relay key");
+	// A publish reuses the object; a reload after a change swaps it and drops a removed one.
+	assert.equal(engine.definedProviders[0], engine.definedProviders[0]);
+	assert.equal(engine.models.getProvider("relay"), engine.definedProviders[0]);
+	await removeProviderDef(dir, "relay");
+	engine.reloadDefinitions();
+	assert.equal(engine.models.getProvider("relay"), undefined);
 });
 
-test.after(() => rmSync(dir, { recursive: true, force: true }));
+test("a definition is served by the transport of its own model's shape", async () => {
+	const dir = agentDir();
+	await addProviderDef(dir, {
+		...definition,
+		auth: { kind: "key", key: "sk" },
+		// Each shape's base URL follows its convention: Messages appends `/v1/messages` to the origin.
+		baseUrls: { "anthropic-messages": "https://relay.example" },
+		models: [{ id: "as-messages", api: "anthropic-messages" }],
+	});
+	const asked: string[] = [];
+	const fetchStub = (async (input: RequestInfo | URL) => {
+		asked.push(String(input));
+		return new Response("event: message_stop\ndata: {}\n\n", { headers: { "content-type": "text/event-stream" } });
+	}) as typeof fetch;
+	const engine = new PmaEngine(dir, { fetch: fetchStub });
+	const resolved = engine.resolve({ provider: "relay", model: "as-messages" });
+	// `fetch` rides on the request options; nothing else injects a transport per call.
+	const stream = engine.stream(resolved, { messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }] } as never, { fetch: fetchStub });
+	for await (const _event of stream) break;
+	// Messages posts to `/v1/messages`, Chat to `/v1/chat/completions`: the path proves the transport.
+	assert.match(asked[0] ?? "", /^https:\/\/relay\.example\/v1\/messages\b/);
+});
