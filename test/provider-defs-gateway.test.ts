@@ -61,9 +61,20 @@ await addProviderDef(dir, {
 	baseUrl: `http://127.0.0.1:${port}/v1`,
 	auth: { kind: "key", key: "sk-relay-secret" },
 	headers: { "x-relay-tenant": "team-a" },
-	models: [{ id: "relay-mini", context: 32_000, maxTokens: 4_096, reasoning: true, compat: { thinkingFormat: "chat-template", chatTemplateKwargs: { thinking: true, reasoning_effort: "max" } } }],
+	models: [
+		{ id: "relay-mini", context: 32_000, maxTokens: 4_096, reasoning: true, compat: { thinkingFormat: "chat-template", chatTemplateKwargs: { thinking: true, reasoning_effort: "max" } } },
+		{
+			id: "relay-think",
+			context: 32_000,
+			maxTokens: 4_096,
+			reasoning: true,
+			compat: { thinkingFormat: "chat-template", chatTemplateKwargs: { thinking: { $var: "thinking.enabled" }, reasoning_effort: { $var: "thinking.effort", omitWhenOff: true } } },
+		},
+	],
 });
 await saveRoute(dir, { id: "daily", mode: "order", targets: [{ provider: "relay", model: "relay-mini" }], translate: true });
+// A tier: the operator sets its thinking here; a client that can only send a catalog name reaches it by alias.
+await saveRoute(dir, { id: "tier", mode: "order", targets: [{ provider: "relay", model: "relay-think" }], translate: "lossy", aliases: ["claude-haiku-5-5"], reasoning: "low" });
 
 const engine = new PmaEngine(dir);
 const key = await createCallerKey(dir, "client", { routes: ["*"] });
@@ -112,6 +123,23 @@ test("a translated request carries the definition's compat (chat_template_kwargs
 	assert.equal(response.status, 200, text);
 	assert.match(text, /hello from the relay/);
 	assert.deepEqual(kwargs.at(-1), { thinking: true, reasoning_effort: "max" });
+});
+
+test("an alias reaches its route, and the route's thinking level replaces the caller's", async () => {
+	const ask = (effort: string) =>
+		fetch(`${handle.url}/v1/messages`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${key.secret}`, "content-type": "application/json", "anthropic-version": "2023-06-01" },
+			body: JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 64, output_config: { effort }, messages: [{ role: "user", content: "hi" }] }),
+		});
+	for (const effort of ["max", "medium"]) {
+		const response = await ask(effort);
+		const text = await response.text();
+		assert.equal(response.status, 200, text);
+		assert.match(text, /hello from the relay/);
+		assert.deepEqual(kwargs.at(-1), { thinking: true, reasoning_effort: "low" });
+		assert.equal(seen.at(-1)?.model, "relay-think");
+	}
 });
 
 test("an unknown model on the definition is refused, not guessed", async () => {

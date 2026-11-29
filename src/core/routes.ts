@@ -24,7 +24,15 @@ export interface Route {
 	translate?: boolean | "lossy";
 	/** Attempts on the same target after a 429 before the route moves on (0-5, default 0). */
 	retry429?: number;
+	/** Other model names this route answers to, e.g. a catalog name a client can only send (Letta: claude-opus-5-5). */
+	aliases?: string[];
+	/** Thinking level for every request on this route, whatever the caller asked: the operator tunes it here. */
+	reasoning?: (typeof REASONING_LEVELS)[number];
 }
+export const REASONING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+/** The route a request names, by id or alias. */
+export const findRoute = (routes: Route[], name: string): Route | undefined =>
+	routes.find((r) => r.id === name) ?? routes.find((r) => r.aliases?.includes(name));
 /** Base of the 429 backoff; an env override keeps the tests from sleeping for seconds. */
 const RETRY_BASE_MS = (): number => {
 	const v = Number(process.env.PI_MULTI_ACCOUNT_RETRY_BASE_MS);
@@ -75,10 +83,17 @@ export function validateRoutes(value: unknown): RoutesFile {
 			!r.targets.length ||
 			r.targets.length > 100 ||
 			(r.translate !== undefined && typeof r.translate !== "boolean" && r.translate !== "lossy") ||
-			(r.retry429 !== undefined && (!Number.isSafeInteger(r.retry429) || (r.retry429 as number) < 0 || (r.retry429 as number) > 5))
+			(r.retry429 !== undefined && (!Number.isSafeInteger(r.retry429) || (r.retry429 as number) < 0 || (r.retry429 as number) > 5)) ||
+			(r.reasoning !== undefined && !(REASONING_LEVELS as readonly unknown[]).includes(r.reasoning)) ||
+			(r.aliases !== undefined &&
+				(!Array.isArray(r.aliases) ||
+					r.aliases.length > 20 ||
+					new Set(r.aliases).size !== r.aliases.length ||
+					r.aliases.some((a) => typeof a !== "string" || !/^[a-zA-Z0-9._-]{1,64}$/.test(a) || a === r.id || names.has(a))))
 		)
 			throw new Error("Invalid or duplicate route");
 		names.add(r.id);
+		for (const a of (r.aliases as string[] | undefined) ?? []) names.add(a);
 		for (const t of r.targets)
 			if (
 				!record(t) ||

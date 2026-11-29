@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { randomUUID, createHash } from "node:crypto";
 import { join } from "node:path";
 import type { PmaEngine, ResolvedTarget } from "../core/engine.ts";
-import { readRoutes, RouteRouter, retry429Delay, retryable, sleep, targetId, type Route } from "../core/routes.ts";
+import { findRoute, readRoutes, RouteRouter, retry429Delay, retryable, sleep, targetId, type Route } from "../core/routes.ts";
 import { updateJson, record } from "../core/storage.ts";
 import { authenticate, GatewayError, GatewayUsage, permits } from "./access.ts";
 import { decodeRequest, encodeResponse, ProtocolEncoder, protocolOf, type Protocol } from "./protocols.ts";
@@ -85,6 +85,23 @@ async function bodyOf(request: IncomingMessage, limit: number, signal: AbortSign
 	if (!record(body) || typeof body.model !== "string" || !body.model || (body.stream !== undefined && typeof body.stream !== "boolean"))
 		throw new GatewayError(400, "A request needs a model and a boolean stream flag");
 	return body;
+}
+/**
+ * A route's thinking level replaces the caller's in the request a native target receives, in that protocol's own
+ * field ("off" removes thinking); a translated target gets it as its reasoning option.
+ */
+function applyRouteReasoning(proto: Protocol, body: Record<string, unknown>, level: NonNullable<Route["reasoning"]>): void {
+	const off = level === "off";
+	if (proto === "messages") {
+		if (off) {
+			delete body.thinking;
+			if (record(body.output_config)) delete body.output_config.effort;
+		} else body.output_config = { ...(record(body.output_config) ? body.output_config : {}), effort: level };
+	} else if (proto === "chat") {
+		if (off) delete body.reasoning_effort;
+		else body.reasoning_effort = level;
+	} else if (off) delete body.reasoning;
+	else body.reasoning = { ...(record(body.reasoning) ? body.reasoning : {}), effort: level };
 }
 function json(res: ServerResponse, status: number, value: object): void {
 	res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
@@ -177,6 +194,7 @@ export async function startGateway(
 		const started = Date.now();
 		let status = 500;
 		let routeName = "";
+		let ledgerRoute = "";
 		let measured = noUsage();
 		let chosen: string | undefined;
 		let reservation = 0;
@@ -222,8 +240,10 @@ export async function startGateway(
 				if (typeof value === "string") nativeHeaders[name] = value;
 			}
 			routeName = body.model as string;
-			if (!permits(key, routeName)) throw new GatewayError(403, "This key cannot use the requested model");
-			let route = readRoutes(engine.agentDir).routes.find((r) => r.id === routeName);
+			let route = findRoute(readRoutes(engine.agentDir).routes, routeName);
+			if (!permits(key, routeName) && !(route && permits(key, route.id)))
+				throw new GatewayError(403, "This key cannot use the requested model");
+			if (route?.reasoning) applyRouteReasoning(proto, body, route.reasoning);
 			if (!route) {
 				const split = routeName.indexOf("/");
 				if (split < 1) throw new GatewayError(404, "Unknown route or model");
@@ -235,6 +255,7 @@ export async function startGateway(
 				}
 				route = { id: routeName, mode: "order", targets: [target], translate: true };
 			}
+			ledgerRoute = route.id;
 			const session = req.headers["x-session-id"] ?? req.headers["session-id"];
 			if (session !== undefined && (typeof session !== "string" || session.length > 256)) throw new GatewayError(400, "Invalid session id");
 			const sessionId = session ? createHash("sha256").update(`${key.id}\0${session}`).digest("hex") : undefined;
@@ -296,6 +317,7 @@ export async function startGateway(
 						let responseRetryAfter: unknown;
 						const stream = engine.stream(resolved, decoded.context, {
 							...decoded.options,
+							...(route.reasoning ? { reasoning: route.reasoning === "off" ? undefined : route.reasoning } : {}),
 							signal,
 							sessionId,
 							onResponse: (r) => {
@@ -420,7 +442,7 @@ export async function startGateway(
 			}
 		} finally {
 			finish?.({
-				route: routeName,
+				route: ledgerRoute || routeName,
 				target: chosen,
 				status,
 				input: measured.known ? measured.input : reservation,

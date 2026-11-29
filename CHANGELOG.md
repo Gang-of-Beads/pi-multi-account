@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Routes: `aliases` let a route answer to other model names, e.g. the catalog name a client such as Letta can only
+  send; `reasoning` (off … max) sets the thinking level for every request on the route, whatever the caller asked,
+  so the operator tunes thinking at the gateway. A key allowed the route may use its aliases.
 - Providers: a defined model may carry `compat` (pi-ai OpenAI-compatible settings), so a vLLM/SGLang server gets its
   thinking switch, e.g. `{"thinkingFormat": "chat-template", "chatTemplateKwargs": {"thinking": true, "reasoning_effort": "max"}}`.
   Without it a translated request sent only `reasoning_effort`, which such a server ignores.
