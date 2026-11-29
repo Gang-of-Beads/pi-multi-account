@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.2
+
+- An edited provider definition is applied: the cache is keyed by the definition's content, so an in-place edit replaces its provider instead of never taking effect.
+- The reserved-id rule used the wrong alias prefixes (`openai-codex-` instead of `codex-`), so `codex-…`/`copilot-…` ids were accepted.
+
 ## 1.2.1
 
 - Provider definitions hardened: alias-shaped ids (`anthropic-work`) and colons in model ids both work, the definitions file is watched while a daemon runs, one provider object per definition is reused, `saveProviderDefs` takes the same lock as add/remove, `baseUrls` gives a shape its own URL, and a key stored for the provider beats the definition's own source.
