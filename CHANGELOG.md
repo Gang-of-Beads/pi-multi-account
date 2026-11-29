@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0
+
+- Upgrade to pi 1.7.0 and pi-accounts 0.54.8. The account file, its schema and its lock are unchanged; the account menu also offers the OpenAI and Meta logins pi-accounts 0.53 added.
+- Support pi-accounts' named API key profiles next to OAuth accounts: an active API key profile is applied as the runtime key, the refresh sweep and CLI skip them, and an OAuth re-login no longer carries an API key profile's key into the new credential.
+- Fix pool failover and mid-session account switches continuing one account's Anthropic message thread with another account's token: a session's provider resources are dropped when its account changes, as pi-accounts does.
+
 ## 1.2.0
 
 - A route target can choose the protocol shape it is served on (`relay/model:openai-responses`), and a definition's model may pin its own `api`; the pin wins over the client's protocol and nothing pinned behaves as before.
