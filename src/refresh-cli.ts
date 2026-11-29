@@ -71,7 +71,7 @@ async function main(): Promise<number> {
 
 	for (const account of names) {
 		const credential = state.accounts[account];
-		const expiresInMin = credential ? Math.round((credential.expires - now) / 60000) : 0;
+		const expiresInMin = credential?.type === "oauth" ? Math.round((credential.expires - now) / 60000) : 0;
 		if (!credential || credential.type !== "oauth") {
 			outcomes.push({ account, action: "skipped", expiresInMin, detail: "no stored oauth credential" });
 			continue;

@@ -8,7 +8,13 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { addAccountToPool, checkPoolName, readPools, upsertPool } from "./pools-store.ts";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { AccountStore, DEFAULT_PI_LOGIN_LABEL, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
-import { defineOwn, defineOwnMap, getOwnCredential, normalizeStoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
+import {
+	defineOwn,
+	defineOwnMap,
+	getOwnCredential,
+	normalizeStoredCredential,
+	type StoredCredential,
+} from "@narumitw/pi-accounts/src/account-store.ts";
 import { loginWithOAuthUI, type AccountProviderAdapter, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
 import { redactTokenText } from "@narumitw/pi-accounts/src/runtime-auth.ts";
 import { preserveCredentialMetadata } from "./adapters.ts";
@@ -83,7 +89,8 @@ export function registerAccountsCommandOverride(
 type ProviderState = {
 	adapter: AccountProviderAdapter;
 	active?: string;
-	accounts: Record<string, OAuthCredential>;
+	/** OAuth accounts and, since pi-accounts 0.53, named API key profiles. */
+	accounts: Record<string, StoredCredential>;
 };
 
 async function readProviderStates(
@@ -243,13 +250,13 @@ async function runOauthLogin(
 		"info",
 	);
 	try {
+		// Only an OAuth credential's metadata carries over. An API key profile
+		// replaced by an OAuth login must not leave its key in the new account.
+		const previous = existingState.accounts[parsed.name];
 		const credential = preserveCredentialMetadata(
-			(existingState.accounts[parsed.name] as OAuthCredential | undefined) ?? ({
-				type: "oauth",
-				access: "",
-				refresh: "",
-				expires: 0,
-			} as OAuthCredential),
+			previous?.type === "oauth"
+				? previous
+				: ({ type: "oauth", access: "", refresh: "", expires: 0 } as OAuthCredential),
 			normalizeStoredCredential(
 				await loginWithOAuthUI(ctx, adapter, new AbortController().signal),
 				parsed.name,
@@ -487,6 +494,11 @@ async function syncCurrentProviderRuntimeIfPossible(
 	}
 	let credential = state.accounts[state.active];
 	if (!credential) return;
+	// An API key profile is its own runtime key, as pi-accounts applies it.
+	if (credential.type === "api_key") {
+		await runtime.setRuntimeApiKey?.(providerId, credential.key);
+		return;
+	}
 	if (credential.expires <= Date.now() + REFRESH_SKEW_MS) {
 		credential = await refreshAccountCredential(store, adapter, state.active, credential);
 	}
