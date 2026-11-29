@@ -198,6 +198,8 @@ async function refreshExpiringAccounts(
 		}
 		storeObserver(provider.id).observe(state, "refresh.sweep");
 		for (const [accountName, credential] of Object.entries(state.accounts)) {
+			// API key profiles have no token to refresh.
+			if (credential.type !== "oauth") continue;
 			const suspect = suspectCredentials.has(suspectKey(provider.id, accountName));
 			if (credential.expires > now + REFRESH_SKEW_MS && !suspect) continue;
 			// Refreshing rotates the token and invalidates the current one. The

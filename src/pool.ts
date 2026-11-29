@@ -47,6 +47,7 @@ import type { OAuthCredential, Provider } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
 import {
+	cleanupSessionResources,
 	createAssistantMessageEventStream,
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
@@ -195,6 +196,33 @@ function stallPause(ms: number, signal: AbortSignal | undefined): Promise<void> 
 	});
 }
 
+/**
+ * The account each pool last sent a session's request with.
+ *
+ * pi keeps per-session provider state that belongs to the account that
+ * created it, most notably Anthropic message threads: a request continues
+ * the server-side thread of the previous reply. Every account of a pool
+ * streams under the same provider id, so pi cannot tell the accounts apart
+ * and would continue one account's thread with another's token. When the
+ * account serving a session changes, that state is dropped first, as
+ * pi-accounts does when a session's login changes.
+ */
+const sessionAccounts = new Map<string, string>();
+const MAX_SESSION_ACCOUNTS = 1_000;
+
+/** Drop a session's provider state if it was built with another account. */
+export function useAccountForSession(poolName: string, sessionId: string | undefined, accountName: string): void {
+	if (!sessionId) return;
+	const key = `${poolName}\0${sessionId}`;
+	const previous = sessionAccounts.get(key);
+	sessionAccounts.delete(key);
+	sessionAccounts.set(key, accountName);
+	if (sessionAccounts.size > MAX_SESSION_ACCOUNTS) sessionAccounts.delete(sessionAccounts.keys().next().value!);
+	if (previous === undefined || previous === accountName) return;
+	cleanupSessionResources(sessionId);
+	logDebug("pool.session_resources_reset", { pool: poolName, from: previous, to: accountName });
+}
+
 /** Point a pool at the account that just served it. */
 function setPoolCursor(poolName: string, accountName: string): void {
 	if (poolCursor.get(poolName) === accountName) return;
@@ -209,6 +237,7 @@ export function resetPoolStateForTesting(): void {
 	lastAccountByPool.clear();
 	poolCursor.clear();
 	poolStalls.clear();
+	sessionAccounts.clear();
 }
 
 /**
@@ -553,6 +582,11 @@ export function createPoolRuntime(
 				const credential = await resolveAccount(accountName, signal, definition.name, resolveFailures);
 				if (!credential) continue;
 
+				useAccountForSession(
+					definition.name,
+					typeof options_?.sessionId === "string" ? options_.sessionId : undefined,
+					accountName,
+				);
 				const { events, captured } = attempt(kind, model, context, options_, accountName, credential);
 				let sawContent = false;
 				let heldStart: AssistantMessageEvent | undefined;
