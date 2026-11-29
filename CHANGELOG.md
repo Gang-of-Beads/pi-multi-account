@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Gateway: when every target of a route refuses on a 429 or a retryable error, the gateway waits (2 s, then 5 s, 10 s,
+  30 s, 60 s) and starts the route again, up to `PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS` (default 180, 0 disables), so the
+  caller rides the cap out instead of failing the turn. A 429 on a translated target now rests that target like a native one.
 - Gateway: `PI_MULTI_ACCOUNT_REST_MAX_SECONDS` sets how long a capped target rests before it is tried again
   (default 1800). A route with a cheap last target then retries the good ones on the operator's interval, not a fixed one.
 - Routes: `aliases` let a route answer to other model names, e.g. the catalog name a client such as Letta can only

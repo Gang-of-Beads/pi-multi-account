@@ -195,6 +195,7 @@ const reset = () => {
 	refuse = new Set();
 	capped = new Set();
 	restingTargets.clear();
+	process.env.PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS = "0";
 };
 try {
 	// a stateful Responses request cannot be translated to the chat target: it is skipped, the native one answers
@@ -291,13 +292,25 @@ try {
 	assert.ok(shortened > Date.now() && shortened <= Date.now() + 10 * 60_000 + 1000, "PI_MULTI_ACCOUNT_REST_MAX_SECONDS shortens the rest");
 	restingTargets.clear();
 	capped = new Set(["first.test", "second.test"]);
-	// every target resting: they are still tried, in order
+	// every target resting and no restart budget: they are still tried once, in order, and the caller gets the 429
 	capped = new Set(["first.test", "second.test"]);
 	await post("/v1/responses", { model: "retry", input: "hi" });
 	hosts.length = 0;
 	r = await post("/v1/responses", { model: "retry", input: "hi" });
 	assert.equal(r.status, 429);
 	assert.deepEqual(hosts, ["first.test", "second.test"]);
+	// with a restart budget the gateway rides the cap out instead of handing the caller a 429: it waits and goes
+	// back to the top, so a cap that lifts (or a burst that ends) is invisible to the agent
+	reset();
+	restingTargets.clear();
+	process.env.PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS = "12";
+	capped = new Set(["first.test", "second.test"]);
+	setTimeout(() => { capped = new Set(); }, 1200);
+	r = await post("/v1/responses", { model: "retry", input: "hi" });
+	assert.equal(r.status, 200, "the route is retried from the top while the caller waits");
+	assert.deepEqual(hosts, ["first.test", "second.test", "first.test"]);
+	assert.ok(restingTargets.size === 2, "both capped targets were rested on the way");
+	process.env.PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS = "0";
 	console.log("gateway failover: ok");
 } finally {
 	await handle.close();
