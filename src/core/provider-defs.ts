@@ -79,10 +79,12 @@ export const BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github
 
 /**
  * Account aliases are `<builtin>-<account>` (`anthropic-work`) and come and go with the accounts, so a
- * definition of that shape would collide silently and lose its models to the account. Those the
- * resolver owns are listed too, since a definition may not take them either.
+ * definition of that shape would collide silently and lose its models to the account. `pma` is the
+ * router's own id.
  */
-const RESERVED_ID = /^(anthropic|anthropic-|codex|codex-|xai|xai-|copilot|copilot-|pma$)/;
+/** The alias prefixes the engine builds from its `ACTIVE` map: `codex-work`, `anthropic-personal`. */
+const BUILTIN_ALIAS = /^(anthropic|codex|xai|copilot)-/;
+const RESERVED_ID = (id: string): boolean => BUILTIN_ALIAS.test(id) || id === "pma";
 
 function fail(message: string): never {
 	throw new Error(message);
@@ -121,7 +123,7 @@ export function checkProviderDefinition(raw: unknown, index = 0): ProviderDefini
 	const id = p["id"];
 	if (typeof id !== "string" || !ID.test(id)) fail(`providers[${index}].id must match ${String(ID)}`);
 	if ((BUILTIN_PROVIDER_IDS as readonly string[]).includes(id)) fail(`provider id "${id}" is built in`);
-	if (RESERVED_ID.test(id)) fail(`provider id "${id}" is reserved for account aliases (use another id)`);
+	if (RESERVED_ID(id)) fail(`provider id "${id}" is reserved (account aliases use "<provider>-<account>", and "pma" is the router)`);
 	if (!PROVIDER_APIS.includes(p["api"] as ProviderApi))
 		fail(`providers[${index}].api must be one of ${PROVIDER_APIS.join(", ")}`);
 	const baseUrl = p["baseUrl"];
@@ -227,7 +229,7 @@ function keyOf(auth: DefinedAuth, stored?: string): string | undefined {
 	return undefined;
 }
 
-/** The definition as a pi-ai provider: static models, a static key, and the transport of its api. */
+/** The definition as a pi-ai provider: its models, its own auth, the transport of each model's api. */
 export function definitionToProvider(definition: ProviderDefinition): Provider {
 	const models = definition.models.map(
 		(m): Model<Api> =>

@@ -45,7 +45,7 @@ export function registerPiProviders(
 	let lastRefresh = Date.now();
 	let snapshot = "";
 	const fileSnapshot = () =>
-		["pi-accounts.json", "pi-multi-account-routes.json"]
+		["pi-accounts.json", "pi-multi-account-routes.json", "pi-multi-account-providers.json"]
 			.map((name) => {
 				try {
 					const s = statSync(`${engine.agentDir}/${name}`);

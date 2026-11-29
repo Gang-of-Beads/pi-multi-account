@@ -36,9 +36,12 @@ test("a definition is validated field by field, and a typo is a load error", () 
 		[{ ...definition, id: "Anthropic" }, /id must match/],
 		[{ ...definition, id: "anthropic" }, /built in/],
 		// Alias-shaped ids belong to the account resolver and would shadow the definition.
-		[{ ...definition, id: "anthropic-work" }, /reserved for account aliases/],
-		[{ ...definition, id: "codex-main" }, /reserved for account aliases/],
-		[{ ...definition, id: "pma" }, /reserved for account aliases/],
+		[{ ...definition, id: "anthropic-work" }, /is reserved \(account aliases/],
+		[{ ...definition, id: "codex-main" }, /is reserved \(account aliases/],
+		[{ ...definition, id: "copilot-team" }, /is reserved \(account aliases/],
+		// A prefix that only looks similar is still free.
+		[{ ...definition, id: "codexer", models: [] }, /models must be a non-empty list/],
+		[{ ...definition, id: "pma" }, /is reserved \(account aliases/],
 		[{ ...definition, api: "grpc" }, /api must be one of/],
 		[{ ...definition, baseUrl: "relay.example" }, /baseUrl must be an http/],
 		[{ ...definition, baseUrls: { grpc: "http://x/y" } }, /is not an api shape/],
@@ -112,8 +115,21 @@ test("a definition becomes an available model, and one id keeps one provider obj
 	assert.deepEqual(await engine.models.checkAuth("relay"), { type: "api_key", source: "provider-def:relay" });
 	assert.ok((await engine.models.getAvailable()).some((m) => m.provider === "relay" && m.id === "gpt-x"));
 	// A publish reuses the object; a reload after a change swaps it and drops a removed one.
-	assert.equal(engine.definedProviders[0], engine.definedProviders[0]);
+	assert.equal(engine.models.getProvider("relay"), provider);
 	assert.equal(engine.models.getProvider("relay"), engine.definedProviders[0]);
+	// An edit swaps the object; an unchanged file keeps it.
+	await saveProviderDefs(dir, {
+		version: 1,
+		providers: [{ ...definition, baseUrl: "https://relay2.example/v1", models: [{ ...definition.models[0], id: "gpt-y" }] }],
+	});
+	engine.reloadDefinitions();
+	const swapped = engine.models.getProvider("relay");
+	assert.notEqual(swapped, provider);
+	assert.deepEqual(swapped?.getModels().map((m) => m.id), ["gpt-y"]);
+	assert.equal(swapped?.getModels()[0]?.baseUrl, "https://relay2.example/v1");
+	assert.equal(engine.models.getProvider("relay"), engine.definedProviders[0]);
+	engine.reloadDefinitions();
+	assert.equal(engine.models.getProvider("relay"), swapped);
 	await removeProviderDef(dir, "relay");
 	engine.reloadDefinitions();
 	assert.equal(engine.models.getProvider("relay"), undefined);
