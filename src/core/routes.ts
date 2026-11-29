@@ -28,9 +28,14 @@ export function parseTarget(reference: string): Target {
 	if (slash < 1) throw new Error("Use provider[@account]/model for each target");
 	const [provider, account, ...extra] = reference.slice(0, slash).split("@");
 	if (extra.length) throw new Error("Use only one account qualifier per target");
-	// `provider/model:api` pins the shape this target is served on (`@account` stays the account).
-	const [model, api] = reference.slice(slash + 1).split(":");
-	const target = { provider, ...(account === undefined ? {} : { account }), model: model!, ...(api === undefined ? {} : { api: api as ProviderApi }) };
+	// `provider/model:api` pins the shape this target is served on, and only a known api counts:
+	// a model id may carry colons of its own (`vendor/model:1m`), so the api is read from the tail.
+	const referenceModel = reference.slice(slash + 1);
+	const colon = referenceModel.lastIndexOf(":");
+	const tail = colon < 0 ? "" : referenceModel.slice(colon + 1);
+	const pinned = (PROVIDER_APIS as readonly string[]).includes(tail) ? (tail as ProviderApi) : undefined;
+	const model = pinned === undefined ? referenceModel : referenceModel.slice(0, colon);
+	const target = { provider, ...(account === undefined ? {} : { account }), model, ...(pinned === undefined ? {} : { api: pinned }) };
 	validateRoutes({ version: 1, routes: [{ id: "validate-target", mode: "order", targets: [target] }] });
 	return target;
 }

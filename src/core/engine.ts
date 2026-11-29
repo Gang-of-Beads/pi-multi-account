@@ -55,7 +55,9 @@ export class PmaEngine {
 	private baseline: Map<string, Provider>;
 	private nativeSnapshots = new Map<string, { identity: string; models: Model<Api>[] }>();
 	/** Providers the user defined; handed to Pi by the adapter and served by the gateway as they are. */
-	readonly definitions: readonly ProviderDefinition[];
+	private definitions: readonly ProviderDefinition[] = [];
+	/** One provider object per definition, reused for the process's lifetime. */
+	private readonly definitionProviders = new Map<string, Provider>();
 	private nativeProviders = new Map<string, Provider>();
 	constructor(
 		readonly agentDir: string,
@@ -65,8 +67,7 @@ export class PmaEngine {
 		this.catalog = new ModelCatalog(agentDir, options.fetch);
 		this.models = createModels({ credentials: nativeCredentials(join(agentDir, "auth.json")) });
 		this.baseline = new Map((options.providers ?? builtinProviders()).map((p) => [p.id, p]));
-		// User definitions join the baseline so an id resolves like a built-in one; a broken file fails
-		// the engine rather than silently routing to the wrong endpoint.
+		// A malformed definitions file fails the engine here rather than silently routing elsewhere.
 		this.definitions = readProviderDefs(agentDir).providers;
 		for (const p of this.baseline.values()) {
 			const wrapped: Provider = {
@@ -84,13 +85,48 @@ export class PmaEngine {
 			this.nativeProviders.set(p.id, wrapped);
 			this.models.setProvider(wrapped);
 		}
-		// Definitions are static providers: no discovery, no account store, so they register untouched.
-		for (const definition of this.definitions) this.models.setProvider(definitionToProvider(definition));
+		this.syncDefinitions();
 	}
 
-	/** Providers a definition owns; the adapter announces these, the engine never wraps them. */
-	private get definedProviders(): Provider[] {
-		return this.definitions.map(definitionToProvider);
+	/**
+	 * Read the definitions file again and drop the providers it no longer describes. A malformed file
+	 * throws, so a half-written edit never leaves half a provider list registered.
+	 */
+	reloadDefinitions(): void {
+		const next = readProviderDefs(this.agentDir).providers;
+		const ids = new Set(next.map((definition) => definition.id));
+		for (const [id, provider] of this.definitionProviders) {
+			if (ids.has(id)) continue;
+			this.definitionProviders.delete(id);
+			if (this.models.getProvider(id) === provider) this.models.deleteProvider(id);
+		}
+		this.definitions = next;
+		this.syncDefinitions();
+	}
+
+	/**
+	 * Static providers: no discovery, no account store, nothing to wrap, one object each for the
+	 * process's lifetime. An account alias holding the id wins, so this runs after the account loop;
+	 * the store refuses the alias-shaped ids already, and a later alias then overrides here.
+	 */
+	private syncDefinitions(): void {
+		for (const definition of this.definitions) {
+			if (this.owned.has(definition.id)) continue;
+			let provider = this.definitionProviders.get(definition.id);
+			if (provider === undefined) {
+				provider = definitionToProvider(definition);
+				this.definitionProviders.set(definition.id, provider);
+			}
+			this.models.setProvider(provider);
+		}
+	}
+
+	/**
+	 * Providers a definition owns, built once each: a fresh object per publish would churn Pi's
+	 * registration and lose any identity the host keeps.
+	 */
+	get definedProviders(): Provider[] {
+		return [...this.definitionProviders.values()].filter((provider) => !this.owned.has(provider.id));
 	}
 	private nativeSnapshot(id: string): Model<Api>[] | undefined {
 		if (!["anthropic", "openai-codex", "xai", "github-copilot"].includes(id)) return undefined;
@@ -153,6 +189,7 @@ export class PmaEngine {
 				if (native) this.models.setProvider(native);
 			}
 		this.owned = wanted;
+		this.syncDefinitions();
 	}
 	private install(id: string, canonical: string, pinned?: string): void {
 		const base = this.baseline.get(canonical)!;
