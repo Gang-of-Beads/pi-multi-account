@@ -595,7 +595,10 @@ resetPoolsFileForTesting();
 	assert.equal(lastPoolAccount("keys"), "personal", "the key profile is recorded as the account that served");
 
 	// A 401 is attributed through the same record: it is what the 401 handler in
-	// src/index.ts marks suspect and words its notice from.
+	// src/index.ts marks suspect and words its notice from. The record from the
+	// successful request above is cleared first, or the assertion below would
+	// hold without the rejection path writing anything.
+	resetPoolStateForTesting();
 	const rejected = makeFakeProvider([{ status: 401 }]);
 	const { pi: rejectedPi, providers: rejectedProviders } = stubPi();
 	const rejectedRuntime = createPoolRuntime(rejectedPi, store, { baseProvider: rejected, refreshAdapter: testAdapter });

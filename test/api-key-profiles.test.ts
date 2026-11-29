@@ -17,17 +17,20 @@ const agentDir = mkdtempSync(join(tmpdir(), "pi-multi-account-apikey-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
 process.env.PI_MULTI_ACCOUNT_AUTO_IMPORT = "0";
 process.env.PI_MULTI_ACCOUNT_BACKGROUND_REFRESH = "1";
-process.env.PI_MULTI_ACCOUNT_LOG = "off";
+process.env.PI_MULTI_ACCOUNT_LOG = "info";
+process.env.PI_MULTI_ACCOUNT_LOG_FILE = join(agentDir, "pma.log");
 process.env.PI_OFFLINE = "1";
 
 import { normalizeApiKeyInput, wireCredential } from "../src/core/credentials.ts";
 import { expandPoolAccounts } from "../src/pools-store.ts";
+import { fingerprint } from "../src/debug-log.ts";
 
 const { PmaEngine } = await import("../src/core/engine.ts");
 const { RouteRouter } = await import("../src/core/routes.ts");
 const { AccountStore } = await import("@narumitw/pi-accounts/src/account-store.ts");
 const { acquireBackgroundRefreshLoop } = await import("../src/refresh.ts");
 const { isCredentialSuspect, markCredentialSuspect, refreshAccountCredential, resetSuspectCredentialsForTesting } = await import("../src/refresh.ts");
+const { updateBillingStatus } = await import("../src/session-state.ts");
 
 const KEY = "sk-ant-usr-personal-key";
 const OAUTH_ACCESS = "sk-ant-oat01-still-valid";
@@ -98,7 +101,32 @@ assert.ok(ids.includes("anthropic"), "an active key profile also answers as the 
 const alias = engine.accountProviders.find((provider) => provider.id === "anthropic-personal")!;
 const resolved = await alias.auth.apiKey!.resolve!({ signal: new AbortController().signal } as never);
 assert.deepEqual(resolved?.auth, { apiKey: KEY }, "the alias sends the key itself");
-assert.ok(alias.getModels().length > 0, "a key profile has no vendor catalogue of its own, so the built-in list answers");
+// No catalogue of its own: exactly the built-in list, extras included, so a
+// regression that falls back to another provider's models cannot pass.
+{
+	const { builtinProviders } = await import("@earendil-works/pi-ai/providers/all");
+	const { withExtraModels } = await import("../src/models.ts");
+	const builtin = builtinProviders().find((provider) => provider.id === "anthropic")!.getModels();
+	assert.deepEqual(
+		alias.getModels().map((entry) => entry.id),
+		withExtraModels(builtin as never).map((entry: { id: string }) => entry.id),
+	);
+}
+
+// The session.account line is what an operator greps after a surprise 401: it
+// has to fingerprint the key instead of logging an empty credential.
+await updateBillingStatus(store, {
+	model: { provider: "anthropic-personal", id: "claude-haiku-5-5" },
+	ui: { notify: () => undefined, setStatus: () => undefined },
+} as never);
+{
+	const logged = readFileSync(join(agentDir, "pma.log"), "utf8")
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => JSON.parse(line) as { event?: string; resolvedAccount?: string; credential?: { access?: string } })
+		.filter((entry) => entry.event === "session.account" && entry.resolvedAccount === "personal");
+	assert.equal(logged.at(-1)?.credential?.access, fingerprint(KEY), "the log names the key, not undefined");
+}
 
 // A 401 on the key is attributed to that account, as it is for a token.
 await engine.rejected("anthropic", KEY);

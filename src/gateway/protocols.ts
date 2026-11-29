@@ -129,6 +129,7 @@ export function decodeRequest(
 		"temperature",
 		"top_p",
 		"reasoning",
+		"reasoning_effort",
 		"thinking",
 		"output_config",
 		"stream_options",
@@ -327,7 +328,9 @@ export function decodeRequest(
 	}
 	if (!messages.length) throw new GatewayError(400, "A request needs messages or input");
 	let reasoning: SimpleStreamOptions["reasoning"];
-	const effort = record(body.reasoning) ? body.reasoning.effort : record(body.output_config) ? body.output_config.effort : undefined;
+	const effort = record(body.reasoning)
+		? body.reasoning.effort
+		: record(body.output_config) ? body.output_config.effort : (body.reasoning_effort as unknown);
 	if (effort !== undefined && !["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(String(effort)))
 		throw new GatewayError(400, "Unsupported reasoning effort");
 	if (effort && effort !== "off" && effort !== "none") reasoning = effort as SimpleStreamOptions["reasoning"];

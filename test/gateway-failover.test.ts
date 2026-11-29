@@ -129,6 +129,10 @@ function provider(id: string, api: "openai-responses" | "openai-completions"): P
 		"lossy keeps the words of the thinking, drops its signature and the redacted block");
 	assert.equal(JSON.stringify(lossy.context).includes("sealed-by-the-vendor"), false, "a vendor's signature never reaches another vendor");
 	assert.equal(lossy.options.reasoning, "high", "the effort still travels");
+	// A route's own thinking level reaches a chat body as `reasoning_effort`; exact
+	// translation must carry it instead of refusing the field it was handed.
+	const chat = decodeRequest("chat", { messages: [{ role: "user", content: "hi" }], reasoning_effort: "low" }, model);
+	assert.equal(chat.options.reasoning, "low");
 	const mid = decodeRequest("messages", { messages: [{ role: "user", content: "a" }, { role: "system", content: [{ type: "text", text: "reminder" }] }, { role: "user", content: "b" }] }, model);
 	assert.deepEqual(mid.context.messages.map((m) => m.role), ["user", "system", "user"], "a system message between turns is translated, not refused");
 	assert.throws(() => decodeRequest("messages", { messages: [{ role: "tool", content: "x" }] }, model), /Invalid Messages role: tool/);
