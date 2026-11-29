@@ -23,6 +23,7 @@ import type { AccountProviderAdapter } from "@narumitw/pi-accounts/src/oauth.ts"
 import { InMemoryAccountStorageBackend } from "@narumitw/pi-accounts/src/storage.ts";
 import {
 	createAssistantMessageEventStream,
+	registerSessionResourceCleanup,
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
@@ -964,6 +965,35 @@ resetPoolsFileForTesting();
 	const { events } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
 	const err = events.find((e) => e.type === "error") as { error?: { errorMessage?: string } } | undefined;
 	assert.doesNotMatch(err?.error?.errorMessage ?? "", /stored tokens are usually fine/, "plain 503 no hint");
+}
+
+resetSuspectCredentialsForTesting();
+resetPoolStateForTesting();
+resetPoolsFileForTesting();
+
+// A session's provider state (Anthropic message threads) is dropped when the
+// account serving it changes, and only then: every account of a pool streams
+// under one provider id, so pi could not tell their threads apart.
+{
+	const store = await makeStore("personal", ["personal", "work"]);
+	const fake = makeFakeProvider([{ status: 200 }, { status: 503 }, { status: 200 }, { status: 200 }]);
+	const { pi, providers } = stubPi();
+	const runtime = createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: testAdapter });
+	runtime.registerPool({ name: "threads", accounts: ["personal", "work"] });
+	const registered = providers.threads!.streamSimple as BaseStreamHost["stream"];
+	const cleaned: Array<string | undefined> = [];
+	const unregister = registerSessionResourceCleanup((sessionId) => cleaned.push(sessionId));
+	try {
+		await collect(registered(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" } as never));
+		assert.deepEqual(cleaned, [], "the first account of a session has nothing to drop");
+		await collect(registered(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" } as never));
+		assert.equal(lastPoolAccount("threads"), "work", "failed over to work");
+		assert.deepEqual(cleaned, ["s1"], "the switch to work drops the session's state once");
+		await collect(registered(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" } as never));
+		assert.deepEqual(cleaned, ["s1"], "staying on work keeps the session's state");
+	} finally {
+		unregister();
+	}
 }
 
 resetSuspectCredentialsForTesting();

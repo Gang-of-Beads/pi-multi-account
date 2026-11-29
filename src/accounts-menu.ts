@@ -487,6 +487,12 @@ async function syncCurrentProviderRuntimeIfPossible(
 	}).runtime;
 	if (!runtime) return;
 
+	// Provider state such as Anthropic message threads belongs to the login
+	// that built it. A mutation can change the login this session uses, so
+	// drop that state, as pi-accounts does when it applies another account.
+	// Menu commands run between turns, so no request is in flight.
+	await adapter.invalidateConnections?.(ctx.sessionManager.getSessionId());
+
 	const state = await store.readProviderAsync(providerId);
 	if (!state.active) {
 		await runtime.removeRuntimeApiKey?.(providerId);
