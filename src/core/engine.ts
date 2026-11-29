@@ -56,8 +56,8 @@ export class PmaEngine {
 	private nativeSnapshots = new Map<string, { identity: string; models: Model<Api>[] }>();
 	/** Providers the user defined; handed to Pi by the adapter and served by the gateway as they are. */
 	private definitions: readonly ProviderDefinition[] = [];
-	/** One provider object per definition, reused for the process's lifetime. */
-	private readonly definitionProviders = new Map<string, Provider>();
+	/** One provider object per definition, rebuilt only when its definition changes. */
+	private readonly definitionProviders = new Map<string, { identity: string; provider: Provider }>();
 	private nativeProviders = new Map<string, Provider>();
 	constructor(
 		readonly agentDir: string,
@@ -89,44 +89,48 @@ export class PmaEngine {
 	}
 
 	/**
-	 * Read the definitions file again and drop the providers it no longer describes. A malformed file
-	 * throws, so a half-written edit never leaves half a provider list registered.
+	 * Read the definitions file again, drop the providers it no longer describes and rebuild the ones
+	 * it now describes differently. A malformed file throws, so a half-written edit never leaves half
+	 * a provider list registered.
 	 */
 	reloadDefinitions(): void {
 		const next = readProviderDefs(this.agentDir).providers;
 		const ids = new Set(next.map((definition) => definition.id));
-		for (const [id, provider] of this.definitionProviders) {
+		for (const [id, cached] of this.definitionProviders) {
 			if (ids.has(id)) continue;
 			this.definitionProviders.delete(id);
-			if (this.models.getProvider(id) === provider) this.models.deleteProvider(id);
+			if (this.models.getProvider(id) === cached.provider) this.models.deleteProvider(id);
 		}
 		this.definitions = next;
 		this.syncDefinitions();
 	}
 
 	/**
-	 * Static providers: no discovery, no account store, nothing to wrap, one object each for the
-	 * process's lifetime. An account alias holding the id wins, so this runs after the account loop;
-	 * the store refuses the alias-shaped ids already, and a later alias then overrides here.
+	 * Static providers: no discovery, no account store, nothing to wrap, one object each until its
+	 * definition changes, so a publish never churns Pi's registration on its own. An account alias
+	 * holding the id wins, so this runs after the account loop; the store refuses the alias-shaped
+	 * ids already, and a later alias then overrides here.
 	 */
 	private syncDefinitions(): void {
 		for (const definition of this.definitions) {
 			if (this.owned.has(definition.id)) continue;
-			let provider = this.definitionProviders.get(definition.id);
-			if (provider === undefined) {
-				provider = definitionToProvider(definition);
-				this.definitionProviders.set(definition.id, provider);
+			// Parsed definitions keep a fixed key order, so the serialized form is a stable identity.
+			const identity = JSON.stringify(definition);
+			let cached = this.definitionProviders.get(definition.id);
+			if (cached?.identity !== identity) {
+				cached = { identity, provider: definitionToProvider(definition) };
+				this.definitionProviders.set(definition.id, cached);
 			}
-			this.models.setProvider(provider);
+			this.models.setProvider(cached.provider);
 		}
 	}
 
 	/**
-	 * Providers a definition owns, built once each: a fresh object per publish would churn Pi's
+	 * Providers a definition owns, cached by content: a fresh object per publish would churn Pi's
 	 * registration and lose any identity the host keeps.
 	 */
 	get definedProviders(): Provider[] {
-		return [...this.definitionProviders.values()].filter((provider) => !this.owned.has(provider.id));
+		return [...this.definitionProviders.values()].map((cached) => cached.provider).filter((provider) => !this.owned.has(provider.id));
 	}
 	private nativeSnapshot(id: string): Model<Api>[] | undefined {
 		if (!["anthropic", "openai-codex", "xai", "github-copilot"].includes(id)) return undefined;

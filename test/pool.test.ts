@@ -981,16 +981,28 @@ resetPoolsFileForTesting();
 	const runtime = createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: testAdapter });
 	runtime.registerPool({ name: "threads", accounts: ["personal", "work"] });
 	const registered = providers.threads!.streamSimple as BaseStreamHost["stream"];
-	const cleaned: Array<string | undefined> = [];
-	const unregister = registerSessionResourceCleanup((sessionId) => cleaned.push(sessionId));
+	const order: string[] = [];
+	const unregister = registerSessionResourceCleanup((sessionId) => order.push(`cleanup:${sessionId}`));
+	const issuing = (async (input: unknown, init?: unknown) => {
+		order.push(`request:${lastPoolAccount("threads")}`);
+		return fake.fetch(input as never, init as never);
+	}) as typeof fetch;
 	try {
-		await collect(registered(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" } as never));
-		assert.deepEqual(cleaned, [], "the first account of a session has nothing to drop");
-		await collect(registered(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" } as never));
+		await collect(registered(modelName(), {}, { fetch: issuing, sessionId: "s1" } as never));
+		assert.deepEqual(order, ["request:personal"], "the first account of a session has nothing to drop");
+		await collect(registered(modelName(), {}, { fetch: issuing, sessionId: "s1" } as never));
 		assert.equal(lastPoolAccount("threads"), "work", "failed over to work");
-		assert.deepEqual(cleaned, ["s1"], "the switch to work drops the session's state once");
-		await collect(registered(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" } as never));
-		assert.deepEqual(cleaned, ["s1"], "staying on work keeps the session's state");
+		assert.deepEqual(
+			order,
+			["request:personal", "request:personal", "cleanup:s1", "request:work"],
+			"the switch to work drops the session's state before work's request goes out",
+		);
+		await collect(registered(modelName(), {}, { fetch: issuing, sessionId: "s1" } as never));
+		assert.deepEqual(
+			order,
+			["request:personal", "request:personal", "cleanup:s1", "request:work", "request:work"],
+			"staying on work keeps the session's state",
+		);
 	} finally {
 		unregister();
 	}
