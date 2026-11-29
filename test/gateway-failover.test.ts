@@ -281,6 +281,16 @@ try {
 	assert.deepEqual(hosts, ["second.test"], "a resting target is passed over while its window lasts");
 	const until = [...restingTargets.values()][0];
 	assert.ok(until > Date.now() && until <= Date.now() + 30 * 60_000 + 1000, "a long window rests the target 30 minutes at most, then it is looked at again");
+	// the cap is the operator's retry interval, not a constant
+	restingTargets.clear();
+	process.env.PI_MULTI_ACCOUNT_REST_MAX_SECONDS = "600";
+	capped = new Set(["first.test"]);
+	await post("/v1/responses", { model: "retry", input: "hi" });
+	delete process.env.PI_MULTI_ACCOUNT_REST_MAX_SECONDS;
+	const shortened = [...restingTargets.values()][0];
+	assert.ok(shortened > Date.now() && shortened <= Date.now() + 10 * 60_000 + 1000, "PI_MULTI_ACCOUNT_REST_MAX_SECONDS shortens the rest");
+	restingTargets.clear();
+	capped = new Set(["first.test", "second.test"]);
 	// every target resting: they are still tried, in order
 	capped = new Set(["first.test", "second.test"]);
 	await post("/v1/responses", { model: "retry", input: "hi" });

@@ -139,6 +139,15 @@ async function write(res: ServerResponse, chunk: string | Uint8Array, signal: Ab
  * after its retries rests five minutes. In memory: a restart forgets, and the first request re-learns it.
  */
 const resting = new Map<string, number>();
+/**
+ * How long a capped target rests before it is tried again, however long the vendor says the cap lasts. The operator
+ * sets it to the retry interval they want in front of a cheap fallback: short enough to catch a lifted cap, long enough
+ * not to spend a request on every step.
+ */
+const restMaxSeconds = (): number => {
+	const v = Number(process.env.PI_MULTI_ACCOUNT_REST_MAX_SECONDS);
+	return Number.isFinite(v) && v > 0 ? v : 1800;
+};
 export const restingTargets = resting;
 function retryAfterSeconds(value: unknown, message = ""): number | undefined {
 	const n = typeof value === "string" ? Number(value) || Math.ceil((Date.parse(value) - Date.now()) / 1000) : typeof value === "number" ? value : NaN;
@@ -398,9 +407,9 @@ export async function startGateway(
 							// A cap, not a burst: no retries. Rest at most 30 minutes, then the next request looks again: on
 							// 2026-11-27 a "try again in ~8049 min" was lifted within the hour (the account was reset), and
 							// trusting the window would have parked the route's first target for 5.6 days.
-							resting.set(chosen, Date.now() + Math.min(window, 1800) * 1000);
+							resting.set(chosen, Date.now() + Math.min(window, restMaxSeconds()) * 1000);
 							if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
-								console.error(`rest ${chosen} for ${Math.round(Math.min(window, 1800) / 60)} min (vendor said ${Math.round(window / 60)} min)`);
+								console.error(`rest ${chosen} for ${Math.round(Math.min(window, restMaxSeconds()) / 60)} min (vendor said ${Math.round(window / 60)} min)`);
 						} else if (attempt < retries429) {
 							attempt++;
 							await sleep(retry429Delay(attempt, error.retryAfter), signal);

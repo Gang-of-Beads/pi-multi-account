@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Gateway: `PI_MULTI_ACCOUNT_REST_MAX_SECONDS` sets how long a capped target rests before it is tried again
+  (default 1800). A route with a cheap last target then retries the good ones on the operator's interval, not a fixed one.
 - Routes: `aliases` let a route answer to other model names, e.g. the catalog name a client such as Letta can only
   send; `reasoning` (off … max) sets the thinking level for every request on the route, whatever the caller asked,
   so the operator tunes thinking at the gateway. A key allowed the route may use its aliases.
