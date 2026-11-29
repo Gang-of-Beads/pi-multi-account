@@ -25,10 +25,13 @@ import {
 	markCredentialSuspect,
 } from "../refresh.ts";
 import { ModelCatalog, catalogKey, clientVersion, chatgptAccountId } from "./catalog.ts";
+import { isApiKeyCredential, wireCredential } from "./credentials.ts";
+import type { StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { readCachedCatalogs, applyContextWindows } from "../codex-catalog.ts";
 import { definitionToProvider, readProviderDefs, type ProviderDefinition } from "./provider-defs.ts";
 import { nativeCredentials, offline, readJson } from "./storage.ts";
 
+/** Provider id of the active slot: `codex` for `openai-codex`, `anthropic` for `anthropic`. */
 const ACTIVE: Record<string, string> = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
 export const accountProviderId = (provider: string, account: string): string => `${ACTIVE[provider] ?? provider}-${account}`;
 export interface Target {
@@ -132,12 +135,13 @@ export class PmaEngine {
 			const base = this.baseline.get(canonical);
 			if (!base?.auth.oauth) continue;
 			for (const [name, credential] of Object.entries(state.accounts)) {
-				if (credential.type !== "oauth") continue;
+				if (credential.type !== "oauth" && !isApiKeyCredential(credential)) continue;
 				const id = accountProviderId(canonical, name);
 				wanted.add(id);
 				this.install(id, canonical, name);
 			}
-			if (state.active && state.accounts[state.active]?.type === "oauth") {
+			const active = state.active ? state.accounts[state.active] : undefined;
+			if (state.active && active && (active.type === "oauth" || isApiKeyCredential(active))) {
 				const id = ACTIVE[canonical] ?? canonical;
 				wanted.add(id);
 				this.install(id, canonical);
@@ -169,7 +173,11 @@ export class PmaEngine {
 					},
 					resolve: async ({ signal }) => {
 						const found = await this.credential(canonical, pinned, signal);
-						return found ? { auth: await base.auth.oauth!.toAuth(found.credential), source: `pi-accounts:${found.name}` } : undefined;
+						if (!found) return undefined;
+						const auth = isApiKeyCredential(found.credential)
+							? { apiKey: found.credential.key }
+							: await base.auth.oauth!.toAuth(found.credential);
+						return { auth, source: `pi-accounts:${found.name}` };
 					},
 				},
 			},
@@ -216,21 +224,24 @@ export class PmaEngine {
 	async rejected(provider: string, access: string): Promise<void> {
 		const state = await this.store.readProviderAsync(provider as never);
 		for (const [name, credential] of Object.entries(state.accounts))
-			if (credential.type === "oauth" && credential.access === access)
+			if (wireCredential(credential).access === access)
 				markCredentialSuspect(provider, name, "provider rejected the request token (401)");
 	}
-	private async account(provider: string, pinned?: string): Promise<{ name: string; credential: OAuthCredential } | undefined> {
+	private async account(
+		provider: string,
+		pinned?: string,
+	): Promise<{ name: string; credential: StoredCredential } | undefined> {
 		const state = await this.store.readProviderAsync(provider as never);
 		const name = pinned ?? state.active;
 		const credential = name ? state.accounts[name] : undefined;
-		return name && credential?.type === "oauth" ? { name, credential } : undefined;
+		return name && credential ? { name, credential } : undefined;
 	}
 	private async credential(provider: string, pinned: string | undefined, signal: AbortSignal) {
 		signal.throwIfAborted();
 		const found = await this.account(provider, pinned);
 		if (!found) return undefined;
 		const adapter = patchedProviders().find((p) => p.id === provider);
-		if (adapter && (isCredentialSuspect(provider, found.name) || found.credential.expires <= Date.now() + REFRESH_SKEW_MS)) {
+		if (adapter && found.credential.type === "oauth" && (isCredentialSuspect(provider, found.name) || found.credential.expires <= Date.now() + REFRESH_SKEW_MS)) {
 			found.credential = await refreshAccountCredential(this.store, adapter, found.name, found.credential, Date.now(), {
 				force: isCredentialSuspect(provider, found.name),
 			});
@@ -238,15 +249,16 @@ export class PmaEngine {
 		signal.throwIfAborted();
 		return found;
 	}
-	private identity(name: string, credential: OAuthCredential): string {
+	private identity(name: string, credential: StoredCredential): string {
+		const access = isApiKeyCredential(credential) ? credential.key : credential.access;
 		let sub: string | undefined;
 		try {
-			const value = JSON.parse(Buffer.from(credential.access.split(".")[1], "base64url").toString()).sub;
+			const value = JSON.parse(Buffer.from(access.split(".")[1], "base64url").toString()).sub;
 			if (typeof value === "string") sub = value;
 		} catch {
 			/* Opaque tokens are keyed by their fingerprint instead. */
 		}
-		return `${name}:${chatgptAccountId(credential.access) ?? sub ?? createHash("sha256").update(credential.access).digest("hex")}`;
+		return `${name}:${chatgptAccountId(access) ?? sub ?? createHash("sha256").update(access).digest("hex")}`;
 	}
 	private accountModels(provider: string, pinned?: string): Model<Api>[] {
 		// AccountStore.read() is synchronous; use the lockless atomic snapshot when available.
@@ -258,12 +270,13 @@ export class PmaEngine {
 		}
 		const name = pinned ?? state.active;
 		const credential = name ? state.accounts[name] : undefined;
-		if (!name || credential?.type !== "oauth") return [];
-		const cached = this.catalog.get(catalogKey(provider, this.identity(name, credential)));
+		if (!name || !credential) return [];
+		const stored = wireCredential(credential);
+		const cached = this.catalog.get(catalogKey(provider, this.identity(name, stored)));
 		if (cached) return cached.models;
 		const base = this.baseModels(provider);
 		if (provider === "openai-codex") {
-			const accountId = chatgptAccountId(credential.access);
+			const accountId = chatgptAccountId(stored.access);
 			const legacy = accountId ? readCachedCatalogs(join(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : undefined;
 			if (legacy) return applyContextWindows(base, legacy.windows);
 		}
@@ -276,7 +289,9 @@ export class PmaEngine {
 	private async refreshAccount(provider: string, pinned: string | undefined, signal: AbortSignal, force?: boolean): Promise<void> {
 		const found = await this.credential(provider, pinned, signal);
 		if (!found) return;
-		const auth = await this.baseline.get(provider)!.auth.oauth!.toAuth(found.credential);
+		const auth = isApiKeyCredential(found.credential)
+			? { apiKey: found.credential.key }
+			: await this.baseline.get(provider)!.auth.oauth!.toAuth(found.credential);
 		await this.catalog.discover(provider, this.identity(found.name, found.credential), auth, this.baseModels(provider), { signal, force });
 	}
 	async refresh(
@@ -292,7 +307,7 @@ export class PmaEngine {
 				.map(async ([id, a]) => {
 					try {
 						const held = await this.account(a.provider, a.account);
-						if (options.refreshTokens === false && held && held.credential.expires <= Date.now() + REFRESH_SKEW_MS) return;
+						if (options.refreshTokens === false && held?.credential.type === "oauth" && held.credential.expires <= Date.now() + REFRESH_SKEW_MS) return;
 						await this.refreshAccount(a.provider, a.account, signal, options.force);
 					} catch {
 						errors.push(`${id}: catalog unavailable; retained last good or built-in metadata`);

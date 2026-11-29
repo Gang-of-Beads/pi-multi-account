@@ -159,7 +159,7 @@ export class RouteRouter {
 			if (target.account !== "*") targets.push(target);
 			else {
 				const state = await this.engine.store.readProviderAsync(target.provider as never);
-				const names = Object.keys(state.accounts).filter((n) => state.accounts[n]?.type === "oauth");
+				const names = Object.keys(state.accounts).filter((n) => state.accounts[n]?.type === "oauth" || state.accounts[n]?.type === "api_key");
 				if (state.active && names.includes(state.active)) (names.splice(names.indexOf(state.active), 1), names.unshift(state.active));
 				for (const account of names) targets.push({ ...target, account });
 			}

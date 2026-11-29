@@ -8,7 +8,8 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import { addAccountToPool, checkPoolName, readPools, upsertPool } from "./pools-store.ts";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { AccountStore, DEFAULT_PI_LOGIN_LABEL, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
-import { defineOwn, defineOwnMap, getOwnCredential, normalizeStoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
+import { defineOwn, defineOwnMap, getOwnCredential, normalizeStoredCredential, type StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
+import { isApiKeyCredential, normalizeApiKeyInput } from "./core/credentials.ts";
 import { loginWithOAuthUI, type AccountProviderAdapter, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
 import { redactTokenText } from "@narumitw/pi-accounts/src/runtime-auth.ts";
 import { preserveCredentialMetadata } from "./adapters.ts";
@@ -43,9 +44,10 @@ export function registerAccountsCommandOverride(
 			const hasAnyStoredAccount = states.some((state) => Object.keys(state.accounts).length > 0);
 			const actions = [
 				"Login new account",
+				"Add API key profile",
 				...(hasAnyStoredAccount
 					? [
-						"Re-login existing account",
+						"Re-login / replace account",
 						"Switch active account",
 						"Add account to a pool",
 						"Rename account",
@@ -60,7 +62,10 @@ export function registerAccountsCommandOverride(
 				case "Login new account":
 					await loginNewAccount(ctx, store, adapterMap, states, aliases, refreshLoop);
 					return;
-				case "Re-login existing account":
+				case "Add API key profile":
+					await addApiKeyProfile(ctx, store, adapterMap, states, aliases, refreshLoop);
+					return;
+				case "Re-login / replace account":
 					await reloginExistingAccount(ctx, store, adapterMap, states, aliases, refreshLoop);
 					return;
 				case "Switch active account":
@@ -83,7 +88,7 @@ export function registerAccountsCommandOverride(
 type ProviderState = {
 	adapter: AccountProviderAdapter;
 	active?: string;
-	accounts: Record<string, OAuthCredential>;
+	accounts: Record<string, StoredCredential>;
 };
 
 async function readProviderStates(
@@ -111,7 +116,10 @@ function formatAccountsOverview(ctx: ExtensionCommandContext, states: readonly P
 		...states.flatMap((state) => {
 			const names = Object.keys(state.accounts).sort();
 			return names.length > 0
-				? names.map((name) => `  ${state.adapter.displayName}: ${name}${state.active === name ? " (active)" : ""}`)
+				? names.map(
+						(name) =>
+							`  ${state.adapter.displayName}: ${name}${isApiKeyCredential(state.accounts[name]) ? " (api key)" : ""}${state.active === name ? " (active)" : ""}`,
+					)
 				: [`  ${state.adapter.displayName}: (none)`];
 		}),
 		"",
@@ -151,13 +159,15 @@ async function selectStoredAccountName(
 	const names = Object.keys(state.accounts).sort();
 	const labels = [
 		...(includeDefault ? [`${DEFAULT_PI_LOGIN_LABEL}${state.active ? "" : " (active)"}`] : []),
-		...names.map((name) => `${name}${state.active === name ? " (active)" : ""}`),
+		...names.map(
+			(name) => `${name}${isApiKeyCredential(state.accounts[name]) ? " (api key)" : ""}${state.active === name ? " (active)" : ""}`,
+		),
 	];
 	if (labels.length === 0) return undefined;
 	const selected = await ctx.ui.select(title, labels);
 	if (!selected) return undefined;
 	if (selected.startsWith(DEFAULT_PI_LOGIN_LABEL)) return DEFAULT_PI_LOGIN_LABEL;
-	return selected.replace(/ \(active\)$/, "");
+	return selected.replace(/ \(active\)$/, "").replace(/ \(api key\)$/, "");
 }
 
 async function loginNewAccount(
@@ -173,6 +183,72 @@ async function loginNewAccount(
 	const name = await ctx.ui.input(`Name this ${state.adapter.displayName} account:`, "work");
 	if (name === undefined) return;
 	await runOauthLogin(ctx, store, adapterMap, state.adapter.id, name, aliases, refreshLoop, false);
+}
+
+/**
+ * Store a pasted API key as a named account.
+ *
+ * The key is the whole credential, so there is no login flow behind it: name,
+ * paste, done. Same namespace and same alias rule as an OAuth account, which is
+ * what lets a pool, a route and `/model` treat the two interchangeably.
+ */
+async function addApiKeyProfile(
+	ctx: ExtensionCommandContext,
+	store: AccountStore,
+	adapterMap: ReadonlyMap<AccountProviderId, AccountProviderAdapter>,
+	states: readonly ProviderState[],
+	aliases: AliasRegistry,
+	refreshLoop: Pick<BackgroundRefreshLoop, "refreshNow">,
+	preset?: { providerId: AccountProviderId; name: string },
+): Promise<void> {
+	const state = preset
+		? states.find((candidate) => candidate.adapter.id === preset.providerId)
+		: await selectProviderState(
+				ctx,
+				states,
+				"Select provider for the API key profile",
+				(candidate) => candidate.adapter.id !== "openai-codex",
+			);
+	if (!state) return;
+	const nameArg = preset
+		? preset.name
+		: await ctx.ui.input(`Name this ${state.adapter.displayName} API key profile:`, `${state.adapter.id}-api`);
+	if (nameArg === undefined) return;
+	const parsed = parseAccountName(nameArg);
+	if (!parsed.ok) {
+		ctx.ui.notify(parsed.error, "warning");
+		return;
+	}
+	if (isDefaultPiLoginName(parsed.name)) {
+		ctx.ui.notify('"default" is reserved for Pi\'s built-in login.', "warning");
+		return;
+	}
+	const existing = getOwnCredential((await store.readProviderAsync(state.adapter.id)).accounts, parsed.name);
+	if (existing && !isApiKeyCredential(existing)) {
+		ctx.ui.notify(`"${parsed.name}" already holds an OAuth account. Pick another name or remove it first.`, "warning");
+		return;
+	}
+	const answer = await ctx.ui.input(
+		`Paste the ${state.adapter.displayName} API key for "${parsed.name}"`,
+		"sk-ant-...",
+	);
+	if (answer === undefined) return;
+	let credential: StoredCredential;
+	try {
+		credential = normalizeApiKeyInput(answer);
+	} catch (error) {
+		ctx.ui.notify(errorMessage(error), "warning");
+		return;
+	}
+	await store.updateProvider(state.adapter.id, (current) => ({
+		active: parsed.name,
+		accounts: defineOwn(current.accounts, parsed.name, credential),
+	}));
+	await afterAccountMutation(ctx, store, adapterMap, aliases, refreshLoop);
+	ctx.ui.notify(
+		`${existing ? "Replaced" : "Saved"} ${state.adapter.displayName} API key profile "${parsed.name}" and made it active.`,
+		"info",
+	);
 }
 
 async function reloginExistingAccount(
@@ -199,6 +275,14 @@ async function reloginExistingAccount(
 		`Select ${state.adapter.displayName} account to re-login`,
 	);
 	if (!accountName) return;
+	// A key profile has no OAuth flow; "re-login" means pasting a new key.
+	if (isApiKeyCredential(getOwnCredential(state.accounts, accountName))) {
+		await addApiKeyProfile(ctx, store, adapterMap, states, aliases, refreshLoop, {
+			providerId: state.adapter.id,
+			name: accountName,
+		});
+		return;
+	}
 	await runOauthLogin(ctx, store, adapterMap, state.adapter.id, accountName, aliases, refreshLoop, true);
 }
 
@@ -485,12 +569,17 @@ async function syncCurrentProviderRuntimeIfPossible(
 		await runtime.removeRuntimeApiKey?.(providerId);
 		return;
 	}
-	let credential = state.accounts[state.active];
+	const credential = state.accounts[state.active];
 	if (!credential) return;
-	if (credential.expires <= Date.now() + REFRESH_SKEW_MS) {
-		credential = await refreshAccountCredential(store, adapter, state.active, credential);
+	if (isApiKeyCredential(credential)) {
+		await runtime.setRuntimeApiKey?.(providerId, credential.key);
+		return;
 	}
-	const auth = await adapter.oauth.toAuth(credential);
+	const current =
+		credential.expires <= Date.now() + REFRESH_SKEW_MS
+			? await refreshAccountCredential(store, adapter, state.active, credential)
+			: credential;
+	const auth = await adapter.oauth.toAuth(current);
 	if (auth.apiKey) {
 		await runtime.setRuntimeApiKey?.(providerId, auth.apiKey);
 	}

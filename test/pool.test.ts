@@ -575,6 +575,43 @@ resetPoolStateForTesting();
 resetPoolsFileForTesting();
 
 {
+	// A key profile has nothing to refresh, but the pool must still record which
+	// account answered: the 401 handler attributes a rejection through it.
+	const store = new AccountStore(new InMemoryAccountStorageBackend());
+	await store.updateProviderAsync("anthropic", async () => ({
+		active: "personal",
+		accounts: { personal: { type: "api_key", key: "sk-ant-usr-personal" } },
+	}));
+	const fake = makeFakeProvider([{ status: 200, text: "hello from the key" }]);
+	const { pi, providers } = stubPi();
+	// `testAdapter` throws on any refresh, so reaching it would fail the test.
+	const runtime = createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: testAdapter });
+	runtime.registerPool({ name: "keys", accounts: ["personal"] });
+	const registered = providers["keys"]!;
+
+	const { result } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	assert.equal((result as { content: Array<{ text?: string }> }).content[0]?.text, "hello from the key");
+	assert.equal(fake.requests[0]?.apiKey, "sk-ant-usr-personal", "the key itself is the wire credential");
+	assert.equal(lastPoolAccount("keys"), "personal", "the key profile is recorded as the account that served");
+
+	// A 401 is attributed through the same record: it is what the 401 handler in
+	// src/index.ts marks suspect and words its notice from.
+	const rejected = makeFakeProvider([{ status: 401 }]);
+	const { pi: rejectedPi, providers: rejectedProviders } = stubPi();
+	const rejectedRuntime = createPoolRuntime(rejectedPi, store, { baseProvider: rejected, refreshAdapter: testAdapter });
+	rejectedRuntime.registerPool({ name: "keys", accounts: ["personal"] });
+	const { events } = await collect(
+		(rejectedProviders["keys"]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: rejected.fetch }),
+	);
+	assert.equal((events.at(-1) as { type: string }).type, "error", "a rejected key surfaces as an error");
+	assert.equal(lastPoolAccount("keys"), "personal", "and the rejection names the key profile, not an earlier account");
+	assert.equal(isCredentialSuspect("anthropic", "personal"), true, "which is the account the 401 handler marks");
+}
+resetSuspectCredentialsForTesting();
+resetPoolStateForTesting();
+resetPoolsFileForTesting();
+
+{
 	// An error after content was streamed is forwarded as-is: retrying could
 	// duplicate or diverge partial output.
 	const store = await makeStore("personal", ["personal", "work"]);

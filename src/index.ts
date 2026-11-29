@@ -54,6 +54,7 @@ import { LocklessReadAccountStore } from "./account-store.ts";
 import { registerAccountsCommandOverride } from "./accounts-menu.ts";
 import { anthropicAdapter, patchedProviders } from "./adapters.ts";
 import { ALIAS_PREFIX } from "./aliases.ts";
+import { isApiKeyCredential } from "./core/credentials.ts";
 import { registerPiProviders, sharedEngine } from "./pi-adapter.ts";
 import { attachShaping, registerBillingLayer } from "./billing.ts";
 import { applyCodexFast, fastEnabled, registerCodexFast } from "./codex-fast.ts";
@@ -218,8 +219,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					if (event.status === 401) {
 						markCredentialSuspect("anthropic", account, `provider answered 401 for ${providerId}`);
 						ctx.ui.notify(
-							`Anthropic account "${account}" was rejected (401). Refreshing its token; ` +
-								`if this repeats, re-login that account in /accounts.`,
+							isApiKeyCredential(state.accounts[account])
+								? `Anthropic API key profile "${account}" was rejected (401). Replace its key in /accounts.`
+								: `Anthropic account "${account}" was rejected (401). Refreshing its token; ` +
+										`if this repeats, re-login that account in /accounts.`,
 							"warning",
 						);
 					}

@@ -12,7 +12,7 @@
 	},
 	"license": "MIT",
 	"scripts": {
-		"test": "for f in test/*.test.ts; do npx jiti \"$f\" || exit 1; done",
+		"test": "sh -c 'for f in test/*.test.ts; do npx jiti \"$f\" || exit 1; done'",
 		"check": "tsc --noEmit",
 		"test:gateway": "jiti test/gateway.test.ts",
 		"serve": "node bin/pi-multi-account.mjs serve"
@@ -54,7 +54,7 @@
 		]
 	},
 	"dependencies": {
-		"@narumitw/pi-accounts": "0.52.0",
+		"@narumitw/pi-accounts": "0.54.8",
 		"jiti": "^2.7.0"
 	},
 	"peerDependencies": {

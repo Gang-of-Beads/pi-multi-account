@@ -2,11 +2,29 @@ import { readFileSync } from "node:fs";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { parseArgs } from "node:util";
 import { PmaEngine } from "./core/engine.ts";
+import { fingerprint } from "./debug-log.ts";
+import { LocklessReadAccountStore } from "./account-store.ts";
+import { isApiKeyCredential, normalizeApiKeyInput } from "./core/credentials.ts";
+import { type AccountStore, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
+import { SUPPORTED_PROVIDER_IDS, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
+import { defineOwn, defineOwnMap, getOwnCredential } from "@narumitw/pi-accounts/src/account-store.ts";
+import { isDefaultPiLoginName } from "./names.ts";
 import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
 import { addProviderDef, readProviderDefs, removeProviderDef } from "./core/provider-defs.ts";
 import { readJson } from "./core/storage.ts";
 import { createCallerKey, revokeCallerKey, keysPath } from "./gateway/access.ts";
 import { startGateway } from "./gateway/server.ts";
+
+/** Read a whole piped stdin; empty when the run is interactive. */
+async function readStdin(): Promise<string> {
+	if (process.stdin.isTTY) return "";
+	return new Promise<string>((resolve) => {
+		let text = "";
+		process.stdin.on("data", (chunk: Buffer) => { text += chunk.toString(); });
+		process.stdin.on("end", () => { resolve(text); });
+	});
+}
+
 
 const HELP = `pi-multi-account
   serve [--host 127.0.0.1] [--port 8787]     Start the optional HTTP gateway
@@ -19,6 +37,9 @@ const HELP = `pi-multi-account
   key create <name> [route...] [--admin]     Print a new key once; default scope: *
   key list                                 List key metadata, never secrets
   key revoke <id>                           Revoke a key
+  account add-key <name> [provider] [key]    Store a named API key profile (key: argument, or stdin)
+  account list [provider]                    List accounts; key profiles are marked
+  account remove <provider> <name>           Forget one account
 
 Shared data directory: Pi's agent dir, or --agent-dir <path>.
 The gateway never executes tools or starts an agent session.
@@ -60,6 +81,65 @@ export async function main(argv: string[]): Promise<void> {
 		} else throw new Error("Use key create <name> [route...], key list, or key revoke <id>");
 		return;
 	}
+	if (command === "account") {
+		const store: AccountStore = new LocklessReadAccountStore();
+		const providerOf = (value: string | undefined): AccountProviderId => {
+			const id = (value ?? "anthropic") as AccountProviderId;
+			if (!SUPPORTED_PROVIDER_IDS.includes(id)) throw new Error(`Unknown provider "${id}"`);
+			return id;
+		};
+		if (action === "list") {
+			const id = providerOf(rest[0]);
+			const state = await store.readProviderAsync(id);
+			process.stdout.write(
+				`${JSON.stringify(
+					{
+						provider: id,
+						active: state.active,
+						accounts: Object.entries(state.accounts).map(([name, credential]) => ({
+							name,
+							kind: isApiKeyCredential(credential) ? "api_key" : "oauth",
+							...(isApiKeyCredential(credential)
+								? { key: fingerprint(credential.key) }
+								: { expires: credential.expires }),
+						})),
+					},
+					null,
+					2,
+				)}
+`,
+			);
+		} else if (action === "remove") {
+			const [provider, name] = rest;
+			if (!name) throw new Error("Use account remove <provider> <name>");
+			const id = providerOf(provider);
+			let removed = false;
+			await store.updateProvider(id, (current) => {
+				if (!getOwnCredential(current.accounts, name)) return current;
+				removed = true;
+				const accounts = defineOwnMap(current.accounts);
+				delete accounts[name];
+				return { active: current.active === name ? undefined : current.active, accounts };
+			});
+			if (!removed) throw new Error(`no ${id} account "${name}"`);
+			process.stdout.write(`removed ${id} ${name}\n`);
+		} else if (action === "add-key") {
+			const [nameArg, providerArg, keyArg] = rest;
+			if (!nameArg) throw new Error("Use account add-key <name> [provider] [key]");
+			const parsed = parseAccountName(nameArg);
+			if (!parsed.ok) throw new Error(parsed.error);
+			if (isDefaultPiLoginName(parsed.name)) throw new Error('"default" is reserved for Pi\'s built-in login.');
+			const id = providerOf(providerArg);
+			if (id === "openai-codex") throw new Error("openai-codex accounts need OAuth; only a JWT works there.");
+			const key = normalizeApiKeyInput(keyArg ?? (await readStdin()));
+			await store.updateProvider(id, (current) => ({
+				active: parsed.name,
+				accounts: defineOwn(current.accounts, parsed.name, key),
+			}));
+			process.stdout.write(`saved ${id} api key profile ${parsed.name} (active) ${fingerprint(key.key)}\n`);
+		} else throw new Error("Use account add-key, account list, or account remove");
+		return;
+	}
 	if (command === "provider") {
 		if (action === "list") {
 			const file = readProviderDefs(dir);
@@ -75,12 +155,6 @@ export async function main(argv: string[]): Promise<void> {
 			process.stdout.write(`removed ${rest[0]}\n`);
 		} else if (action === "add") {
 			// From a file, stdin (`-`), or the argument itself: the definition is JSON, pasted whole when inline.
-			const readStdin = async (): Promise<string> =>
-				process.stdin.isTTY ? "" : new Promise<string>((resolve) => {
-					let text = "";
-					process.stdin.on("data", (chunk: Buffer) => { text += chunk.toString(); });
-					process.stdin.on("end", () => { resolve(text); });
-				});
 			const input = rest.join(" ");
 			const text = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync(input, "utf8")).trim();
 			if (!text) throw new Error("provider add needs a definition: a file path, - for stdin, or the JSON itself");

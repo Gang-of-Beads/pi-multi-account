@@ -62,6 +62,7 @@ import { credentialSummary, logDebug, logError, logInfo } from "./debug-log.ts";
 import { errorMessage, isEndpointTrouble } from "./errors.ts";
 import { expandPoolAccounts, NATIVE_POOL_NAME, readPools, type PoolDefinition } from "./pools-store.ts";
 import { isCredentialSuspect, markCredentialSuspect, REFRESH_SKEW_MS, refreshAccountCredential } from "./refresh.ts";
+import { wireCredential } from "./core/credentials.ts";
 import { storeObserver } from "./store-watch.ts";
 
 type ProviderModel = ProviderModelConfig & Record<string, unknown>;
@@ -454,10 +455,24 @@ export function createPoolRuntime(
 			const state = await store.readProviderAsync("anthropic");
 			storeObserver("anthropic").observe(state, `pool.resolve:${accountName}`);
 			let credential = state.accounts[accountName];
-			if (!credential || credential.type !== "oauth") {
-				logDebug("pool.account_unavailable", { account: accountName, reason: "no stored oauth credential" });
+			if (!credential) {
+				logDebug("pool.account_unavailable", { account: accountName, reason: "no stored credential" });
 				return undefined;
 			}
+			// Both credential shapes exit through `served`, so the 401 handler's
+			// `lastPoolAccount` attribution (src/index.ts) and the credential log
+			// see a key profile too.
+			const served = (resolved: OAuthCredential): OAuthCredential => {
+				logDebug("pool.request_credential", {
+					account: accountName,
+					storedActive: state.active,
+					credential: credentialSummary(resolved),
+				});
+				lastResolvedAccount = accountName;
+				if (poolName !== undefined) lastAccountByPool.set(poolName, accountName);
+				return resolved;
+			};
+			if (credential.type === "api_key") return served(wireCredential(credential));
 			const suspect = isCredentialSuspect("anthropic", accountName);
 			if (suspect || credential.expires <= Date.now() + REFRESH_SKEW_MS) {
 				credential = await refreshAccountCredential(
@@ -470,14 +485,7 @@ export function createPoolRuntime(
 				);
 			}
 			signal?.throwIfAborted();
-			logDebug("pool.request_credential", {
-				account: accountName,
-				storedActive: state.active,
-				credential: credentialSummary(credential),
-			});
-			lastResolvedAccount = accountName;
-			if (poolName !== undefined) lastAccountByPool.set(poolName, accountName);
-			return credential;
+			return served(credential);
 		} catch (error) {
 			if (signal?.aborted) return undefined;
 			const detail = errorMessage(error);

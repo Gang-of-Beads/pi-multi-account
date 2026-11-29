@@ -5,6 +5,7 @@
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
 import type { AccountProviderAdapter } from "@narumitw/pi-accounts/src/oauth.ts";
+import { isApiKeyCredential, wireCredential } from "./core/credentials.ts";
 import { credentialSummary, fingerprint, logDebug, logError, logInfo } from "./debug-log.ts";
 import { conciseRefreshFailure, errorMessage, isEndpointTrouble, sanitizeRefreshError } from "./errors.ts";
 import { storeObserver } from "./store-watch.ts";
@@ -198,6 +199,13 @@ async function refreshExpiringAccounts(
 		}
 		storeObserver(provider.id).observe(state, "refresh.sweep");
 		for (const [accountName, credential] of Object.entries(state.accounts)) {
+			// Nothing rotates a key, and no rotation is what clears a health mark:
+			// drop both here, or a 401 or a failed refresh outlives the account.
+			if (credential.type === "api_key") {
+				suspectCredentials.delete(suspectKey(provider.id, accountName));
+				clearRefreshFailure(provider.id, accountName);
+				continue;
+			}
 			const suspect = suspectCredentials.has(suspectKey(provider.id, accountName));
 			if (credential.expires > now + REFRESH_SKEW_MS && !suspect) continue;
 			// Refreshing rotates the token and invalidates the current one. The
@@ -450,6 +458,11 @@ async function refreshAccountCredentialOnce(
 	// as an auth failure: the owner lost turns to a credential that was fine
 	// and a lock that was merely slow. The lock is now held only for the write.
 	const current = (await store.readProviderAsync(provider.id)).accounts[accountName];
+	if (current?.type === "api_key") {
+		clearRefreshFailure(provider.id, accountName);
+		suspectCredentials.delete(suspectKey(provider.id, accountName));
+		return wireCredential(current);
+	}
 	if (!current || current.type !== "oauth") {
 		throw new Error(`Account "${accountName}" was removed while refreshing.`);
 	}
@@ -510,9 +523,10 @@ async function refreshAccountCredentialOnce(
 			const latest = state.accounts[accountName];
 			// A writer that landed while the round trip was in flight wins: its
 			// credential is at least as new as this one, and overwriting it would
-			// invalidate a token another process is already using.
-			if (latest && latest.type === "oauth" && latest.access !== current.access) {
-				refreshed = latest;
+			// invalidate a token another process is already using. A key pasted in
+			// the meantime has no refresh of its own, so it wins outright.
+			if (latest && (latest.type === "api_key" || latest.access !== current.access)) {
+				refreshed = wireCredential(latest);
 				return state;
 			}
 			return {

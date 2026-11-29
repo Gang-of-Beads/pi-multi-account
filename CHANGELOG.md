@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Named API key profiles: an account can hold `{ "type": "api_key", "key": … }` beside the OAuth ones, so an API key is
+  an account like any other — `anthropic-personal-api/<model>`, a pool member, a route target, a `/model` entry — while
+  an Anthropic subscription account keeps its own name. Nothing rotates a key: refresh, the background sweep,
+  `refresh-cli` and the 401 notice all skip it, and the built-in model list answers for its catalogue (a key has no
+  vendor catalogue of its own). `/accounts` gains "Add API key profile", "re-login" on a key profile asks for a new key,
+  and `account add-key|list|remove` do the same without the UI. Requires pi-accounts 0.54.8 (store schema).
+- Gateway: a route-restart wait the request's own deadline cannot cover is no longer started, so a capped route answers
+  the 429 with its `retry-after` instead of being aborted mid-wait into a 504.
 - Gateway: when every target of a route refuses on a 429 or a retryable error, the gateway waits (2 s, then 5 s, 10 s,
   30 s, 60 s) and starts the route again, up to `PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS` (default 180, 0 disables), so the
   caller rides the cap out instead of failing the turn. A 429 on a translated target now rests that target like a native one.
