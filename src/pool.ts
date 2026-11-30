@@ -206,18 +206,26 @@ function stallPause(ms: number, signal: AbortSignal | undefined): Promise<void> 
  * and would continue one account's thread with another's token. When the
  * account serving a session changes, that state is dropped first, as
  * pi-accounts does when a session's login changes.
+ *
+ * The record is per session, because the cleaner is: pi drops a session's
+ * resources in one call, so two pools in one session share the fate of the
+ * first switch and the next request from the other pool rebuilds its own.
  */
-const sessionAccounts = new Map<string, string>();
+const sessionAccounts = new Map<string, Map<string, string>>();
 const MAX_SESSION_ACCOUNTS = 1_000;
 
-/** Drop a session's provider state if it was built with another account. */
+/** Drop a session's provider state if this pool now serves it with another account. */
 export function useAccountForSession(poolName: string, sessionId: string | undefined, accountName: string): void {
 	if (!sessionId) return;
-	const key = `${poolName}\0${sessionId}`;
-	const previous = sessionAccounts.get(key);
-	sessionAccounts.delete(key);
-	sessionAccounts.set(key, accountName);
-	if (sessionAccounts.size > MAX_SESSION_ACCOUNTS) sessionAccounts.delete(sessionAccounts.keys().next().value!);
+	let pools = sessionAccounts.get(sessionId);
+	if (pools === undefined) {
+		pools = new Map();
+		sessionAccounts.set(sessionId, pools);
+		if (sessionAccounts.size > MAX_SESSION_ACCOUNTS) sessionAccounts.delete(sessionAccounts.keys().next().value!);
+	}
+	const previous = pools.get(poolName);
+	pools.delete(poolName);
+	pools.set(poolName, accountName);
 	if (previous === undefined || previous === accountName) return;
 	cleanupSessionResources(sessionId);
 	logDebug("pool.session_resources_reset", { pool: poolName, from: previous, to: accountName });
@@ -572,6 +580,8 @@ export function createPoolRuntime(
 			// Why each account could not even be resolved, so an unreachable
 			// endpoint does not read as "your accounts need a re-login".
 			const resolveFailures = new Map<string, string>();
+			// The session is asked once per request, not once per attempt.
+			const sessionId = typeof options_?.sessionId === "string" ? options_.sessionId : undefined;
 			let lastReason: FailoverReason | undefined;
 			let passes = 0;
 			for (;;) {
@@ -582,11 +592,7 @@ export function createPoolRuntime(
 				const credential = await resolveAccount(accountName, signal, definition.name, resolveFailures);
 				if (!credential) continue;
 
-				useAccountForSession(
-					definition.name,
-					typeof options_?.sessionId === "string" ? options_.sessionId : undefined,
-					accountName,
-				);
+				useAccountForSession(definition.name, sessionId, accountName);
 				const { events, captured } = attempt(kind, model, context, options_, accountName, credential);
 				let sawContent = false;
 				let heldStart: AssistantMessageEvent | undefined;

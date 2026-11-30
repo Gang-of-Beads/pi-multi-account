@@ -73,6 +73,7 @@ test("an unreadable or wrong-version file fails closed instead of routing elsewh
 	rmSync(providerDefsPath(dir), { force: true });
 	assert.deepEqual(readProviderDefs(dir).providers, []);
 	await saveProviderDefs(dir, { version: 1, providers: [checkProviderDefinition(definition)] });
+	// The store's own writer sets the mode; nothing re-chmods afterwards.
 	assert.equal(statSync(providerDefsPath(dir)).mode & 0o777, 0o600);
 	assert.match(readFileSync(providerDefsPath(dir), "utf8"), /"version": 1/);
 	assert.throws(() => parseProviderDefs({ version: 2, providers: [] }), /version 1/);
@@ -101,7 +102,8 @@ test("a key stored for the provider wins over the definition's own source", asyn
 	delete process.env.RELAY_KEY;
 });
 
-test("a definition becomes an available model, and one id keeps one provider object", async () => {
+test("a definition becomes an available model, and one id keeps one provider object", async (t) => {
+	t.after(() => delete process.env.RELAY_KEY);
 	const dir = agentDir();
 	await addProviderDef(dir, definition);
 	const engine = new PmaEngine(dir);

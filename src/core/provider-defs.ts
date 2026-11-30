@@ -11,7 +11,7 @@
  * provider (`pma/<route>`, `relay/model`), so routing, failover, the gateway and the pi models all
  * work without a special case.
  */
-import { chmodSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Api, Model, Provider, StreamFunction, TranscriptContext } from "@earendil-works/pi-ai";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
@@ -195,13 +195,12 @@ async function mutate(agentDir: string, update: (file: ProviderDefsFile) => Prov
 	);
 }
 
-/** Whole-file write for importers and tests; the same lock `add`/`remove` take, so neither can lose the other. */
+/** Replace the whole file, under the same lock `add`/`remove` take so neither can lose the other. */
 export async function saveProviderDefs(agentDir: string, file: ProviderDefsFile): Promise<void> {
 	const checked = parseProviderDefs(file);
 	await updateJson<ProviderDefsFile, void>(providerDefsPath(agentDir), { version: 1, providers: [] }, () =>
 		Promise.resolve({ value: checked, result: undefined }),
 	);
-	chmodSync(providerDefsPath(agentDir), 0o600);
 }
 
 export async function addProviderDef(agentDir: string, definition: unknown): Promise<ProviderDefinition> {

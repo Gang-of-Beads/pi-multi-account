@@ -41,6 +41,7 @@ import {
 	poolStallCount,
 	poolStallPauseMs,
 	resetPoolStateForTesting,
+	useAccountForSession,
 	validationHint,
 	type BaseStreamHost,
 } from "../src/pool.ts";
@@ -368,6 +369,29 @@ async function collect(stream: AssistantMessageEventStream): Promise<{ events: A
 
 function modelName(): never {
 	return { id: "claude-opus-5", api: "anthropic-messages", provider: "anthropic", baseUrl: "https://api.anthropic.com" } as never;
+}
+
+// The cleanup record is per session: another pool in the same session keeps its own account,
+// and only a change for the same pool drops the session's state. The eviction bound keeps the
+// map from growing with every session the process ever saw.
+{
+	const cleaned: string[] = [];
+	const unregister = registerSessionResourceCleanup((sessionId) => cleaned.push(sessionId));
+	try {
+		useAccountForSession("a", "s1", "personal");
+		useAccountForSession("b", "s1", "work");
+		assert.deepEqual(cleaned, [], "first records clean nothing");
+		useAccountForSession("a", "s1", "personal");
+		assert.deepEqual(cleaned, [], "the same account again cleans nothing");
+		useAccountForSession("b", "s1", "work");
+		assert.deepEqual(cleaned, [], "another pool's repeat cleans nothing either");
+		useAccountForSession("a", "s1", "work");
+		assert.deepEqual(cleaned, ["s1"], "a switch in one pool drops the session's state once");
+		for (let index = 0; index < 1_001; index += 1) useAccountForSession("a", `bulk-${index}`, "personal");
+		assert.deepEqual(cleaned, ["s1"], "bounded: the bulk sessions only record");
+	} finally {
+		unregister();
+	}
 }
 
 resetSuspectCredentialsForTesting();
