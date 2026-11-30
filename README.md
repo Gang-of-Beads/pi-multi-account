@@ -47,6 +47,20 @@ Pi-owned account, pool, settings and log paths follow `PI_CODING_AGENT_DIR` (or 
 
 The footer shows the selected account and `subscription billing` when applicable.
 
+## API key profiles
+
+An API key is an account too: Anthropic bills keys apart from a subscription, and both can be present at once. Add one
+in `/accounts` → *Add API key profile* (it becomes active), or without the UI:
+
+```bash
+printf '%s' "$ANTHROPIC_API_KEY" | pi-multi-account account add-key personal-api
+pi-multi-account account list            # kinds and key fingerprints, never the key
+```
+
+It then behaves like every other account: `anthropic-personal-api/<model>` in `/model`, a member of a pool, an account
+on a route. Nothing rotates a key, so the refresh sweep leaves it alone; the built-in model list stands in for its
+catalogue, and a 401 means "paste a new key" rather than "wait for a refresh".
+
 ## Pools and failover
 
 Create a pool with an ordered account list:
@@ -69,7 +83,7 @@ A pool named `anthropic` deliberately replaces the native Anthropic provider, so
 
 | Command | Purpose |
 | --- | --- |
-| `/accounts` | Add, switch, rename, re-login, or remove named OAuth accounts (anthropic, codex, xai, copilot); add one to a pool |
+| `/accounts` | Add, switch, rename, re-login, replace, or remove named accounts (anthropic, codex, xai, copilot), including API key profiles; add one to a pool |
 | `/sub-accounts` | List Claude Code accounts available for import |
 | `/sub-import [name...]` | Import detected accounts; names accept `A-Za-z0-9._-` (max 64 chars) |
 | `/anthropic-account-providers` | Re-sync `anthropic-<name>` entries in `/model` |

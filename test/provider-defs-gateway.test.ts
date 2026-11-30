@@ -21,12 +21,14 @@ process.env.PI_MULTI_ACCOUNT_LOG = "0";
 const dir = mkdtempSync(join(tmpdir(), "pma-defined-provider-"));
 const seen: { authorization?: string; tenant?: string; model?: unknown }[] = [];
 let mode: "ok" | "fail" = "ok";
+const kwargs: unknown[] = [];
 
 const upstream: Server = createServer((req, res) => {
 	let raw = "";
 	req.on("data", (chunk: Buffer) => { raw += chunk.toString(); });
 	req.on("end", () => {
-		const body = JSON.parse(raw) as { model?: unknown; stream?: boolean };
+		const body = JSON.parse(raw) as { model?: unknown; stream?: boolean; chat_template_kwargs?: unknown };
+		kwargs.push(body.chat_template_kwargs);
 		seen.push({ authorization: req.headers.authorization, tenant: req.headers["x-relay-tenant"] as string | undefined, model: body.model });
 		if (mode === "fail") {
 			res.writeHead(500, { "content-type": "application/json" });
@@ -59,9 +61,20 @@ await addProviderDef(dir, {
 	baseUrl: `http://127.0.0.1:${port}/v1`,
 	auth: { kind: "key", key: "sk-relay-secret" },
 	headers: { "x-relay-tenant": "team-a" },
-	models: [{ id: "relay-mini", context: 32_000, maxTokens: 4_096 }],
+	models: [
+		{ id: "relay-mini", context: 32_000, maxTokens: 4_096, reasoning: true, compat: { thinkingFormat: "chat-template", chatTemplateKwargs: { thinking: true, reasoning_effort: "max" } } },
+		{
+			id: "relay-think",
+			context: 32_000,
+			maxTokens: 4_096,
+			reasoning: true,
+			compat: { thinkingFormat: "chat-template", chatTemplateKwargs: { thinking: { $var: "thinking.enabled" }, reasoning_effort: { $var: "thinking.effort", omitWhenOff: true } } },
+		},
+	],
 });
 await saveRoute(dir, { id: "daily", mode: "order", targets: [{ provider: "relay", model: "relay-mini" }], translate: true });
+// A tier: the operator sets its thinking here; a client that can only send a catalog name reaches it by alias.
+await saveRoute(dir, { id: "tier", mode: "order", targets: [{ provider: "relay", model: "relay-think" }], translate: "lossy", aliases: ["claude-haiku-5-5"], reasoning: "low" });
 
 const engine = new PmaEngine(dir);
 const key = await createCallerKey(dir, "client", { routes: ["*"] });
@@ -98,6 +111,35 @@ test("a failing upstream keeps its meaning and the answer names it", async () =>
 	assert.ok(response.status >= 500, `status ${String(response.status)}`);
 	assert.match(await response.text(), /relay exploded|upstream/i);
 	mode = "ok";
+});
+
+test("a translated request carries the definition's compat (chat_template_kwargs for a vLLM/SGLang server)", async () => {
+	const response = await fetch(`${handle.url}/v1/messages`, {
+		method: "POST",
+		headers: { authorization: `Bearer ${key.secret}`, "content-type": "application/json", "anthropic-version": "2023-06-01" },
+		body: JSON.stringify({ model: "daily", max_tokens: 64, messages: [{ role: "user", content: "hi" }] }),
+	});
+	const text = await response.text();
+	assert.equal(response.status, 200, text);
+	assert.match(text, /hello from the relay/);
+	assert.deepEqual(kwargs.at(-1), { thinking: true, reasoning_effort: "max" });
+});
+
+test("an alias reaches its route, and the route's thinking level replaces the caller's", async () => {
+	const ask = (effort: string) =>
+		fetch(`${handle.url}/v1/messages`, {
+			method: "POST",
+			headers: { authorization: `Bearer ${key.secret}`, "content-type": "application/json", "anthropic-version": "2023-06-01" },
+			body: JSON.stringify({ model: "claude-haiku-5-5", max_tokens: 64, output_config: { effort }, messages: [{ role: "user", content: "hi" }] }),
+		});
+	for (const effort of ["max", "medium"]) {
+		const response = await ask(effort);
+		const text = await response.text();
+		assert.equal(response.status, 200, text);
+		assert.match(text, /hello from the relay/);
+		assert.deepEqual(kwargs.at(-1), { thinking: true, reasoning_effort: "low" });
+		assert.equal(seen.at(-1)?.model, "relay-think");
+	}
 });
 
 test("an unknown model on the definition is refused, not guessed", async () => {

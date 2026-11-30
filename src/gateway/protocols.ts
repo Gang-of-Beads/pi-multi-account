@@ -110,6 +110,7 @@ export function decodeRequest(
 	proto: Protocol,
 	body: Record<string, unknown>,
 	model: Model<Api>,
+	lossy = false,
 ): { context: Context; options: SimpleStreamOptions } {
 	if (body.previous_response_id || body.conversation || body.background || body.store === true || body.truncation === "auto")
 		throw new GatewayError(400, "Stateful or background Responses requests require a native Responses route", "unsupported_translation");
@@ -128,6 +129,7 @@ export function decodeRequest(
 		"temperature",
 		"top_p",
 		"reasoning",
+		"reasoning_effort",
 		"thinking",
 		"output_config",
 		"stream_options",
@@ -135,8 +137,10 @@ export function decodeRequest(
 		"parallel_tool_calls",
 		"service_tier",
 	]);
+	// lossy: a vendor-only request field (metadata, cache hints, betas…) has no meaning for the other vendor and is left out
 	for (const key of Object.keys(body))
-		if (!allowed.has(key)) throw new GatewayError(400, `Field ${key} is not supported on a translated route`, "unsupported_translation");
+		if (!allowed.has(key) && !lossy)
+			throw new GatewayError(400, `Field ${key} is not supported on a translated route`, "unsupported_translation");
 	const targetProtocol = protocolOf(model.api);
 	if (
 		(body.top_p !== undefined || body.parallel_tool_calls !== undefined || body.service_tier !== undefined) &&
@@ -158,7 +162,7 @@ export function decodeRequest(
 		stream_options: ["include_usage"],
 	})) {
 		const nested = body[name];
-		if (record(nested) && Object.keys(nested).some((key) => !fields.includes(key)))
+		if (record(nested) && !lossy && Object.keys(nested).some((key) => !fields.includes(key)))
 			throw new GatewayError(400, `Unsupported translated field in ${name}`, "unsupported_translation");
 	}
 	if (
@@ -224,7 +228,20 @@ export function decodeRequest(
 	} else if (proto === "messages") {
 		for (const raw of list(body.messages)) {
 			const m = object(raw);
-			if (m.role !== "user" && m.role !== "assistant") throw new GatewayError(400, "Invalid Messages role");
+			// a system message between turns (Messages allows it; Letta sends its reminders this way) is the same thing
+			// the chat protocol calls a system/developer message
+			if (m.role === "system") {
+				messages.push({
+					role: "system",
+					content: parts(m.content)
+						.map((p) => (p.type === "text" ? p.text : ""))
+						.join("\n"),
+					timestamp,
+				});
+				continue;
+			}
+			if (m.role !== "user" && m.role !== "assistant")
+				throw new GatewayError(400, `Invalid Messages role: ${String(m.role).slice(0, 40)}`);
 			const blocks = typeof m.content === "string" ? [{ type: "text", text: m.content }] : list(m.content);
 			let content: AssistantMessage["content"] = [];
 			let user: (import("@earendil-works/pi-ai").TextContent | ImageContent)[] = [];
@@ -246,8 +263,14 @@ export function decodeRequest(
 					names.set(c.id, c.name);
 					content.push(c);
 				} else if (b.type === "thinking") {
-					if (b.signature) throw new GatewayError(400, "Signed thinking must stay on a native Messages route", "unsupported_translation");
-					content.push({ type: "thinking", thinking: text(b.thinking) });
+					// A signature proves the thinking to the vendor that wrote it and to nobody else. Exact translation
+					// refuses it; lossy keeps the words as plain thinking and drops the proof.
+					if (b.signature && !lossy)
+						throw new GatewayError(400, "Signed thinking must stay on a native Messages route", "unsupported_translation");
+					if (typeof b.thinking === "string" && b.thinking) content.push({ type: "thinking", thinking: b.thinking });
+					else if (!lossy) content.push({ type: "thinking", thinking: text(b.thinking) });
+				} else if (b.type === "redacted_thinking" && lossy) {
+					// opaque to everyone but its vendor: nothing to carry over
 				} else if (m.role === "assistant") {
 					for (const p of parts([b])) {
 						if (p.type !== "text") throw new GatewayError(400, "Assistant images cannot be translated");
@@ -269,10 +292,16 @@ export function decodeRequest(
 			} else if (item.type === "function_call_output") result(item.call_id, item.output);
 			else if (item.type === "reasoning") {
 				const summaryParts = list(item.summary ?? []);
-				if (item.encrypted_content || (item.id && !summaryParts.some((p) => record(p) && typeof p.text === "string" && p.text.trim())))
+				const opaque =
+					item.encrypted_content || (item.id && !summaryParts.some((p) => record(p) && typeof p.text === "string" && p.text.trim()));
+				if (opaque && !lossy)
 					throw new GatewayError(400, "Opaque reasoning must stay on its native Responses route", "unsupported_translation");
-				const summary = summaryParts.map((s) => text(object(s).text)).join("\n");
-				messages.push(assistant(model, [{ type: "thinking", thinking: summary }]));
+				// lossy: the readable summary travels, the encrypted state does not
+				const summary = summaryParts
+					.map((s) => (lossy ? (record(s) && typeof s.text === "string" ? s.text : "") : text(object(s).text)))
+					.filter((t) => !lossy || t.trim())
+					.join("\n");
+				if (!lossy || summary) messages.push(assistant(model, [{ type: "thinking", thinking: summary }]));
 			} else if (item.type === "message" || item.type === undefined) {
 				if (item.role === "system" || item.role === "developer")
 					messages.push({
@@ -299,14 +328,18 @@ export function decodeRequest(
 	}
 	if (!messages.length) throw new GatewayError(400, "A request needs messages or input");
 	let reasoning: SimpleStreamOptions["reasoning"];
-	const effort = record(body.reasoning) ? body.reasoning.effort : record(body.output_config) ? body.output_config.effort : undefined;
+	const effort = record(body.reasoning)
+		? body.reasoning.effort
+		: record(body.output_config) ? body.output_config.effort : (body.reasoning_effort as unknown);
 	if (effort !== undefined && !["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(String(effort)))
 		throw new GatewayError(400, "Unsupported reasoning effort");
 	if (effort && effort !== "off" && effort !== "none") reasoning = effort as SimpleStreamOptions["reasoning"];
 	if (record(body.thinking) && body.thinking.type !== "disabled") {
 		if (body.thinking.type === "enabled" && positive(body.thinking.budget_tokens))
 			reasoning = body.thinking.budget_tokens > 16_384 ? "high" : "medium";
-		else if (body.thinking.type !== "adaptive") throw new GatewayError(400, "Unsupported thinking mode");
+		else if (body.thinking.type !== "adaptive" && !lossy) throw new GatewayError(400, "Unsupported thinking mode");
+		// thinking was asked for without an effort: the other vendor still gets a reasoning level
+		if (lossy && !reasoning) reasoning = "medium";
 	}
 	const max = body.max_output_tokens ?? body.max_completion_tokens ?? body.max_tokens;
 	if (max !== undefined && !positive(max)) throw new GatewayError(400, "Invalid output token limit");

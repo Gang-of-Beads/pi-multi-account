@@ -12,7 +12,7 @@
 	},
 	"license": "MIT",
 	"scripts": {
-		"test": "for f in test/*.test.ts; do npx jiti \"$f\" || exit 1; done",
+		"test": "sh -c 'for f in test/*.test.ts; do npx jiti \"$f\" || exit 1; done'",
 		"check": "tsc --noEmit",
 		"test:gateway": "jiti test/gateway.test.ts",
 		"serve": "node bin/pi-multi-account.mjs serve"

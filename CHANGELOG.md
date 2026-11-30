@@ -1,5 +1,42 @@
 # Changelog
 
+## Unreleased
+
+- Named API key profiles: an account can hold `{ "type": "api_key", "key": … }` beside the OAuth ones, so an API key is
+  an account like any other — `anthropic-personal-api/<model>`, a pool member, a route target, a `/model` entry — while
+  an Anthropic subscription account keeps its own name. Nothing rotates a key: refresh, the background sweep,
+  `refresh-cli` and the 401 notice all skip it, and the built-in model list answers for its catalogue (a key has no
+  vendor catalogue of its own). `/accounts` gains "Add API key profile", "re-login" on a key profile asks for a new key,
+  and `account add-key|list|remove` do the same without the UI. Requires pi-accounts 0.54.8 (store schema).
+- Gateway: a route-restart wait the request's own deadline cannot cover is no longer started, so a capped route answers
+  the 429 with its `retry-after` instead of being aborted mid-wait into a 504.
+- Gateway: when every target of a route refuses on a 429 or a retryable error, the gateway waits (2 s, then 5 s, 10 s,
+  30 s, 60 s) and starts the route again, up to `PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS` (default 180, 0 disables), so the
+  caller rides the cap out instead of failing the turn. A 429 on a translated target now rests that target like a native one.
+- Gateway: `PI_MULTI_ACCOUNT_REST_MAX_SECONDS` sets how long a capped target rests before it is tried again
+  (default 1800). A route with a cheap last target then retries the good ones on the operator's interval, not a fixed one.
+- Routes: `aliases` let a route answer to other model names, e.g. the catalog name a client such as Letta can only
+  send; `reasoning` (off … max) sets the thinking level for every request on the route, whatever the caller asked,
+  so the operator tunes thinking at the gateway. A key allowed the route may use its aliases.
+- Providers: a defined model may carry `compat` (pi-ai OpenAI-compatible settings), so a vLLM/SGLang server gets its
+  thinking switch, e.g. `{"thinkingFormat": "chat-template", "chatTemplateKwargs": {"thinking": true, "reasoning_effort": "max"}}`.
+  Without it a translated request sent only `reasoning_effort`, which such a server ignores.
+- Routes: `retry429` (0-5) retries a rate-limited target before the route moves on, honouring `Retry-After` up to 15 s.
+- Routes: `translate: "lossy"` lets a target of another protocol take over a conversation that carries signed thinking or
+  vendor-only request fields; exact translation (`true`) is unchanged.
+- Gateway: a target that cannot take a request in its protocol is skipped instead of ending the request. A Messages
+  client with adaptive thinking in front of a route whose first target was Codex got a 400 for every request, though the
+  second target was native and free (Letta, 2026-11-26).
+- Gateway: a translated target's own 400/413/422 moves on to the next target; a native target's still ends the request.
+- Translation: a Messages `system` message between turns is carried over instead of being refused as an invalid role.
+- Gateway: tool ids another vendor made (`call_…|fc_…`) are rewritten to Anthropic's pattern on a native Messages request;
+  the first Anthropic turn after a lossy failover was refused with a 400 on every retry.
+- Gateway: a 429 with a long window (Retry-After or "try again in ~N min" over a minute) is not retried and the target
+  rests (30 minutes at most, then it is tried again: a cap can be lifted early); a target still limited after `retry429` rests five minutes. Resting targets are tried last.
+- Gateway: the vendor's reason for a refusal and why a target was passed over go to the service log.
+- Gateway: a refused request (400/413/422) carries the vendor's own error type and message, taken only from its JSON error
+  object, so a client can act on it (Letta compacts on "prompt is too long"; with a bare "HTTP 400" it failed every turn).
+
 ## 1.2.3
 
 - A misspelt `:api` on a route target is refused instead of becoming part of the model id; two targets differing only in shape are no longer collapsed by `targetId`.

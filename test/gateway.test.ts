@@ -238,9 +238,16 @@ try {
 		requests.length = 0;
 		phase = "all-429";
 		const limited = await post(input);
+		// Every target refused on a cap, so the gateway rides the route out from the top and only
+		// stops when the next wait no longer fits in this request's 5 s budget: the caller gets the
+		// 429 (with the vendor's retry-after) instead of a 504 from its own deadline.
 		assert.equal(limited.status, 429);
 		assert.equal(limited.headers.get("retry-after"), "7");
-		assert.equal(requests.length, 2);
+		assert.deepEqual(
+			requests.map((request) => request.host),
+			["first.test", "second.test", "first.test", "second.test"],
+			"the route is retried from the top and stops when the next wait no longer fits the deadline",
+		);
 		assert.ok(!(await limited.text()).includes("fixture-upstream-token"));
 		requests.length = 0;
 		phase = "bad-json";

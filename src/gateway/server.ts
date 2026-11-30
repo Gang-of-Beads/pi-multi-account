@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { randomUUID, createHash } from "node:crypto";
 import { join } from "node:path";
 import type { PmaEngine, ResolvedTarget } from "../core/engine.ts";
-import { readRoutes, RouteRouter, retryable, targetId, type Route } from "../core/routes.ts";
+import { findRoute, readRoutes, RouteRouter, retry429Delay, retryable, sleep, targetId, type Route } from "../core/routes.ts";
 import { updateJson, record } from "../core/storage.ts";
 import { authenticate, GatewayError, GatewayUsage, permits } from "./access.ts";
 import { decodeRequest, encodeResponse, ProtocolEncoder, protocolOf, type Protocol } from "./protocols.ts";
@@ -86,6 +86,23 @@ async function bodyOf(request: IncomingMessage, limit: number, signal: AbortSign
 		throw new GatewayError(400, "A request needs a model and a boolean stream flag");
 	return body;
 }
+/**
+ * A route's thinking level replaces the caller's in the request a native target receives, in that protocol's own
+ * field ("off" removes thinking); a translated target gets it as its reasoning option.
+ */
+function applyRouteReasoning(proto: Protocol, body: Record<string, unknown>, level: NonNullable<Route["reasoning"]>): void {
+	const off = level === "off";
+	if (proto === "messages") {
+		if (off) {
+			delete body.thinking;
+			if (record(body.output_config)) delete body.output_config.effort;
+		} else body.output_config = { ...(record(body.output_config) ? body.output_config : {}), effort: level };
+	} else if (proto === "chat") {
+		if (off) delete body.reasoning_effort;
+		else body.reasoning_effort = level;
+	} else if (off) delete body.reasoning;
+	else body.reasoning = { ...(record(body.reasoning) ? body.reasoning : {}), effort: level };
+}
 function json(res: ServerResponse, status: number, value: object): void {
 	res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
 	res.end(JSON.stringify(value));
@@ -116,6 +133,39 @@ async function write(res: ServerResponse, chunk: string | Uint8Array, signal: Ab
 }
 
 /** Both /gateway start and the standalone CLI call this, with no agent session in the request path. */
+/**
+ * Targets that said "not for a while". A 429 whose window is long (a weekly subscription cap answered "try again in
+ * ~8049 min" on 2026-11-27) is not retried, and the target is passed over until the window ends; a target still 429
+ * after its retries rests five minutes. In memory: a restart forgets, and the first request re-learns it.
+ */
+const resting = new Map<string, number>();
+/**
+ * How long a capped target rests before it is tried again, however long the vendor says the cap lasts. The operator
+ * sets it to the retry interval they want in front of a cheap fallback: short enough to catch a lifted cap, long enough
+ * not to spend a request on every step.
+ */
+const restMaxSeconds = (): number => {
+	const v = Number(process.env.PI_MULTI_ACCOUNT_REST_MAX_SECONDS);
+	return Number.isFinite(v) && v > 0 ? v : 1800;
+};
+/**
+ * How long a whole route may keep retrying from the top after every target refused. The caller (an agent, not a user
+ * waiting on a page) would rather have a slow turn than a failed one, so the wait happens here, invisibly.
+ */
+const routeRestartSeconds = (): number => {
+	const v = Number(process.env.PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS);
+	return Number.isFinite(v) && v >= 0 ? v : 180;
+};
+export const restingTargets = resting;
+function retryAfterSeconds(value: unknown, message = ""): number | undefined {
+	const n = typeof value === "string" ? Number(value) || Math.ceil((Date.parse(value) - Date.now()) / 1000) : typeof value === "number" ? value : NaN;
+	if (Number.isFinite(n) && n > 0) return n;
+	const m = /try again in ~?\s*(\d+(?:\.\d+)?)\s*(s|sec|second|m|min|minute|h|hour)/i.exec(message);
+	if (!m) return undefined;
+	const unit = m[2].toLowerCase();
+	return Number(m[1]) * (unit.startsWith("h") ? 3600 : unit.startsWith("m") ? 60 : 1);
+}
+
 export async function startGateway(
 	engine: PmaEngine,
 	options: GatewayOptions = {},
@@ -161,6 +211,7 @@ export async function startGateway(
 		const started = Date.now();
 		let status = 500;
 		let routeName = "";
+		let ledgerRoute = "";
 		let measured = noUsage();
 		let chosen: string | undefined;
 		let reservation = 0;
@@ -206,8 +257,10 @@ export async function startGateway(
 				if (typeof value === "string") nativeHeaders[name] = value;
 			}
 			routeName = body.model as string;
-			if (!permits(key, routeName)) throw new GatewayError(403, "This key cannot use the requested model");
-			let route = readRoutes(engine.agentDir).routes.find((r) => r.id === routeName);
+			let route = findRoute(readRoutes(engine.agentDir).routes, routeName);
+			if (!permits(key, routeName) && !(route && permits(key, route.id)))
+				throw new GatewayError(403, "This key cannot use the requested model");
+			if (route?.reasoning) applyRouteReasoning(proto, body, route.reasoning);
 			if (!route) {
 				const split = routeName.indexOf("/");
 				if (split < 1) throw new GatewayError(404, "Unknown route or model");
@@ -219,10 +272,14 @@ export async function startGateway(
 				}
 				route = { id: routeName, mode: "order", targets: [target], translate: true };
 			}
+			ledgerRoute = route.id;
 			const session = req.headers["x-session-id"] ?? req.headers["session-id"];
 			if (session !== undefined && (typeof session !== "string" || session.length > 256)) throw new GatewayError(400, "Invalid session id");
 			const sessionId = session ? createHash("sha256").update(`${key.id}\0${session}`).digest("hex") : undefined;
-			const targets = await router.candidates(route, sessionId);
+			const ordered = await router.candidates(route, sessionId);
+			const now = Date.now();
+			// a resting target goes to the back, not away: when every target rests, they are still tried in order
+			const targets = [...ordered.filter((t) => (resting.get(targetId(t)) ?? 0) <= now), ...ordered.filter((t) => (resting.get(targetId(t)) ?? 0) > now)];
 			const outputLimit = Math.max(
 				...targets.map((t) => {
 					try {
@@ -235,16 +292,26 @@ export async function startGateway(
 			// Reserve a conservative byte-based input upper bound and the model's full output ceiling.
 			reservation = Buffer.byteLength(JSON.stringify(body)) + outputLimit;
 			finish = usage.reserve(key, reservation);
-			let lastFailure: UpstreamFailure | undefined;
-			for (const target of targets) {
+			let lastFailure: GatewayError | undefined;
+			const retries429 = route.retry429 ?? 0;
+			let waited = 0;
+			let round = 0;
+			for (let index = 0, attempt = 0; index < targets.length; ) {
+				const target = targets[index];
+				const next = () => {
+					index++;
+					attempt = 0;
+				};
 				signal.throwIfAborted();
 				let resolved: ResolvedTarget;
 				try {
 					resolved = engine.resolve(target);
 				} catch {
+					next();
 					continue;
 				}
 				chosen = targetId({ provider: resolved.provider, account: resolved.account, model: resolved.model.id });
+				let translated = false;
 				try {
 					const native = resolved.model.api !== "azure-openai-responses" && protocolOf(resolved.model.api) === proto;
 					if (native) {
@@ -258,25 +325,34 @@ export async function startGateway(
 					} else {
 						if (route.translate === false)
 							throw new GatewayError(400, "Cross-protocol translation is disabled on this route", "unsupported_translation");
-						const decoded = decodeRequest(proto, body, resolved.model);
+						translated = true;
+						const decoded = decodeRequest(proto, body, resolved.model, route.translate === "lossy");
 						const encoder = new ProtocolEncoder(
 							proto,
 							routeName,
 							record(body.stream_options) && body.stream_options.include_usage === true,
 						);
 						let responseStatus: number | undefined;
+						let responseRetryAfter: unknown;
 						const stream = engine.stream(resolved, decoded.context, {
 							...decoded.options,
+							...(route.reasoning ? { reasoning: route.reasoning === "off" ? undefined : route.reasoning } : {}),
 							signal,
 							sessionId,
 							onResponse: (r) => {
 								responseStatus = r.status;
+								const h = (r as { headers?: Record<string, string> }).headers;
+								responseRetryAfter = h?.["retry-after"] ?? h?.["Retry-After"];
 							},
 						});
 						let start = "";
 						let final;
 						for await (const event of stream) {
-							if (event.type === "error") throw new UpstreamFailure(responseStatus);
+							if (event.type === "error") {
+							if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
+								console.error(`translated ${chosen} ${responseStatus ?? "-"}: ${String(event.error?.errorMessage ?? "").slice(0, 400).replace(/\s+/g, " ")}`);
+							throw new UpstreamFailure(responseStatus, undefined, retryAfterSeconds(responseRetryAfter, String(event.error?.errorMessage ?? "")));
+						}
 							if (event.type === "done") final = event.message;
 							if (body.stream === true) {
 								const chunk = encoder.encode(event);
@@ -309,10 +385,68 @@ export async function startGateway(
 					res.end();
 					return;
 				} catch (error) {
-					lastFailure = error instanceof UpstreamFailure ? error : new UpstreamFailure(undefined);
 					if (res.headersSent || signal.aborted) throw error;
+					// This target cannot take the request in its protocol: that is a fact about the target, found before
+					// anything was sent, so the next one gets its turn. With no target left, the caller sees this reason.
+					if (error instanceof GatewayError && !(error instanceof UpstreamFailure) && error.code === "unsupported_translation") {
+						if (process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`skip ${chosen}: ${error.message}`);
+						lastFailure = error;
+						next();
+						continue;
+					}
+					// A translated target that refuses the request (400/413/422) refuses the translation, or its own smaller
+					// limits: a conversation that fits the native target's window can be too long for this one. That is no
+					// verdict on the caller's request, so the next target decides. A native target's 400 is the caller's.
+					if (
+						translated &&
+						(index < targets.length - 1 || routeRestartSeconds() > 0) &&
+						((error instanceof UpstreamFailure && [400, 413, 422, 429].includes(error.upstreamStatus ?? 0)) ||
+							(error instanceof GatewayError && !(error instanceof UpstreamFailure) && error.status === 400))
+					) {
+						// A 429 on a translated target is a cap on that target, not a verdict on the request: rest it and go on.
+						if (error instanceof UpstreamFailure && error.upstreamStatus === 429) {
+							const window = error.retryAfter ?? 0;
+							resting.set(chosen, Date.now() + Math.min(Math.max(window, 600), restMaxSeconds()) * 1000);
+						}
+						lastFailure = error;
+						next();
+						continue;
+					}
+					lastFailure = error instanceof UpstreamFailure ? error : new UpstreamFailure(undefined);
 					if (error instanceof GatewayError && !(error instanceof UpstreamFailure)) throw error;
 					if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus)) throw error;
+					// a rate limit is often a burst: the same target gets its retries before the route gives it up
+					if (error instanceof UpstreamFailure && error.upstreamStatus === 429) {
+						const window = error.retryAfter ?? 0;
+						if (window > 60) {
+							// A cap, not a burst: no retries. Rest at most 30 minutes, then the next request looks again: on
+							// 2026-11-27 a "try again in ~8049 min" was lifted within the hour (the account was reset), and
+							// trusting the window would have parked the route's first target for 5.6 days.
+							resting.set(chosen, Date.now() + Math.min(window, restMaxSeconds()) * 1000);
+							if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
+								console.error(`rest ${chosen} for ${Math.round(Math.min(window, restMaxSeconds()) / 60)} min (vendor said ${Math.round(window / 60)} min)`);
+						} else if (attempt < retries429) {
+							attempt++;
+							await sleep(retry429Delay(attempt, error.retryAfter), signal);
+							continue;
+						} else if (retries429 > 0) resting.set(chosen, Date.now() + 5 * 60_000);
+					}
+					next();
+					if (index < targets.length) continue;
+					// The whole route refused on caps or errors that pass: wait and start again from the top, so the caller
+					// never sees a 429 that the gateway could have ridden out.
+					const capped = lastFailure instanceof UpstreamFailure && (lastFailure.upstreamStatus === 429 || retryable(lastFailure.upstreamStatus));
+					if (!capped || routeRestartSeconds() <= 0) break;
+					const wait = [2000, 5000, 10000, 30000, 60000][Math.min(round++, 4)];
+					if (waited + wait > routeRestartSeconds() * 1000) break;
+					// A wait the caller's deadline cannot cover is not started: hand back the 429, not a 504.
+					if (started + (options.timeoutMs ?? 120_000) - Date.now() < wait + 1000) break;
+					waited += wait;
+					if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
+						console.error(`route ${route.id}: every target refused, waiting ${Math.round(wait / 1000)} s and trying again (${Math.round(waited / 1000)} s of ${routeRestartSeconds()} s)`);
+					await sleep(wait, signal);
+					index = 0;
+					attempt = 0;
 				}
 			}
 			throw lastFailure ?? new UpstreamFailure(undefined, "All route targets failed before output");
@@ -347,7 +481,7 @@ export async function startGateway(
 			}
 		} finally {
 			finish?.({
-				route: routeName,
+				route: ledgerRoute || routeName,
 				target: chosen,
 				status,
 				input: measured.known ? measured.input : reservation,

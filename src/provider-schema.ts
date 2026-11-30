@@ -123,8 +123,9 @@ export function activeAnthropicToken(): string | undefined {
 	} catch {
 		return undefined;
 	}
-	const providers = (parsed as { providers?: Record<string, { active?: string; accounts?: Record<string, { access?: unknown }> }> }).providers;
+	const providers = (parsed as { providers?: Record<string, { active?: string; accounts?: Record<string, { type?: string; access?: unknown; key?: unknown }> }> }).providers;
 	const state = providers?.["anthropic"];
-	const access = state?.active === undefined ? undefined : state.accounts?.[state.active]?.access;
+	const stored = state?.active === undefined ? undefined : state.accounts?.[state.active];
+	const access = stored && (stored.type === "api_key" ? stored.key : stored.access);
 	return typeof access === "string" && access.length > 0 ? access : undefined;
 }

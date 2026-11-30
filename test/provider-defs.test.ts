@@ -53,6 +53,7 @@ test("a definition is validated field by field, and a typo is a load error", () 
 		[{ ...definition, models: [{ id: "a", api: "grpc" }] }, /models\[0\].api must be one of/],
 		[{ ...definition, models: [{ id: "a" }, { id: "a" }] }, /duplicate id/],
 		[{ ...definition, models: [{ id: "a", input: ["audio"] }] }, /input must be/],
+		[{ ...definition, models: [{ id: "a", compat: "chat-template" }] }, /compat must be an object/],
 	];
 	for (const [value, message] of bad) assert.throws(() => checkProviderDefinition(value), message);
 });

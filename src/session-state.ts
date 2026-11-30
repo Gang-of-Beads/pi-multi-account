@@ -8,6 +8,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ALIAS_PREFIX, aliasAccountName } from "./aliases.ts";
 import { credentialSummary, logError, logInfo } from "./debug-log.ts";
+import { wireCredential } from "./core/credentials.ts";
 import { errorMessage } from "./errors.ts";
 import { isPoolProvider, lastPoolAccount, poolFirstPick, poolLabel } from "./pool.ts";
 import { accountsNeedingRelogin } from "./refresh.ts";
@@ -63,7 +64,7 @@ export async function updateBillingStatus(store: AccountStore, ctx: ExtensionCon
 			storedActive: state.active,
 			resolvedAccount: account,
 			needsRelogin: failedAccounts,
-			credential: account ? credentialSummary(state.accounts[account]) : undefined,
+			credential: account ? credentialSummary(wireCredential(state.accounts[account])) : undefined,
 		});
 	} catch (error) {
 		// Non-fatal; accounts may be mid-write.
