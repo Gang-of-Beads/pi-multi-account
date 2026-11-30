@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.4.0
 
 - Named API key profiles: an account can hold `{ "type": "api_key", "key": … }` beside the OAuth ones, so an API key is
   an account like any other — `anthropic-personal-api/<model>`, a pool member, a route target, a `/model` entry — while
