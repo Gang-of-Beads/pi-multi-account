@@ -210,6 +210,31 @@ Binding another explicit IP is an opt-in. There is no built-in TLS termination: 
 reverse proxy or private tunnel when sharing beyond loopback. Browser Origin requests and CORS
 are disabled by default. Do not expose this gateway publicly without a separate security review.
 
+## Allowances
+
+What is left of a subscription's plan, read where the vendors' own clients read it: Anthropic's
+OAuth usage endpoint (Claude Code's `/usage`) and ChatGPT's backend usage endpoint (Codex's
+`/status`). Neither is an official API, so each parser tolerates missing windows and reports what
+it could read.
+
+```bash
+pi-multi-account usage                 # every subscription account, both providers
+pi-multi-account usage anthropic work  # one account
+pi-multi-account usage --json          # the same as data
+```
+
+```
+anthropic work
+  seven_day: 8% left · resets 2026-12-05 10:59
+  extra_usage: 100% left · $1.50 of $20.00
+```
+
+Over HTTP, `GET /v1/usage` answers the same as JSON (`{ object: "list", data: [...] }`). Allowances
+belong to an account rather than to a key, so the endpoint needs an admin key. Figures are read on
+request and never cached; they decide no routing on their own — a refusal still teaches the
+gateway that an account is spent. `PI_OFFLINE=1` answers `offline` per account instead of calling
+out. Accounts of a provider without a usage endpoint (xAI, Copilot) are not listed.
+
 ## API and caller keys
 
 - `GET /healthz`: minimal unauthenticated health result.

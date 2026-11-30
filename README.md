@@ -90,6 +90,7 @@ A pool named `anthropic` deliberately replaces the native Anthropic provider, so
 | `pi-multi-account provider add\|list\|remove` | Define a relay or self-hosted provider as data (CLI, not a slash command) |
 | `/pools` | List legacy Anthropic aggregate pools |
 | `/pma-models` | Refresh live subscription model catalogs |
+| `pi-multi-account usage [provider] [account]` | Remaining allowance of subscription accounts; `--json` for data, also `GET /v1/usage` with an admin key |
 | `/routes [add <id> <provider/model>...]` | List or create shared cross-provider routes |
 | `/gateway start [port]`, `stop`, `status`, `key` | Explicitly manage an optional HTTP listener and caller keys |
 | `/fast [on\|off\|status]` | Codex Fast mode for this session; see [Codex Fast mode](#codex-fast-mode) |

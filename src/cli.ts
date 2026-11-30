@@ -11,6 +11,7 @@ import { defineOwn, defineOwnMap, getOwnCredential } from "@narumitw/pi-accounts
 import { isDefaultPiLoginName } from "./names.ts";
 import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
 import { addProviderDef, readProviderDefs, removeProviderDef } from "./core/provider-defs.ts";
+import { readAccountUsage, USAGE_PROVIDERS, usageLines } from "./core/usage.ts";
 import { readJson } from "./core/storage.ts";
 import { createCallerKey, revokeCallerKey, keysPath } from "./gateway/access.ts";
 import { startGateway } from "./gateway/server.ts";
@@ -40,6 +41,7 @@ const HELP = `pi-multi-account
   account add-key <name> [provider] [key]    Store a named API key profile (key: argument, or stdin)
   account list [provider]                    List accounts; key profiles are marked
   account remove <provider> <name>           Forget one account
+  usage [provider] [account] [--json]        Remaining allowance of subscription accounts
 
 Shared data directory: Pi's agent dir, or --agent-dir <path>.
 The gateway never executes tools or starts an agent session.
@@ -53,6 +55,7 @@ export async function main(argv: string[]): Promise<void> {
 			port: { type: "string" },
 			"agent-dir": { type: "string" },
 			admin: { type: "boolean" },
+			json: { type: "boolean" },
 			help: { type: "boolean" },
 		},
 	});
@@ -61,6 +64,25 @@ export async function main(argv: string[]): Promise<void> {
 	const dir = getAgentDir();
 	if (!command || values.help) {
 		process.stdout.write(HELP);
+		return;
+	}
+	if (command === "usage") {
+		const [only, account] = positionals.slice(1);
+		const state = readJson<{ providers: Record<string, { active?: string; accounts: Record<string, { type?: string; access?: string }> }> }>(
+			`${dir}/pi-accounts.json`,
+			{ providers: {} },
+		);
+		const targets: { provider: string; account: string; token: string }[] = [];
+		for (const provider of only === undefined ? [...USAGE_PROVIDERS] : [only]) {
+			const accounts = state.providers[provider]?.accounts ?? {};
+			for (const [name, credential] of Object.entries(accounts))
+				if (credential.type === "oauth" && credential.access && (account === undefined || name === account))
+					targets.push({ provider, account: name, token: credential.access });
+		}
+		if (targets.length === 0) throw new Error(`no OAuth account to ask${only ? ` for ${only}` : ""}`);
+		const usages = await Promise.all(targets.map((t) => readAccountUsage(t.provider, t.account, t.token)));
+		if (values.json) process.stdout.write(`${JSON.stringify(usages, null, 2)}\n`);
+		else process.stdout.write(`${usageLines(usages).join("\n")}\n`);
 		return;
 	}
 	if (command === "key") {

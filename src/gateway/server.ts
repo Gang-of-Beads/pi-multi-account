@@ -7,6 +7,7 @@ import type { PmaEngine, ResolvedTarget } from "../core/engine.ts";
 import { findRoute, readRoutes, RouteRouter, retry429Delay, retryable, sleep, targetId, type Route } from "../core/routes.ts";
 import { updateJson, record } from "../core/storage.ts";
 import { authenticate, GatewayError, GatewayUsage, permits } from "./access.ts";
+import { accountUsages } from "../core/usage.ts";
 import { decodeRequest, encodeResponse, ProtocolEncoder, protocolOf, type Protocol } from "./protocols.ts";
 import { nativeRequest, relayNative, UpstreamFailure, noUsage, type MeasuredUsage } from "./native.ts";
 
@@ -236,6 +237,12 @@ export async function startGateway(
 			if (path === "/stats" && req.method === "GET") {
 				if (!key.admin) throw new GatewayError(403, "An admin key is required");
 				json(res, 200, usage.stats());
+				return;
+			}
+			if (path === "/v1/usage" && req.method === "GET") {
+				// Allowances are account-wide, so they are not scoped by key; an admin key is required.
+				if (!key.admin) throw new GatewayError(403, "An admin key is required");
+				json(res, 200, { object: "list", data: await accountUsages(engine, signal) });
 				return;
 			}
 			if (path === "/v1/models" && req.method === "GET") {
