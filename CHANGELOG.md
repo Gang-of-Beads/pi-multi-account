@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.0
+
+- `usage [provider] [account] [--json]` and `GET /v1/usage` (admin key) report what is left of a subscription's allowance and when it resets, read from Anthropic's OAuth usage endpoint and ChatGPT's backend usage endpoint — the ones Claude Code's `/usage` and Codex's `/status` read. Nothing is cached and no routing decision is taken from it.
+
 ## 1.4.1
 
 - Regenerate the lockfile after the merge: the branch still pinned pi 1.5.0, so `npm ci` in the release job refused it.
