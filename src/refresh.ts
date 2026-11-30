@@ -359,7 +359,7 @@ function refreshBlockedUntil(
 	return failure.nextAttemptAt > now ? failure.nextAttemptAt : undefined;
 }
 
-/** Why an account needs attention, for the footer and `/account-log`. */
+/** Why an account needs attention; the extension puts these in its footer, the CLI in its own report. */
 export function refreshFailureDetail(providerId: string, accountName: string): string | undefined {
 	return refreshFailures.get(refreshFailureKey(providerId, accountName))?.detail;
 }
@@ -452,9 +452,9 @@ async function refreshAccountCredentialOnce(
 	// as an auth failure: the owner lost turns to a credential that was fine
 	// and a lock that was merely slow. The lock is now held only for the write.
 	const current = (await store.readProviderAsync(provider.id)).accounts[accountName];
-	if (!current || current.type !== "oauth") {
-		throw new Error(`Account "${accountName}" was removed while refreshing.`);
-	}
+	// An api-key profile occupies the name too; it is the interval that owns oauth credentials only.
+	if (!current) throw new Error(`Account "${accountName}" was removed while refreshing.`);
+	if (current.type !== "oauth") throw new Error(`Account "${accountName}" is an API key profile; it has no oauth credential to refresh.`);
 	if (current.access !== credential.access) {
 		logInfo("refresh.superseded", {
 			provider: provider.id,

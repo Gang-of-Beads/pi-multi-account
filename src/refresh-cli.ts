@@ -39,7 +39,8 @@ import { refreshAccountCredential } from "./refresh.ts";
 interface AccountOutcome {
 	account: string;
 	action: "refreshed" | "still-valid" | "failed" | "skipped";
-	expiresInMin: number;
+	/** Absent for an account with no oauth credential: there is no expiry to report. */
+	expiresInMin?: number;
 	before?: string;
 	after?: string;
 	detail?: string;
@@ -71,11 +72,15 @@ async function main(): Promise<number> {
 
 	for (const account of names) {
 		const credential = state.accounts[account];
-		const expiresInMin = credential?.type === "oauth" ? Math.round((credential.expires - now) / 60000) : 0;
-		if (!credential || credential.type !== "oauth") {
-			outcomes.push({ account, action: "skipped", expiresInMin, detail: "no stored oauth credential" });
+		if (!credential) {
+			outcomes.push({ account, action: "skipped", detail: "no stored credential" });
 			continue;
 		}
+		if (credential.type !== "oauth") {
+			outcomes.push({ account, action: "skipped", detail: "API key profile" });
+			continue;
+		}
+		const expiresInMin = Math.round((credential.expires - now) / 60000);
 		if (!force && credential.expires > now + windowMs) {
 			outcomes.push({ account, action: "still-valid", expiresInMin, after: fingerprint(credential.access) });
 			continue;
@@ -116,9 +121,12 @@ async function main(): Promise<number> {
 		process.stdout.write("No Anthropic accounts stored; nothing to refresh.\n");
 	} else {
 		for (const o of outcomes) {
-			const window = `${o.expiresInMin >= 0 ? "expires in" : "expired"} ${Math.abs(o.expiresInMin)}min`;
+			// A skipped profile has no expiry to print.
+			const window = o.expiresInMin === undefined
+				? ""
+				: ` (${o.expiresInMin >= 0 ? "expires in" : "expired"} ${Math.abs(o.expiresInMin)}min)`;
 			const tokens = o.before ? ` ${o.before} → ${o.after}` : o.after ? ` ${o.after}` : "";
-			process.stdout.write(`${o.account}: ${o.action} (${window})${tokens}${o.detail ? ` — ${o.detail}` : ""}\n`);
+			process.stdout.write(`${o.account}: ${o.action}${window}${tokens}${o.detail ? ` — ${o.detail}` : ""}\n`);
 		}
 	}
 

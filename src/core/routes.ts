@@ -33,6 +33,10 @@ export function parseTarget(reference: string): Target {
 	const referenceModel = reference.slice(slash + 1);
 	const colon = referenceModel.lastIndexOf(":");
 	const tail = colon < 0 ? "" : referenceModel.slice(colon + 1);
+	// A tail shaped like a shape (`openai-completions`, `anthropic-messages`) but unknown is a typo,
+	// not part of the id: silently absorbing it only surfaces later as "unknown model".
+	if (/^(anthropic|openai)-[a-z-]+$/.test(tail) && !(PROVIDER_APIS as readonly string[]).includes(tail))
+		throw new Error(`Unknown api "${tail}"; use one of ${PROVIDER_APIS.join(", ")}`);
 	const pinned = (PROVIDER_APIS as readonly string[]).includes(tail) ? (tail as ProviderApi) : undefined;
 	const model = pinned === undefined ? referenceModel : referenceModel.slice(0, colon);
 	const target = { provider, ...(account === undefined ? {} : { account }), model, ...(pinned === undefined ? {} : { api: pinned }) };
@@ -87,7 +91,8 @@ export async function saveRoute(dir: string, route: Route): Promise<void> {
 		return { value: file, result: undefined };
 	});
 }
-export const targetId = (t: Target): string => `${t.provider}/${t.account ?? ""}/${t.model}`;
+/** Identity of one target: two entries differing only in shape are two entries, not one. */
+export const targetId = (t: Target): string => `${t.provider}/${t.account ?? ""}/${t.model}${t.api === undefined ? "" : `:${t.api}`}`;
 export const retryable = (status?: number): boolean =>
 	status === undefined || status === 200 || [401, 403, 404, 408, 429].includes(status) || status >= 500;
 export function errorMessage(model: Model<Api>, message: string, aborted = false): AssistantMessage {
