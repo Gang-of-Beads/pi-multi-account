@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.3
+
+- A misspelt `:api` on a route target is refused instead of becoming part of the model id; two targets differing only in shape are no longer collapsed by `targetId`.
+- The pool's session record is per session, so one pool's switch no longer discards another pool's entry; the session id is read once per request.
+- An API key profile reads as one when a refresh meets it, instead of "was removed", and prints no `0min` expiry.
+
 ## 1.2.2
 
 - An edited provider definition is applied: the cache is keyed by the definition's content, so an in-place edit replaces its provider instead of never taking effect.
