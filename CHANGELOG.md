@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- Regenerate the lockfile after the merge: the branch still pinned pi 1.5.0, so `npm ci` in the release job refused it.
+
 ## 1.4.0
 
 - Named API key profiles: an account can hold `{ "type": "api_key", "key": … }` beside the OAuth ones, so an API key is
