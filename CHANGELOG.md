@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.1
+
+- An unreadable account store now says what to do: the parse error is followed by "if this host was started before the account file was last written, restart it so it loads the current schema". A host started before API key profiles were installed rejected every store that has one ("`personal-api` credential type must be oauth") and every turn failed with no way forward in the message.
+- Pin both account shapes with tests: an API key profile reads beside an OAuth account, and an unknown credential shape carries the restart hint.
+
 ## 1.5.0
 
 - `usage [provider] [account] [--json]` and `GET /v1/usage` (admin key) report what is left of a subscription's allowance and when it resets, read from Anthropic's OAuth usage endpoint and ChatGPT's backend usage endpoint — the ones Claude Code's `/usage` and Codex's `/status` read. Nothing is cached and no routing decision is taken from it.

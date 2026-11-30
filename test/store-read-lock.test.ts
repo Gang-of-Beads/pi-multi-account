@@ -34,6 +34,32 @@ test("reading the store does not wait for another process's write lock", async (
 	}
 });
 
+test("an API key profile is a readable account, next to an OAuth one", async () => {
+	const file = join(mkdtempSync(join(tmpdir(), "pi-multi-account-read-lock-")), "pi-accounts.json");
+	writeFileSync(
+		file,
+		JSON.stringify({
+			version: 1,
+			providers: { anthropic: { active: "a", accounts: { a: { type: "oauth", access: "x", refresh: "r", expires: 1 }, "a-api": { type: "api_key", key: "sk-ant-usr-x" } } } },
+		}),
+		{ mode: 0o600 },
+	);
+	const store = new LocklessReadAccountStore(file, new FileAccountStorageBackend(file));
+	assert.deepEqual(Object.keys((await store.readProviderAsync("anthropic")).accounts), ["a", "a-api"]);
+});
+
+test("a store fact this build cannot read says to restart the host", async () => {
+	const file = join(mkdtempSync(join(tmpdir(), "pi-multi-account-read-lock-")), "pi-accounts.json");
+	// What an older build prints for an API key profile: the credential shape is unknown to it.
+	writeFileSync(
+		file,
+		JSON.stringify({ version: 1, providers: { anthropic: { accounts: { "personal-api": { type: "api_key_v2", key: "sk-ant-usr-x" } } } } }),
+		{ mode: 0o600 },
+	);
+	const store = new LocklessReadAccountStore(file, new FileAccountStorageBackend(file));
+	await assert.rejects(store.readProviderAsync("anthropic"), /restart it so it loads the current schema/);
+});
+
 test("a corrupt store still fails loudly", async () => {
 	const file = join(mkdtempSync(join(tmpdir(), "pi-multi-account-read-lock-")), "pi-accounts.json");
 	writeFileSync(file, "{not json", { mode: 0o600 });

@@ -38,11 +38,25 @@ export class LocklessReadAccountStore extends AccountStore {
 
 	override read(): AccountsData {
 		const value = readJson<unknown>(this.filePath, undefined);
-		return parseAccountsData(value === undefined ? undefined : JSON.stringify(value));
+		return this.parse(value === undefined ? undefined : JSON.stringify(value));
 	}
 
 	override async readAsync(): Promise<AccountsData> {
-		return parseAccountsData(await readIfExists(this.filePath));
+		return this.parse(await readIfExists(this.filePath));
+	}
+
+	/**
+	 * pi-accounts owns the schema, so a store carrying facts this build does not know
+	 * (an API key profile read by a build from before 1.3.0, say) fails here. Say so:
+	 * otherwise the report is "credential type must be oauth" with no way forward.
+	 */
+	private parse(text: string | undefined): AccountsData {
+		try {
+			return parseAccountsData(text);
+		} catch (error) {
+			const detail = error instanceof Error ? error.message : String(error);
+			throw new Error(`${detail}. If this host was started before the account file was last written, restart it so it loads the current schema.`);
+		}
 	}
 }
 
