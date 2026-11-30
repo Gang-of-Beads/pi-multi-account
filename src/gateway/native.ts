@@ -110,6 +110,25 @@ export class SseInspector {
 	}
 }
 
+/**
+ * Anthropic accepts tool ids matching ^[a-zA-Z0-9_-]+$ only. A conversation another vendor answered through a lossy
+ * route carries that vendor's ids (OpenAI Responses: "call_…|fc_…"), and the first turn Anthropic got afterwards was
+ * refused with a 400 on every retry (2026-11-27, Letta). The ids only pair a tool_use with its tool_result inside one
+ * request, so each invalid id is rewritten the same way in both places; valid ids are untouched.
+ */
+export function anthropicToolIds(body: Record<string, unknown>): void {
+	const fix = (id: unknown) => (typeof id === "string" && !/^[a-zA-Z0-9_-]+$/.test(id) ? id.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 200) || "tool" : id);
+	if (!Array.isArray(body.messages)) return;
+	for (const m of body.messages) {
+		if (!record(m) || !Array.isArray(m.content)) continue;
+		for (const b of m.content) {
+			if (!record(b)) continue;
+			if ((b.type === "tool_use" || b.type === "server_tool_use") && "id" in b) b.id = fix(b.id);
+			if (b.type === "tool_result" && "tool_use_id" in b) b.tool_use_id = fix(b.tool_use_id);
+		}
+	}
+}
+
 export async function nativeRequest(
 	engine: PmaEngine,
 	target: ResolvedTarget,
@@ -137,6 +156,7 @@ export async function nativeRequest(
 	headers.set("accept", raw.stream === true ? "text/event-stream" : "application/json");
 	let base = auth.baseUrl ?? target.model.baseUrl;
 	let body: Record<string, unknown> = structuredClone({ ...raw, model: target.model.id });
+	if (proto === "messages") anthropicToolIds(body);
 	let path = proto === "messages" ? "/v1/messages" : proto === "chat" ? "/chat/completions" : "/responses";
 	if (target.provider === "xai" && target.model.baseUrl.includes("cli-chat-proxy.grok.com")) {
 		base = "https://cli-chat-proxy.grok.com/v1";
@@ -206,17 +226,46 @@ export async function nativeRequest(
 	return response;
 }
 
+/**
+ * The vendor's own error type and message for a refused request (400/413/422), when its body is the vendor's JSON error.
+ * A client acts on it: Letta compacts and retries when the message says "prompt is too long", and with only "HTTP 400"
+ * the main conversation failed every turn at 1,001,055 tokens (2026-11-27). Anything else in the body stays out, and so
+ * do bodies that are not a vendor error object; key-like strings are masked.
+ */
+export function vendorReason(status: number, body: string): string {
+	if (![400, 413, 422].includes(status) || !body) return "";
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(body);
+	} catch {
+		return "";
+	}
+	const e = record(parsed) && record(parsed.error) ? parsed.error : record(parsed) ? parsed : undefined;
+	const message = e && typeof e.message === "string" ? e.message : "";
+	if (!message) return "";
+	const type = e && typeof e.type === "string" ? `${e.type}: ` : "";
+	return `: ${(type + message).replace(/\b(sk|pk|rk|sess|pmak)[-_][A-Za-z0-9_-]{8,}|Bearer\s+\S+/g, "[redacted]").slice(0, 300)}`;
+}
+
 export async function relayNative(
 	response: Response,
 	options: { streaming: boolean; signal: AbortSignal; commit: (sse: boolean) => void; write: (chunk: Uint8Array) => Promise<void> },
 ): Promise<MeasuredUsage> {
 	if (!response.ok) {
-		await response.body?.cancel();
+		// The vendor's reason stays out of the caller's reply (it can quote the request), but the operator needs it: a bare
+		// "HTTP 400" left a broken conversation undiagnosable (2026-11-27, a 1M-token context). It goes to the service log.
+		let reason = "";
+		try {
+			reason = (await response.text()).slice(0, 600).replace(/\s+/g, " ");
+		} catch {
+			await response.body?.cancel().catch(() => undefined);
+		}
+		if (reason && process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`upstream ${response.status}: ${reason}`);
 		const retry = response.headers.get("retry-after");
 		const seconds = retry ? Number(retry) || Math.ceil((Date.parse(retry) - Date.now()) / 1000) : undefined;
 		throw new UpstreamFailure(
 			response.status,
-			"Upstream request failed",
+			`Upstream request failed${vendorReason(response.status, reason)}`,
 			seconds !== undefined && Number.isFinite(seconds) && seconds > 0 ? seconds : undefined,
 		);
 	}

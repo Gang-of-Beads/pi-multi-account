@@ -72,6 +72,7 @@ async function main(): Promise<number> {
 
 	for (const account of names) {
 		const credential = state.accounts[account];
+		// Neither a key profile nor a missing entry has an expiry to report.
 		if (!credential) {
 			outcomes.push({ account, action: "skipped", detail: "no stored credential" });
 			continue;

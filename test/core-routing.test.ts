@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream, type Provider, type Model, type Api, type AssistantMessage } from "@earendil-works/pi-ai";
 import { PmaEngine } from "../src/core/engine.ts";
-import { RouteRouter, saveRoute, readRoutes, validateRoutes, parseTarget, type Route } from "../src/core/routes.ts";
+import { RouteRouter, saveRoute, readRoutes, validateRoutes, parseTarget, findRoute, type Route } from "../src/core/routes.ts";
 process.env.PI_OFFLINE = "1";
 process.env.PI_MULTI_ACCOUNT_LOG = "0";
 const dir = mkdtempSync(join(tmpdir(), "pma-routing-v1-"));
@@ -171,3 +171,22 @@ const context = { messages: [{ role: "user" as const, content: "hello", timestam
 	assert.throws(() => validateRoutes({ version: 1, routes: [{ ...route, mode: "smart" }] }), /Invalid/);
 }
 console.log("ok: shared routes (failover boundary, affinity, cancellation, scheduling, atomic writes)");
+
+{
+	// route aliases and thinking levels are validated, and an alias finds its route
+	const t = [{ provider: "anthropic", model: "claude-opus-5-5" }];
+	const file = validateRoutes({ version: 1, routes: [{ id: "high", mode: "order", targets: t, aliases: ["claude-opus-5-5"], reasoning: "low" }] });
+	assert.equal(findRoute(file.routes, "claude-opus-5-5")?.id, "high");
+	assert.equal(findRoute(file.routes, "high")?.id, "high");
+	assert.equal(findRoute(file.routes, "other"), undefined);
+	const bad: unknown[] = [
+		[{ id: "a", mode: "order", targets: t, reasoning: "huge" }],
+		[{ id: "a", mode: "order", targets: t, aliases: ["a"] }],
+		[{ id: "a", mode: "order", targets: t, aliases: ["x", "x"] }],
+		[{ id: "a", mode: "order", targets: t, aliases: ["b"] }, { id: "b", mode: "order", targets: t }],
+		[{ id: "a", mode: "order", targets: t, aliases: ["x"] }, { id: "b", mode: "order", targets: t, aliases: ["x"] }],
+		[{ id: "a", mode: "order", targets: t, aliases: ["bad name"] }],
+	];
+	for (const routes of bad) assert.throws(() => validateRoutes({ version: 1, routes }), /Invalid or duplicate route/);
+	console.log("ok: route aliases and thinking levels");
+}
