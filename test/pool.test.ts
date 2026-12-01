@@ -33,6 +33,7 @@ import {
 	drainPoolNotices,
 	failoverReason,
 	isFailoverEligible,
+	isOutOfCredit,
 	isPoolProvider,
 	lastPoolAccount,
 	planAccountOrder,
@@ -173,6 +174,14 @@ assert.equal(
 	"a 2xx that then failed on the stream is how the gateway delivers its client-fingerprint block",
 );
 assert.equal(failoverReason(400), undefined, "a request problem is not an account problem");
+// Anthropic answers an exhausted key balance with a 400, which is an account problem.
+const OUT_OF_CREDIT_BODY =
+	'400 {"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}';
+assert.equal(failoverReason(400, OUT_OF_CREDIT_BODY), "out-of-credit", "an empty balance must move the pool on");
+assert.equal(failoverReason(400, "messages: field required"), undefined, "another 400 stays a request problem");
+assert.equal(isFailoverEligible(400, OUT_OF_CREDIT_BODY), true);
+assert.equal(failoverReason(402, "payment required"), "transient-status", "a bare payment-required answer is account-level on its own");
+assert.equal(isOutOfCredit(402, "insufficient_quota"), true, "the OpenAI wording counts too");
 assert.equal(failoverReason(301), "stream-error", "a resolved 3xx that then failed is still a stream error");
 assert.equal(failoverReason(0), "no-status", "a literal 0 means the request never answered");
 assert.equal(isFailoverEligible(429), true);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.2
+
+- An exhausted API-key balance no longer ends the request on that account. Anthropic answers it with a 400 `invalid_request_error` ("Your credit balance is too low"), which the pool classified as a request problem and reported verbatim; an account-level 400 (also OpenAI-style `insufficient_quota`) now fails over like a 429 and marks the account as out of credit, and a bare 402 does the same. A 400 that is really about the request still stays one.
+- The `anthropic` pool's explicit order was overwritten to `all` on this machine, which is why the empty key profile came before the key with balance; ordering is a config fact, the classification above is the code fix.
+
 ## 1.5.1
 
 - An unreadable account store now says what to do: the parse error is followed by "if this host was started before the account file was last written, restart it so it loads the current schema". A host started before API key profiles were installed rejected every store that has one ("`personal-api` credential type must be oauth") and every turn failed with no way forward in the message.

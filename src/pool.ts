@@ -71,7 +71,7 @@ type StreamKind = "stream" | "streamSimple";
 type ProviderState = Awaited<ReturnType<AccountStore["readProviderAsync"]>>;
 
 /** Statuses that are worth trying a different account for. */
-const FAILOVER_STATUSES = new Set([401, 403, 408, 429, 500, 502, 503, 504, 529]);
+const FAILOVER_STATUSES = new Set([401, 402, 403, 408, 429, 500, 502, 503, 504, 529]);
 
 /**
  * How many times the account list is walked before the request is reported failed.
@@ -259,7 +259,20 @@ export function resetPoolStateForTesting(): void {
  * inside a 200 response, so no 4xx/5xx status ever exists to match. The observed
  * incident: a pool sat on one account while every retry hit the same block.
  */
-export type FailoverReason = "no-status" | "transient-status" | "stream-error";
+export type FailoverReason = "no-status" | "transient-status" | "stream-error" | "out-of-credit";
+
+/**
+ * A 400 that is about the account, not the request.
+ *
+ * Anthropic answers an exhausted API-key balance with 400 `invalid_request_error` and
+ * "Your credit balance is too low"; a plain 400 stays a request error, so the phrase
+ * match is what separates "this key cannot pay" from "this request is wrong".
+ */
+const OUT_OF_CREDIT = /credit balance is too low|insufficient[_ ]quota|exceeded your current quota|quota exceeded/iu;
+
+export function isOutOfCredit(status: number | undefined, message: string): boolean {
+	return (status === 400 || status === 402) && OUT_OF_CREDIT.test(message);
+}
 
 /**
  * The sentence that keeps "credential validation failed" from reading as a bad account.
@@ -273,8 +286,9 @@ export function validationHint(body: string): string {
 	return "\n\npi-multi-account: the gateway could not validate the credential this time; the stored tokens are usually fine, so retry before reaching for /accounts.";
 }
 
-export function failoverReason(status: number | undefined): FailoverReason | undefined {
+export function failoverReason(status: number | undefined, message = ""): FailoverReason | undefined {
 	if (status === undefined || status === 0) return "no-status";
+	if (isOutOfCredit(status, message)) return "out-of-credit";
 	if (FAILOVER_STATUSES.has(status)) return "transient-status";
 	return status < 400 ? "stream-error" : undefined;
 }
@@ -285,8 +299,8 @@ export function failoverReason(status: number | undefined): FailoverReason | und
  * The caller still guards on "nothing was streamed yet", so a mid-stream break
  * with a partial answer is not silently replayed on top of what the user has.
  */
-export function isFailoverEligible(status: number | undefined): boolean {
-	return failoverReason(status) !== undefined;
+export function isFailoverEligible(status: number | undefined, message = ""): boolean {
+	return failoverReason(status, message) !== undefined;
 }
 
 /** How a failure reads to the user, so a 200-with-error is not "failed (200)". */
@@ -295,7 +309,9 @@ function describeFailure(reason: FailoverReason, status: number | undefined): st
 		? "failed before answering"
 		: reason === "stream-error"
 			? `answered ${status} then failed on the stream`
-			: `failed (${status})`;
+			: reason === "out-of-credit"
+				? "is out of credit"
+				: `failed (${status})`;
 }
 
 /**
@@ -677,7 +693,7 @@ export function createPoolRuntime(
 					outer.end();
 					return;
 				}
-				const eligible = !sawContent && isFailoverEligible(errorStatus);
+				const eligible = !sawContent && isFailoverEligible(errorStatus, failureMessage);
 				if (!eligible) {
 					// Non-failover errors are pushed verbatim elsewhere, but the
 					// account attribution must still reach the user: a bare 400 or
@@ -688,7 +704,7 @@ export function createPoolRuntime(
 						pool: definition.name,
 						account: accountName,
 						status: errorStatus,
-						reason: failoverReason(errorStatus),
+						reason: failoverReason(errorStatus, failureMessage),
 						sawContent,
 						accounts: accounts.length,
 						detail: failureMessage.slice(0, 160) || undefined,
@@ -703,9 +719,13 @@ export function createPoolRuntime(
 				// back on its own the next time the rotation reaches it.
 				if (errorStatus === 401 || errorStatus === 403) {
 					markCredentialSuspect("anthropic", accountName, `provider answered ${errorStatus}`);
+				} else if (isOutOfCredit(errorStatus, failureMessage)) {
+					// Billing health, like a rejected token: the account comes back on its
+					// own once it is topped up, and until then the rotation skips it.
+					markCredentialSuspect("anthropic", accountName, "out of credit");
 				}
 				lastFailure = failure;
-				const reason = failoverReason(errorStatus)!;
+				const reason = failoverReason(errorStatus, failureMessage)!;
 				lastReason = reason;
 				const next = accounts[index + 1];
 				// Move the rotation on, so the next request starts at the account
