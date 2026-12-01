@@ -1,9 +1,10 @@
 /**
  * What is left of a subscription's allowance, asked where the vendors' own clients ask.
  *
- * Both endpoints answer the plan's windows with the share used and when it resets: Anthropic's
+ * Three endpoints answer the plan's windows with the share used and when it resets: Anthropic's
  * OAuth usage endpoint (what Claude Code's `/usage` reads) and ChatGPT's backend usage endpoint
- * (what Codex's `/status` reads). Neither is an official API, so each parser tolerates missing or
+ * (what Codex's `/status` reads), and the Grok CLI proxy's billing view (what the CLI's own usage
+ * screen reads). Neither is an official API, so each parser tolerates missing or
  * extra windows and reports what it could read rather than failing the whole answer.
  *
  * The figures decide nothing here: routing still learns capacity from refusals. This is for a
@@ -110,8 +111,35 @@ export function parseCodexUsage(body: unknown): { windows: UsageWindow[]; plan?:
 	return { windows, plan, allowed };
 }
 
+/** Grok's billing view, as the Grok CLI's own usage screen reads it (`?format=credits`). */
+export function parseGrokUsage(body: unknown): UsageWindow[] {
+	if (!record(body) || !record(body["config"])) return [];
+	const config = body["config"];
+	const windows: UsageWindow[] = [];
+	const period = record(config["currentPeriod"]) ? config["currentPeriod"] : undefined;
+	const type = typeof period?.["type"] === "string" ? period["type"].replace("USAGE_PERIOD_TYPE_", "").toLowerCase() : undefined;
+	if (period !== undefined) {
+		windows.push({
+			id: type ?? "allowance",
+			usedPercent: percent(config["creditUsagePercent"]) ?? 0,
+			resetAt: seconds(period["end"]),
+		});
+	}
+	const cap = record(config["onDemandCap"]) ? Number(config["onDemandCap"]["val"]) : 0;
+	if (Number.isFinite(cap) && cap > 0) {
+		const spent = record(config["onDemandUsed"]) ? Number(config["onDemandUsed"]["val"]) : 0;
+		windows.push({ id: "on_demand", usedPercent: percent((100 * spent) / cap), resetAt: seconds(period?.["end"]) });
+	}
+	return windows;
+}
+
 const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+const GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
+
+function grokHeaders(token: string): HeadersInit {
+	return { authorization: `Bearer ${token}`, "x-grok-client-version": clientVersion("xai"), accept: "application/json" };
+}
 
 function anthropicHeaders(token: string): HeadersInit {
 	return {
@@ -135,7 +163,7 @@ function codexHeaders(token: string): HeadersInit {
 }
 
 /** Which providers have a usage endpoint at all. */
-export const USAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex"]);
+export const USAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "xai"]);
 
 /**
  * Read one account's allowance. Never throws: an unreachable endpoint or a shape we do not know
@@ -150,16 +178,17 @@ export async function readAccountUsage(
 	const base: AccountUsage = { provider, account, windows: [] };
 	if (!USAGE_PROVIDERS.has(provider)) return { ...base, error: `${provider} has no usage endpoint` };
 	if (offline()) return { ...base, error: "offline (PI_OFFLINE)" };
-	const url = provider === "anthropic" ? ANTHROPIC_USAGE_URL : CODEX_USAGE_URL;
+	const url = provider === "anthropic" ? ANTHROPIC_USAGE_URL : provider === "xai" ? GROK_USAGE_URL : CODEX_USAGE_URL;
 	const call = options.fetch ?? fetch;
 	try {
 		const response = await call(url, {
-			headers: provider === "anthropic" ? anthropicHeaders(token) : codexHeaders(token),
+			headers: provider === "anthropic" ? anthropicHeaders(token) : provider === "xai" ? grokHeaders(token) : codexHeaders(token),
 			signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(HTTP_TIMEOUT_MS)]),
 		});
 		if (!response.ok) return { ...base, error: `HTTP ${String(response.status)}` };
 		const body: unknown = await response.json();
 		if (provider === "anthropic") return { ...base, windows: parseAnthropicUsage(body) };
+		if (provider === "xai") return { ...base, windows: parseGrokUsage(body) };
 		const parsed = parseCodexUsage(body);
 		return { ...base, windows: parsed.windows, ...(parsed.plan === undefined ? {} : { plan: parsed.plan }), ...(parsed.allowed === undefined ? {} : { allowed: parsed.allowed }) };
 	} catch (error) {

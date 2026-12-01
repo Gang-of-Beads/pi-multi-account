@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { parseAnthropicUsage, parseCodexUsage, readAccountUsage, usageLines, USAGE_PROVIDERS } from "../src/core/usage.ts";
+import { parseAnthropicUsage, parseCodexUsage, parseGrokUsage, readAccountUsage, usageLines, USAGE_PROVIDERS } from "../src/core/usage.ts";
 
 describe("the Anthropic usage shape", () => {
 	it("keeps the windows the endpoint fills and drops the null ones", () => {
@@ -42,8 +42,7 @@ describe("the ChatGPT usage shape", () => {
 
 describe("reading one account", () => {
 	it("has no endpoint for a provider that does not sell a plan", async () => {
-		assert.equal(USAGE_PROVIDERS.has("xai"), false);
-		assert.match((await readAccountUsage("xai", "work", "token")).error ?? "", /no usage endpoint/);
+		assert.match((await readAccountUsage("openrouter", "work", "token")).error ?? "", /no usage endpoint/);
 	});
 
 	it("turns an HTTP refusal into an error and never throws", async () => {
@@ -76,5 +75,44 @@ describe("the printed report", () => {
 	it("keeps a failed account visible with its reason", () => {
 		const lines = usageLines([{ provider: "anthropic", account: "work", windows: [], error: "HTTP 401" }]);
 		assert.match(lines.join("\n"), /could not read: HTTP 401/);
+	});
+});
+
+describe("the Grok usage shape", () => {
+	it("reads the plan's period and the share it spent", () => {
+		const windows = parseGrokUsage({
+			config: {
+				currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", start: "2026-12-01T00:00:00+00:00", end: "2026-12-08T00:00:00+00:00" },
+				creditUsagePercent: 35,
+			},
+		});
+		assert.deepEqual(windows.map((w) => w.id), ["weekly"]);
+		assert.equal(windows[0]?.usedPercent, 35);
+		assert.equal(typeof windows[0]?.resetAt, "number");
+	});
+
+	it("reads no period as no allowance window", () => {
+		// A free account answers without currentPeriod, and then nothing is left to show.
+		assert.deepEqual(parseGrokUsage({ config: { onDemandCap: { val: 0 } } }), []);
+		assert.deepEqual(parseGrokUsage({}), []);
+	});
+
+	it("adds the on-demand window only when a cap exists", () => {
+		const windows = parseGrokUsage({
+			config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY" }, creditUsagePercent: 0, onDemandCap: { val: 20 }, onDemandUsed: { val: 5 } },
+		});
+		assert.deepEqual(windows.map((w) => [w.id, w.usedPercent]), [["weekly", 0], ["on_demand", 25]]);
+	});
+
+	it("is a provider the usage command knows, and reads its own endpoint", async () => {
+		assert.equal(USAGE_PROVIDERS.has("xai"), true);
+		const calls: string[] = [];
+		const fake = (async (url: string) => {
+			calls.push(String(url));
+			return { ok: true, json: async () => ({ config: { currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY" }, creditUsagePercent: 10 } }) };
+		}) as unknown as typeof fetch;
+		const usage = await readAccountUsage("xai", "work", "tok", { fetch: fake });
+		assert.equal(calls[0], "https://cli-chat-proxy.grok.com/v1/billing?format=credits");
+		assert.equal(usage.windows[0]?.usedPercent, 10);
 	});
 });

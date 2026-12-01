@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.3
+
+- Grok allowance is readable, so `usage xai` and `GET /v1/usage` answer for it: the Grok CLI proxy's billing view (`/v1/billing?format=credits`) reports the plan's window (weekly on SuperGrok), the share spent and when it resets, plus on-demand when a cap exists. A free account answers without a period, which reads as "no allowance window" rather than an error.
+- The plain `/v1/billing` shape (`monthlyLimit`, `used`) is not what a subscription reports — it stays 0 even while the plan's window is being spent, which is why Grok looked like it was running on a free quota.
+
 ## 1.5.2
 
 - An exhausted API-key balance no longer ends the request on that account. Anthropic answers it with a 400 `invalid_request_error` ("Your credit balance is too low"), which the pool classified as a request problem and reported verbatim; an account-level 400 (also OpenAI-style `insufficient_quota`) now fails over like a 429 and marks the account as out of credit, and a bare 402 does the same. A 400 that is really about the request still stays one.
