@@ -11,6 +11,39 @@ const { upsertPool, addAccountToPool, deletePool, poolsFilePath } = await import
 const { GatewayUsage } = await import("../src/gateway/access.ts");
 const { readRoutes, saveRoute, RouteRouter } = await import("../src/core/routes.ts");
 const { PmaEngine } = await import("../src/core/engine.ts");
+const { LocklessReadAccountStore } = await import("../src/account-store.ts");
+{
+	// A provider this build knows and pi-accounts does not (Google Antigravity) must not break the
+	// file: its state is checked against the same schema, reads and writes keep it, and a bad state
+	// is still refused.
+	const file = join(dir, "foreign-accounts.json");
+	const store = new LocklessReadAccountStore(file);
+	writeFileSync(
+		file,
+		JSON.stringify({
+			version: 1,
+			providers: {
+				anthropic: { accounts: { work: { type: "oauth", access: "a", refresh: "r", expires: 9 } }, active: "work" },
+				"google-antigravity": { accounts: { home: { type: "oauth", access: "a2", refresh: "r2", expires: 9, project: "p" } }, active: "home" },
+			},
+		}),
+	);
+	const read = await store.readAsync();
+	assert.deepEqual(Object.keys(read.providers).sort(), ["anthropic", "google-antigravity"]);
+	assert.equal(read.providers["google-antigravity"]?.accounts.home?.project, "p");
+	assert.equal(store.read().providers["anthropic"]?.active, "work", "the foreign entry does not disturb its neighbours");
+	await store.updateProviderAsync("google-antigravity" as never, (current) => ({ ...current, active: "home", accounts: { ...current.accounts, second: { type: "oauth", access: "a3", refresh: "r3", expires: 9 } } }));
+	const written = JSON.parse(readFileSync(file, "utf8")) as {
+		providers: Record<string, { active?: string; accounts: Record<string, { project?: string; access?: string }> }>;
+	};
+	// The write is applied, not a no-op, and it kept the foreign provider's own facts and its neighbour.
+	assert.deepEqual(Object.keys(written.providers).sort(), ["anthropic", "google-antigravity"]);
+	assert.equal(written.providers["google-antigravity"]?.accounts.second?.access, "a3", "the write is applied, not a no-op");
+	assert.equal(written.providers["google-antigravity"]?.accounts.home?.project, "p");
+	assert.equal(written.providers["anthropic"]?.active, "work");
+	writeFileSync(file, JSON.stringify({ version: 1, providers: { "google-antigravity": { accounts: { x: { type: "nope" } } } } }));
+	assert.throws(() => store.read(), /credential type/);
+}
 {
 	writeFileSync(poolsFilePath(), "{ broken");
 	assert.throws(() => upsertPool({ name: "daily", accounts: "all" }), /refusing/);

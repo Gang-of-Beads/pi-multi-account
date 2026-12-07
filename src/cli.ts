@@ -7,6 +7,7 @@ import { LocklessReadAccountStore } from "./account-store.ts";
 import { isApiKeyCredential, normalizeApiKeyInput } from "./core/credentials.ts";
 import { type AccountStore, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
 import { SUPPORTED_PROVIDER_IDS, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
+import { ANTIGRAVITY_ID } from "./antigravity.ts";
 import { defineOwn, defineOwnMap, getOwnCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { isDefaultPiLoginName } from "./names.ts";
 import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
@@ -107,7 +108,9 @@ export async function main(argv: string[]): Promise<void> {
 		const store: AccountStore = new LocklessReadAccountStore();
 		const providerOf = (value: string | undefined): AccountProviderId => {
 			const id = (value ?? "anthropic") as AccountProviderId;
-			if (!SUPPORTED_PROVIDER_IDS.includes(id)) throw new Error(`Unknown provider "${id}"`);
+			// Antigravity is pma's own provider, outside pi-accounts' union; the store tolerates the id,
+			// so `account` accepts it.
+			if (!SUPPORTED_PROVIDER_IDS.includes(id) && (id as string) !== ANTIGRAVITY_ID) throw new Error(`Unknown provider "${id}"`);
 			return id;
 		};
 		if (action === "list") {

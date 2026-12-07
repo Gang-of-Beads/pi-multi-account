@@ -1,15 +1,17 @@
 /**
  * What is left of a subscription's allowance, asked where the vendors' own clients ask.
  *
- * Three endpoints answer the plan's windows with the share used and when it resets: Anthropic's
- * OAuth usage endpoint (what Claude Code's `/usage` reads) and ChatGPT's backend usage endpoint
- * (what Codex's `/status` reads), and the Grok CLI proxy's billing view (what the CLI's own usage
- * screen reads). Neither is an official API, so each parser tolerates missing or
- * extra windows and reports what it could read rather than failing the whole answer.
+ * Each vendor is asked where its own client asks: Anthropic's OAuth usage endpoint (Claude Code's
+ * `/usage`), ChatGPT's backend usage endpoint (Codex's `/status`) and the Grok CLI proxy's billing
+ * view (the CLI's own usage screen). Antigravity has no summary endpoint that answers here: its
+ * allowance is per model, named by `fetchAvailableModels` under the account's Code Assist project,
+ * so that reader asks `loadCodeAssist` first and reports each model's own bucket. None of this is an
+ * official API, so each parser tolerates missing or extra windows rather than failing the answer.
  *
  * The figures decide nothing here: routing still learns capacity from refusals. This is for a
  * reader and for the CLI, so a wrong window can cost a stale number, never a bad decision.
  */
+import { userAgent } from "../antigravity.ts";
 import { chatgptAccountId, clientVersion } from "./catalog.ts";
 import { offline } from "./storage.ts";
 
@@ -39,6 +41,7 @@ export interface AccountUsage {
 
 const ANTHROPIC_WINDOW = /^[a-z0-9_]+$/;
 const HTTP_TIMEOUT_MS = 10_000;
+const ANTIGRAVITY_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com";
 
 function record(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -163,7 +166,7 @@ function codexHeaders(token: string): HeadersInit {
 }
 
 /** Which providers have a usage endpoint at all. */
-export const USAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "xai"]);
+export const USAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "xai", "google-antigravity"]);
 
 /**
  * Read one account's allowance. Never throws: an unreachable endpoint or a shape we do not know
@@ -178,6 +181,7 @@ export async function readAccountUsage(
 	const base: AccountUsage = { provider, account, windows: [] };
 	if (!USAGE_PROVIDERS.has(provider)) return { ...base, error: `${provider} has no usage endpoint` };
 	if (offline()) return { ...base, error: "offline (PI_OFFLINE)" };
+	if (provider === "google-antigravity") return readAntigravityUsage(account, token, base, options);
 	const url = provider === "anthropic" ? ANTHROPIC_USAGE_URL : provider === "xai" ? GROK_USAGE_URL : CODEX_USAGE_URL;
 	const call = options.fetch ?? fetch;
 	try {
@@ -191,6 +195,53 @@ export async function readAccountUsage(
 		if (provider === "xai") return { ...base, windows: parseGrokUsage(body) };
 		const parsed = parseCodexUsage(body);
 		return { ...base, windows: parsed.windows, ...(parsed.plan === undefined ? {} : { plan: parsed.plan }), ...(parsed.allowed === undefined ? {} : { allowed: parsed.allowed }) };
+	} catch (error) {
+		return { ...base, error: error instanceof Error ? error.message : String(error) };
+	}
+}
+
+/**
+ * Antigravity splits its allowance per model: `fetchAvailableModels` says what is left of each
+ * model's own bucket, and `loadCodeAssist` gives the project and the paid tier.
+ */
+async function readAntigravityUsage(
+	account: string,
+	token: string,
+	base: AccountUsage,
+	options: { fetch?: typeof fetch; signal?: AbortSignal },
+): Promise<AccountUsage> {
+	const call = options.fetch ?? fetch;
+	const headers = { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": userAgent(), accept: "application/json" };
+	const post = async (method: string, body: unknown): Promise<unknown> => {
+		const response = await call(`${ANTIGRAVITY_ENDPOINT}/v1internal:${method}`, {
+			method: "POST",
+			headers,
+			body: JSON.stringify(body),
+			signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(HTTP_TIMEOUT_MS)]),
+		});
+		if (!response.ok) throw new Error(`HTTP ${String(response.status)}`);
+		return response.json();
+	};
+	try {
+		const plan = await post("loadCodeAssist", { metadata: { ideType: "ANTIGRAVITY" } });
+		const project = record(plan) && typeof plan["cloudaicompanionProject"] === "string" ? plan["cloudaicompanionProject"] : undefined;
+		const paid = record(plan) && record(plan["paidTier"]) && typeof plan["paidTier"]["name"] === "string" ? plan["paidTier"]["name"] : undefined;
+		if (project === undefined) return { ...base, error: "the account has no Code Assist project" };
+		const summary = await post("fetchAvailableModels", { project });
+		const models = record(summary) && record(summary["models"]) ? summary["models"] : {};
+		const windows: UsageWindow[] = [];
+		for (const [id, info] of Object.entries(models)) {
+			const quota = record(info) && record(info["quotaInfo"]) ? info["quotaInfo"] : undefined;
+			if (quota === undefined) continue;
+			const left = typeof quota["remainingFraction"] === "number" ? quota["remainingFraction"] : undefined;
+			if (left === undefined) continue;
+			windows.push({
+				id: id.replace(/[^a-z0-9_.-]/gi, "_"),
+				usedPercent: percent((1 - left) * 100),
+				...(seconds(quota["resetTime"]) === undefined ? {} : { resetAt: seconds(quota["resetTime"]) }),
+			});
+		}
+		return { ...base, ...(paid === undefined ? {} : { plan: paid }), windows, ...(windows.length === 0 ? { error: "no model quota reported" } : {}) };
 	} catch (error) {
 		return { ...base, error: error instanceof Error ? error.message : String(error) };
 	}

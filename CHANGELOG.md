@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0
+
+- Google Antigravity is a subscription provider like the other three: `/accounts` signs in a Google account with Code Assist access (OAuth with PKCE, the Antigravity client, project discovery and onboarding), `antigravity` / `antigravity-<account>` serve the account's own catalogue — Gemini and Claude alike — through the envelope Antigravity's language server uses, and `usage google-antigravity` reports the per-model allowance.
+- The wire shape follows the reverse-engineered Cloud Code protocol, so a Google change can need an update here.
+
 ## 1.5.3
 
 - Grok allowance is readable, so `usage xai` and `GET /v1/usage` answer for it: the Grok CLI proxy's billing view (`/v1/billing?format=credits`) reports the plan's window (weekly on SuperGrok), the share spent and when it resets, plus on-demand when a cap exists. A free account answers without a period, which reads as "no allowance window" rather than an error.

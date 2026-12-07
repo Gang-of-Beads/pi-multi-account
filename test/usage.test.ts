@@ -66,6 +66,54 @@ describe("reading one account", () => {
 	});
 });
 
+describe("reading an Antigravity account", () => {
+	it("reads the paid tier and what is left of each model", async () => {
+		assert.equal(USAGE_PROVIDERS.has("google-antigravity"), true);
+		const calls: string[] = [];
+		const bodies: string[] = [];
+		const replies = [
+			JSON.stringify({ cloudaicompanionProject: "proj-1", paidTier: { name: "Standard" } }),
+			JSON.stringify({
+				models: {
+					"gemini-3-pro-high": { quotaInfo: { remainingFraction: 0.4, resetTime: "2026-12-07T10:00:00Z" } },
+					"claude-sonnet-5-5": { quotaInfo: { remainingFraction: 1 } },
+					tab_flash_lite_preview: {},
+				},
+			}),
+		];
+		const fake = (async (input: unknown, init?: RequestInit) => {
+			calls.push(String(input));
+			bodies.push(String(init?.body));
+			return { ok: true, json: async () => JSON.parse(replies.shift() ?? "{}") };
+		}) as unknown as typeof fetch;
+		const usage = await readAccountUsage("google-antigravity", "work", "tok", { fetch: fake });
+		assert.deepEqual(calls, [
+			"https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist",
+			"https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels",
+		]);
+		// The second call names the project the first one found.
+		assert.deepEqual(JSON.parse(bodies[1] ?? "{}"), { project: "proj-1" });
+		assert.equal(usage.plan, "Standard");
+		// A model's own id is the window, and its quotient-less neighbour is skipped.
+		assert.deepEqual(usage.windows.map((w) => [w.id, w.usedPercent]), [["gemini-3-pro-high", 60], ["claude-sonnet-5-5", 0]]);
+		assert.equal(usage.windows[0]?.resetAt, Date.parse("2026-12-07T10:00:00Z") / 1000);
+		assert.equal(usage.error, undefined);
+	});
+
+	it("reports a missing project or a missing quota instead of an empty allowance", async () => {
+		const reply = (...replies: unknown[]) =>
+			(async () => ({ ok: true, json: async () => replies.shift() })) as unknown as typeof fetch;
+		assert.equal((await readAccountUsage("google-antigravity", "work", "tok", { fetch: reply({}) })).error, "the account has no Code Assist project");
+		const noQuota = reply({ cloudaicompanionProject: "p" }, { models: { tab_flash: {} } });
+		assert.equal((await readAccountUsage("google-antigravity", "work", "tok", { fetch: noQuota })).error, "no model quota reported");
+	});
+
+	it("reports a refused call as a refusal, not as a missing project", async () => {
+		const denied = (async () => ({ ok: false, status: 401, json: async () => ({}) })) as unknown as typeof fetch;
+		assert.equal((await readAccountUsage("google-antigravity", "work", "tok", { fetch: denied })).error, "HTTP 401");
+	});
+});
+
 describe("the printed report", () => {
 	it("says what is left, not what is used", () => {
 		const lines = usageLines([{ provider: "anthropic", account: "work", windows: [{ id: "seven_day", usedPercent: 92, resetAt: 1_800_000_000 }] }]);

@@ -4,7 +4,7 @@ A shared multi-account model runtime, a [pi](https://pi.dev) extension, and an o
 
 See the [gateway and v1 architecture guide](docs/gateway.md) for standalone operation, routing, protocol compatibility and security limits.
 
-- Manage Anthropic, ChatGPT Codex, xAI/Grok and GitHub Copilot accounts with `/accounts`.
+- Manage Anthropic, ChatGPT Codex, xAI/Grok, GitHub Copilot and Google Antigravity accounts with `/accounts`.
 - Discover new models from account-specific vendor catalogs; enrich metadata from models.dev and retain an offline cache.
 - Share route scheduling and pre-output failover between Pi's `pma/<route>` models and the optional HTTP gateway.
 - Import existing Claude Code sign-ins and expose pinned `anthropic-<name>` providers in `/model`.
@@ -153,6 +153,15 @@ Anthropic subscription entitlements are less discoverable: only models its endpo
 - that proxy refuses a request that names no recent Grok CLI (HTTP 426), so every request carries `x-grok-client-version`. The floor also follows Grok's published stable CLI version; `PI_MULTI_ACCOUNT_GROK_CLI_VERSION` can raise it explicitly.
 
 `PI_MULTI_ACCOUNT_ALIASES=0` hides them with the other aliases; `PI_MULTI_ACCOUNT_XAI_ALIASES=0` hides only these.
+
+## Google Antigravity (Google subscription)
+
+`/accounts` can also sign in a Google account that has Antigravity / Code Assist access. It appears as `antigravity` and `antigravity-<account>` in `/model`, and its models are Google's own catalogue (`fetchAvailableModels`), so Claude and Gemini both arrive under one account.
+
+- Sign-in is a Google OAuth grant with PKCE against the Antigravity desktop app's public client; the flow prints the consent URL and takes the code back either from the loopback redirect or by paste, then resolves the account's Code Assist project (`loadCodeAssist`, onboarding with `onboardUser` when the account has none).
+- Requests are wrapped in the envelope Antigravity's `language_server` sends to `cloudcode-pa`, so the subscription's own allowance applies; tokens, refresh rotation and the project live in the account store with the other subscriptions, and 401s fail over like anywhere else.
+- `usage google-antigravity` reads the per-model allowance (`fetchAvailableModels` quota, plan from `loadCodeAssist`).
+- Google can change this wire format without notice; it is reverse-engineered, not a published API.
 
 ## Request shaping
 

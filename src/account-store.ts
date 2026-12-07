@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { readJson } from "./core/storage.ts";
 import { ACCOUNTS_FILE, type AccountsData, AccountStore, parseAccountsData } from "@narumitw/pi-accounts/src/account-store.ts";
+import { SUPPORTED_PROVIDER_IDS } from "@narumitw/pi-accounts/src/oauth.ts";
 import { FileAccountStorageBackend, type AccountStorageBackend } from "@narumitw/pi-accounts/src/storage.ts";
 
 /**
@@ -46,11 +47,51 @@ export class LocklessReadAccountStore extends AccountStore {
 	}
 
 	/**
+	 * pi-accounts' own write path parses and normalizes with the closed provider list, so a foreign
+	 * provider would fail the write as well. This keeps its locked, atomic write — only the two
+	 * schema steps come from here.
+	 */
+	override async updateAsync(
+		mutator: (data: AccountsData) => Promise<AccountsData>,
+		signal?: AbortSignal,
+	): Promise<AccountsData> {
+		const run = (): Promise<AccountsData> =>
+			new FileAccountStorageBackend(this.filePath).withLockAsync(async (current) => {
+				const next = await mutator(this.parse(current));
+				return { result: next, next: `${JSON.stringify(next, null, 2)}\n` };
+			}, signal);
+		const pending = this.writeTail.then(run, run);
+		this.writeTail = pending.catch(() => undefined);
+		return pending;
+	}
+
+	/** One write at a time in this process, as pi-accounts' own queue does. */
+	private writeTail: Promise<unknown> = Promise.resolve();
+
+	/**
 	 * pi-accounts owns the schema, so a store carrying facts this build does not know
 	 * (an API key profile read by a build from before 1.3.0, say) fails here. Say so:
 	 * otherwise the report is "credential type must be oauth" with no way forward.
 	 */
 	private parse(text: string | undefined): AccountsData {
+		if (text === undefined) return this.checked(text);
+		const raw: unknown = JSON.parse(text);
+		// pi-accounts validates provider ids against its own closed list, so a provider this build
+		// adds ahead of that dependency (Google Antigravity) would fail every read, for every
+		// provider. Its state is checked against the same schema alone, under a known id, and put
+		// back: unknown keys are tolerated, their contents are not.
+		const foreign = foreignProviders(raw);
+		if (foreign.size === 0) return this.checked(text);
+		for (const id of foreign.keys()) delete (raw as { providers: Record<string, unknown> }).providers[id];
+		const parsed = this.checked(JSON.stringify(raw));
+		for (const [id, state] of foreign) {
+			const alone = this.checked(JSON.stringify({ version: 1, providers: { [PROBE_PROVIDER]: state } }));
+			parsed.providers[id] = alone.providers[PROBE_PROVIDER] as AccountsData["providers"][string];
+		}
+		return parsed;
+	}
+
+	private checked(text: string | undefined): AccountsData {
 		try {
 			return parseAccountsData(text);
 		} catch (error) {
@@ -58,6 +99,18 @@ export class LocklessReadAccountStore extends AccountStore {
 			throw new Error(`${detail}. If this host was started before the account file was last written, restart it so it loads the current schema.`);
 		}
 	}
+}
+
+/** A known id used only to check one foreign provider's state on its own; a separate document, so no collision. */
+const PROBE_PROVIDER = "radius";
+
+function foreignProviders(raw: unknown): Map<string, unknown> {
+	const found = new Map<string, unknown>();
+	if (typeof raw !== "object" || raw === null) return found;
+	const providers = (raw as { providers?: unknown }).providers;
+	if (typeof providers !== "object" || providers === null) return found;
+	for (const [id, state] of Object.entries(providers)) if (!SUPPORTED_PROVIDER_IDS.includes(id as never)) found.set(id, state);
+	return found;
 }
 
 async function readIfExists(filePath: string): Promise<string | undefined> {
