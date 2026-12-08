@@ -284,7 +284,9 @@ export async function availableModels(token: string, project: string, signal?: A
 	if (!record(body) || !record(body["models"])) throw new Error("Antigravity listed no models");
 	const out: Model<Api>[] = [];
 	for (const [id, info] of Object.entries(body["models"])) {
-		if (!record(info) || /image|imagen|^tab_/.test(id) || id.endsWith("-disabled")) continue;
+		// Tab completion and image models are not agent models; `disabled` is Google saying this
+		// account's tier is not served it yet (a request for one answers 404).
+		if (!record(info) || info["disabled"] === true || /image|imagen|^tab_/.test(id) || id.endsWith("-disabled")) continue;
 		out.push(modelOf(id, info, DAILY));
 	}
 	if (out.length === 0) throw new Error("Antigravity listed no usable models");

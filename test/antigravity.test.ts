@@ -190,6 +190,7 @@ async function collect(events: AsyncIterable<unknown>): Promise<Record<string, u
 			"gemini-3.1-flash-image": { displayName: "Nano Banana", maxTokens: 1_000 },
 			"claude-sonnet-5-5": { displayName: "Claude Sonnet", supportsThinking: true },
 			"claude-opus-5-5-disabled": { displayName: "Claude Opus (off)" },
+			"gemini-4-neon": { displayName: "Gemini 4 Neon", disabled: true, quotaInfo: {} },
 			tab_flash_lite_preview: { displayName: "Tab" },
 		},
 	};

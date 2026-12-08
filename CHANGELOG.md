@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.2
+
+- Antigravity's catalogue filter follows the API's own `disabled` flag instead of the `-disabled` id suffix, so a model Google marks unavailable is left out even if its id reads plainly. Gemini 4 Neon and Carbon arrive that way on an account whose tier is not served them: they are listed with `disabled: true` and no allowance bucket, and a request for one answers `404 Requested entity was not found`. Hydrogen variants are the ones such an account can run.
+
 ## 1.6.1
 
 - Antigravity sign-in works from any browser. The flow now uses the client's own terminal redirect (`https://antigravity.google/oauth-callback`), whose page shows the code to paste; the loopback at `127.0.0.1` is unreachable whenever the browser is not the machine running pi — a phone, another host — and Google answers such a code as `invalid_grant: Malformed auth code`. The pasted text may be the code alone or the whole page address.
