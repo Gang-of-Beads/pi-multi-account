@@ -249,8 +249,16 @@ const headers = (project: string | undefined): Record<string, string> => ({
 });
 
 /** One model out of `fetchAvailableModels`; Gemini and Claude families take thinking differently. */
+/**
+ * A model id that ends in its thinking level (`gemini-4-neon-xhigh`) is that level already: the
+ * catalogue lists each as its own model, so pi offers no level picker for them and the envelope
+ * sends none. Ids without a suffix (`gemini-3-flash`, the Claude ones) keep both.
+ */
+const LEVEL_SUFFIX = /-(minimal|low|medium|high|xhigh|max)$/;
+export const carriesLevel = (id: string): boolean => LEVEL_SUFFIX.test(id);
+
 function modelOf(id: string, info: Record<string, unknown>, baseUrl: string): Model<Api> {
-	const maxTokens = typeof info["maxTokens"] === "number" && Number.isFinite(info["maxTokens"]) ? info["maxTokens"] : 65_536;
+	const number = (value: unknown, fallback: number): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
 	return {
 		id,
 		name: text(info["displayName"]) ?? text(info["label"]) ?? id,
@@ -259,9 +267,10 @@ function modelOf(id: string, info: Record<string, unknown>, baseUrl: string): Mo
 		baseUrl,
 		input: info["supportsImages"] === true ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		reasoning: info["supportsThinking"] === true || /^(gemini|claude)/.test(id),
-		contextWindow: 1_048_576,
-		maxTokens,
+		// `maxTokens` is the context; `maxOutputTokens` the answer's own ceiling.
+		reasoning: !carriesLevel(id) && (info["supportsThinking"] === true || /^(gemini|claude)/.test(id)),
+		contextWindow: number(info["maxTokens"], 1_048_576),
+		maxTokens: number(info["maxOutputTokens"], 65_536),
 	} as unknown as Model<Api>;
 }
 
@@ -348,7 +357,8 @@ const THINKING: Record<string, string> = { minimal: "LOW", low: "LOW", medium: "
 
 export function envelope(model: Model<Api>, context: Context, options: SimpleStreamOptions, project: string, level: SimpleStreamOptions["reasoning"]): Record<string, unknown> {
 	// pi may hand "off" through even though its union omits it: no mapping, no thinking config.
-	const wantsThinking = level !== undefined && model.reasoning && THINKING[level] !== undefined;
+	// A suffixed model is already at its level, so a level from pi does not move it.
+	const wantsThinking = level !== undefined && model.reasoning && THINKING[level] !== undefined && !carriesLevel(model.id);
 	const gemini = /^gemini/.test(model.id);
 	return {
 		project,

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.3
+
+- A model whose id already ends in its thinking level (`gemini-4-hydrogen-xhigh`, `gemini-4-neon-low`) no longer offers a level picker in `/model`, and no level is sent for it: the catalogue lists each level as its own model, so the two controls were duplicates. Ids without a suffix (`gemini-3-flash`, the Claude ones) keep the picker.
+- The catalogue's own fields are read for what they are: `maxTokens` is the context window and `maxOutputTokens` the answer ceiling, instead of the window being hardcoded and the context used as the ceiling.
+
 ## 1.6.2
 
 - Antigravity's catalogue filter follows the API's own `disabled` flag instead of the `-disabled` id suffix, so a model Google marks unavailable is left out even if its id reads plainly. Gemini 4 Neon and Carbon arrive that way on an account whose tier is not served them: they are listed with `disabled: true` and no allowance bucket, and a request for one answers `404 Requested entity was not found`. Hydrogen variants are the ones such an account can run.

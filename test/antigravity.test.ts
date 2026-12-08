@@ -21,7 +21,8 @@ import {
 } from "../src/antigravity.ts";
 import { patchedProviders } from "../src/adapters.ts";
 
-const model = builtinModels()[0] as Model<typeof ANTIGRAVITY_API>;
+// The stream and envelope cases use an id without a level suffix, so pi's level is what is sent.
+const model = { ...builtinModels()[0]!, id: "gemini-3-flash", reasoning: true } as Model<typeof ANTIGRAVITY_API>;
 assert.ok(model);
 const level = (value: string): SimpleStreamOptions => ({ reasoning: value as SimpleStreamOptions["reasoning"] });
 
@@ -186,20 +187,29 @@ async function collect(events: AsyncIterable<unknown>): Promise<Record<string, u
 {
 	const listed = {
 		models: {
-			"gemini-3-pro-high": { displayName: "Gemini 3 Pro", supportsImages: true, supportsThinking: true, maxTokens: 65_536 },
+			"gemini-3-pro": { displayName: "Gemini 3 Pro", supportsImages: true, supportsThinking: true, maxTokens: 1_048_576, maxOutputTokens: 65_536 },
 			"gemini-3.1-flash-image": { displayName: "Nano Banana", maxTokens: 1_000 },
 			"claude-sonnet-5-5": { displayName: "Claude Sonnet", supportsThinking: true },
 			"claude-opus-5-5-disabled": { displayName: "Claude Opus (off)" },
 			"gemini-4-neon": { displayName: "Gemini 4 Neon", disabled: true, quotaInfo: {} },
+			"gemini-4-neon-xhigh": { displayName: "Gemini 4 Neon (XHigh)", supportsThinking: true, maxTokens: 1_048_576, maxOutputTokens: 262_144 },
 			tab_flash_lite_preview: { displayName: "Tab" },
 		},
 	};
 	const { fetchStub } = stubFetch([{ body: JSON.stringify(listed) }]);
 	const models = await availableModels("tok", "p", undefined, fetchStub);
-	assert.deepEqual(models.map((m) => m.id), ["gemini-3-pro-high", "claude-sonnet-5-5"]);
+	assert.deepEqual(models.map((m) => m.id), ["gemini-3-pro", "claude-sonnet-5-5", "gemini-4-neon-xhigh"]);
 	assert.deepEqual(models[0]?.input, ["text", "image"]);
 	assert.equal(models[0]?.maxTokens, 65_536);
 	assert.equal(models[0]?.reasoning, true);
+	// The context and the answer ceiling come from their own fields.
+	assert.equal(models[0]?.contextWindow, 1_048_576);
+	// A suffixed id is its own level: no picker, and the envelope sends no level.
+	const suffixed = models[2]!;
+	assert.equal(suffixed.reasoning, false);
+	assert.equal(suffixed.maxTokens, 262_144);
+	const wire = envelope(suffixed, { messages: [] }, level("low"), "p", "low") as Record<string, unknown>;
+	assert.equal(((wire["request"] as Record<string, unknown>)["generationConfig"] as Record<string, unknown>)["thinkingConfig"], undefined);
 	console.log("ok: the account's own models are read, image-only, disabled and tab ones left out");
 }
 
