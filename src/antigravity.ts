@@ -9,7 +9,6 @@
  * need an update here.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { createServer, type Server } from "node:http";
 import { arch, platform } from "node:os";
 import {
 	type Api,
@@ -47,7 +46,8 @@ const SCOPES = [
 	"https://www.googleapis.com/auth/cclog",
 	"https://www.googleapis.com/auth/experimentsandconfigs",
 ];
-const CALLBACK_PATH = "/auth/callback";
+/** The redirect the app's terminal flow uses: a page, not a socket, so any browser can complete it. */
+const TERMINAL_REDIRECT = "https://antigravity.google/oauth-callback";
 const APP_VERSION = "2.34.0";
 const BUILD = "1026637980";
 const HTTP_TIMEOUT_MS = 30_000;
@@ -156,18 +156,17 @@ async function postToken(form: Record<string, string>, signal?: AbortSignal, cal
 	};
 }
 
-/** PKCE, the loopback redirect the app uses, and the account's project — a login without one every request would reject. */
+/**
+ * PKCE on the app's terminal flow: the redirect is Antigravity's own page, which shows the code to
+ * paste. A loopback at `127.0.0.1` is unreachable whenever the browser is not the machine running
+ * pi (a phone, another host), and Google answers such a code as malformed, so this flow is the one
+ * that works everywhere; the pasted text may be the code alone or the whole redirect URL.
+ */
 async function login(interaction: { notify(event: unknown): void; prompt(request: unknown): Promise<string>; signal: AbortSignal }): Promise<OAuthCredential> {
 	const verifier = createHash("sha256").update(randomUUID()).digest("base64url");
 	const challenge = createHash("sha256").update(verifier).digest("base64url");
 	const state = randomUUID();
-	let loopback: Loopback | undefined;
-	const redirect = `http://127.0.0.1:${String(CALLBACK_PORT)}${CALLBACK_PATH}`;
-	try {
-		loopback = await listen(state);
-	} catch {
-		/* No loopback (a container, a forwarded port): the code is pasted instead. */
-	}
+	const redirect = TERMINAL_REDIRECT;
 	const url = `${AUTH_URL}?${new URLSearchParams({
 		client_id: CLIENT_ID,
 		response_type: "code",
@@ -182,18 +181,17 @@ async function login(interaction: { notify(event: unknown): void; prompt(request
 	interaction.notify({
 		type: "auth_url",
 		url,
-		instructions: "Sign in with the Google account that holds the subscription. If the browser is elsewhere, paste the code the redirect page shows.",
+		instructions: "Sign in with the Google account that holds the subscription. The page it ends on shows a code: paste that here.",
 	});
-	// The browser and a paste race: a callback on another machine never reaches this loopback.
-	const pasted = interaction.prompt({
-		type: "manual_code",
-		message: "Paste the authorization code (or the whole redirect URL):",
-		placeholder: redirect,
-		signal: interaction.signal,
-	});
-	const fromBrowser = loopback === undefined ? undefined : await Promise.race([loopback.code, pasted]);
-	loopback?.server.close();
-	const code = fromBrowser ?? parseCode(await pasted, state);
+	const code = parseCode(
+		await interaction.prompt({
+			type: "manual_code",
+			message: "Paste the code the page shows (or the whole page address):",
+			placeholder: "4/0A…",
+			signal: interaction.signal,
+		}),
+		state,
+	);
 	if (!code) throw new Error("Missing authorization code");
 	interaction.notify({ type: "progress", message: "Signing in to Antigravity…" });
 	const credential = await postToken({ grant_type: "authorization_code", client_id: CLIENT_ID, client_secret: CLIENT_SECRET, code, redirect_uri: redirect, code_verifier: verifier }, interaction.signal);
@@ -202,43 +200,6 @@ async function login(interaction: { notify(event: unknown): void; prompt(request
 	return { ...credential, project };
 }
 
-
-const CALLBACK_PORT = 51_121;
-/** How long the browser gets before the code has to be pasted instead. */
-const CALLBACK_WAIT_MS = 5 * 60_000;
-
-interface Loopback {
-	readonly server: Server;
-	/** Resolves with the code, or undefined when the browser never came. */
-	readonly code: Promise<string | undefined>;
-}
-
-/** The app's own loopback redirect: one path, the state checked, the browser sent to the success page. */
-function listen(state: string): Promise<Loopback> {
-	return new Promise((resolve, reject) => {
-		let settle: (code: string | undefined) => void = () => undefined;
-		const code = new Promise<string | undefined>((done) => {
-			settle = done;
-		});
-		const server = createServer((request, response) => {
-			const url = new URL(request.url ?? "/", "http://127.0.0.1");
-			if (url.pathname !== CALLBACK_PATH) {
-				response.writeHead(404).end();
-				return;
-			}
-			if (url.searchParams.get("state") !== state) {
-				response.writeHead(400).end("state mismatch");
-				return;
-			}
-			response.writeHead(302, { location: "https://antigravity.google/auth-success?app=antigravity" }).end();
-			settle(url.searchParams.get("code") ?? undefined);
-		});
-		server.once("error", reject);
-		server.listen(CALLBACK_PORT, "127.0.0.1", () => {
-			resolve({ server, code: Promise.race([code, new Promise<undefined>((done) => setTimeout(() => done(undefined), CALLBACK_WAIT_MS))]) });
-		});
-	});
-}
 
 export function parseCode(input: string, state: string): string | undefined {
 	const value = input.trim();

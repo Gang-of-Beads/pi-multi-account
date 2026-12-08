@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.1
+
+- Antigravity sign-in works from any browser. The flow now uses the client's own terminal redirect (`https://antigravity.google/oauth-callback`), whose page shows the code to paste; the loopback at `127.0.0.1` is unreachable whenever the browser is not the machine running pi — a phone, another host — and Google answers such a code as `invalid_grant: Malformed auth code`. The pasted text may be the code alone or the whole page address.
+- A fresh access token is the only one the grant keeps: each refresh invalidates the previous one, so nothing else may mint tokens from the same refresh token in between.
+
 ## 1.6.0
 
 - Google Antigravity is a subscription provider like the other three: `/accounts` signs in a Google account with Code Assist access (OAuth with PKCE, the Antigravity client, project discovery and onboarding), `antigravity` / `antigravity-<account>` serve the account's own catalogue — Gemini and Claude alike — through the envelope Antigravity's language server uses, and `usage google-antigravity` reports the per-model allowance.
