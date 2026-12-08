@@ -7,7 +7,6 @@ import { LocklessReadAccountStore } from "./account-store.ts";
 import { isApiKeyCredential, normalizeApiKeyInput } from "./core/credentials.ts";
 import { type AccountStore, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
 import { SUPPORTED_PROVIDER_IDS, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
-import { ANTIGRAVITY_ID } from "./antigravity.ts";
 import { defineOwn, defineOwnMap, getOwnCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { isDefaultPiLoginName } from "./names.ts";
 import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
@@ -106,11 +105,10 @@ export async function main(argv: string[]): Promise<void> {
 	}
 	if (command === "account") {
 		const store: AccountStore = new LocklessReadAccountStore();
-		const providerOf = (value: string | undefined): AccountProviderId => {
+		// `remove` also takes Google Antigravity, which 1.6 could sign in and 1.7 no longer serves.
+		const providerOf = (value: string | undefined, leftover = false): AccountProviderId => {
 			const id = (value ?? "anthropic") as AccountProviderId;
-			// Antigravity is pma's own provider, outside pi-accounts' union; the store tolerates the id,
-			// so `account` accepts it.
-			if (!SUPPORTED_PROVIDER_IDS.includes(id) && (id as string) !== ANTIGRAVITY_ID) throw new Error(`Unknown provider "${id}"`);
+			if (!SUPPORTED_PROVIDER_IDS.includes(id) && !(leftover && (id as string) === "google-antigravity")) throw new Error(`Unknown provider "${id}"`);
 			return id;
 		};
 		if (action === "list") {
@@ -137,7 +135,7 @@ export async function main(argv: string[]): Promise<void> {
 		} else if (action === "remove") {
 			const [provider, name] = rest;
 			if (!name) throw new Error("Use account remove <provider> <name>");
-			const id = providerOf(provider);
+			const id = providerOf(provider, true);
 			let removed = false;
 			await store.updateProvider(id, (current) => {
 				if (!getOwnCredential(current.accounts, name)) return current;

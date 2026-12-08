@@ -6,7 +6,6 @@ import {
 	createBuiltinProviderAdapters,
 	type AccountProviderAdapter,
 } from "@narumitw/pi-accounts/src/oauth.ts";
-import { oauth as antigravityOAuth, ANTIGRAVITY_ID } from "./antigravity.ts";
 import { sanitizeRefreshError } from "./errors.ts";
 
 let patched: AccountProviderAdapter[] | undefined;
@@ -25,28 +24,11 @@ let patched: AccountProviderAdapter[] | undefined;
  * Memoized: one process hosts many sessions, and the adapters are stateless.
  */
 export function patchedProviders(): readonly AccountProviderAdapter[] {
-	patched ??= [
-		// Antigravity is not in pi-ai's provider list, so its adapter is ours; the id is cast because
-		// pi-accounts types the set as its own closed union. Same two fixes as the others.
-		guarded({
-			id: ANTIGRAVITY_ID as AccountProviderAdapter["id"],
-			displayName: "Google Antigravity",
-			oauth: antigravityOAuth,
-			requiresApiKeyBridge: false,
-			runtimeAuthMode: "api-key",
-		}),
-		...createBuiltinProviderAdapters().map(guarded),
-	];
-	return patched;
-}
-
-/** A refresh that always gets a signal, keeps the credential's own metadata and reports sanitized. */
-function guarded(provider: AccountProviderAdapter): AccountProviderAdapter {
-	return {
+	patched ??= createBuiltinProviderAdapters().map((provider) => ({
 		...provider,
 		oauth: {
 			...provider.oauth,
-			refresh: async (credential: OAuthCredential, signal: AbortSignal | undefined) => {
+			refresh: async (credential, signal) => {
 				try {
 					return preserveCredentialMetadata(
 						credential,
@@ -57,7 +39,8 @@ function guarded(provider: AccountProviderAdapter): AccountProviderAdapter {
 				}
 			},
 		},
-	};
+	}));
+	return patched;
 }
 
 /** The Anthropic adapter, which every alias and the billing layer depend on. */

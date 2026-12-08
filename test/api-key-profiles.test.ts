@@ -270,5 +270,18 @@ console.log("api key profiles: alias, active override, pool, wildcard and sweep 
 	assert.equal(stored().active, undefined, "removing the active account clears the selection");
 	assert.throws(() => run(["account", "remove", "anthropic", "inline"]), /no anthropic account "inline"/);
 	assert.throws(() => run(["account", "add-key", "x", "anthropic", "two words"]), /whitespace/);
+
+	// A Google Antigravity account left by 1.6 can be forgotten, and only forgotten: the provider
+	// is gone, so nothing else takes its id.
+	const file = join(cliDir, "pi-accounts.json");
+	const data = JSON.parse(readFileSync(file, "utf8"));
+	data.providers["google-antigravity"] = { accounts: { home: { type: "oauth", access: "a", refresh: "r", expires: 9, project: "p" } }, active: "home" };
+	writeFileSync(file, JSON.stringify(data));
+	assert.throws(() => run(["account", "list", "google-antigravity"]), /Unknown provider "google-antigravity"/);
+	assert.throws(() => run(["account", "add-key", "x", "google-antigravity", KEY]), /Unknown provider "google-antigravity"/);
+	assert.match(run(["account", "remove", "google-antigravity", "home"]), /removed google-antigravity home/);
+	const after = JSON.parse(readFileSync(file, "utf8")).providers;
+	assert.deepEqual(after["google-antigravity"]?.accounts, {});
+	assert.equal(after["google-antigravity"]?.active, undefined);
 	rmSync(cliDir, { recursive: true, force: true });
 }

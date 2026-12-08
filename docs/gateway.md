@@ -76,7 +76,7 @@ needs an implementation update.
 
 ## Defined providers
 
-The five built-in providers (Anthropic, Codex, xAI, GitHub Copilot and Google Antigravity) are a closed set. A relay, a self-hosted gateway or a vendor nobody wired yet is written down instead, in `pi-multi-account-providers.json` in the agent directory (0600, written under the account store's lock and read again when it changes), and managed with `provider list|add|remove`:
+The four built-in providers are a closed set. A relay, a self-hosted gateway or a vendor nobody wired yet is written down instead, in `pi-multi-account-providers.json` in the agent directory (0600, written under the account store's lock and read again when it changes), and managed with `provider list|add|remove`:
 
 ```json
 {
@@ -95,7 +95,7 @@ The five built-in providers (Anthropic, Codex, xAI, GitHub Copilot and Google An
 - `api` is a wire shape, not a vendor: `anthropic-messages`, `openai-completions` or `openai-responses`. A model may pin its own, so one definition can serve two.
 - `baseUrl` follows its shape's convention: Chat and Responses append `/chat/completions` and `/responses` to it (so it usually ends in `/v1`), Messages appends `/v1/messages` to the origin. `baseUrls` overrides per shape.
 - `auth` is `{ "kind": "key", "key": … }`, `{ "kind": "env", "env": … }` or `{ "kind": "none" }`. A key stored for the provider in Pi's account UI wins over both; an `env` key has to be in the environment of the process that serves the requests.
-- Ids are `[a-z0-9][a-z0-9._-]*`. The five built-ins are refused, and so is the alias shape `<builtin>-<account>` (`anthropic-work`), which the account resolver owns.
+- Ids are `[a-z0-9][a-z0-9._-]*`. The four built-ins are refused, and so is the alias shape `<builtin>-<account>` (`anthropic-work`), which the account resolver owns.
 - Validation is field by field: an unknown `api`, a non-http URL, an empty or duplicate model list fails the load rather than routing to the wrong endpoint. A broken file fails engine construction; a broken file found while running is reported and the previous definitions stay.
 
 A definition is an ordinary provider to everything downstream — routes (`relay/relay-mini`), failover, `/v1/models`, Pi's model picker — with nothing special-cased. Its models are listed as they are written; nothing is discovered.

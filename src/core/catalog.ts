@@ -5,7 +5,6 @@ import type { Api, Model, ModelAuth, ThinkingLevelMap } from "@earendil-works/pi
 import { highestVersion, isCliVersion, probeCliVersion } from "../cli-version.ts";
 import { FileAccountStorageBackend } from "@narumitw/pi-accounts/src/storage.ts";
 import { readJson, record, positive, offline } from "./storage.ts";
-import { ANTIGRAVITY_ID, availableModels } from "../antigravity.ts";
 
 export const CODEX_FLOOR = "0.170.0";
 export const GROK_FLOOR = "1.0.13";
@@ -241,12 +240,6 @@ export class ModelCatalog {
 				headers.set("x-api-key", auth.apiKey);
 			}
 		} else if (provider === "github-copilot") url = `${auth.baseUrl ?? "https://api.individual.githubcopilot.com"}/models`;
-		else if (provider === ANTIGRAVITY_ID) {
-			const project = new Headers(auth.headers as Record<string, string> | undefined).get("x-antigravity-project");
-			if (project === null) throw new Error("the account has no Code Assist project");
-			const models = await availableModels(auth.apiKey ?? "", project, signal);
-			return { at: Date.now(), models, source: "vendor" };
-		}
 		else return { at: 0, models: [...base], source: "builtin" };
 		let body = await fetchJson(url, { headers, signal }, this.request, 4 << 20);
 		if (provider === "anthropic" && record(body) && Array.isArray(body.data)) {

@@ -1,7 +1,7 @@
 /**
  * User-defined providers: an endpoint someone else runs, offered the way a built-in provider is.
  *
- * The built-in five (Anthropic, Codex, xAI, Copilot, Antigravity) are a closed set: their catalogues are
+ * The built-in four (Anthropic, Codex, xAI, Copilot) are a closed set: their catalogues are
  * discovered by their own rules and their accounts carry OAuth tokens. A relay, a self-hosted
  * gateway or a vendor nobody has wired yet needs the opposite — a plain definition the user
  * writes: where it is, which API shape it speaks, how a key reaches it, and which models it has.
@@ -76,8 +76,8 @@ export interface ProviderDefsFile {
 export const providerDefsPath = (agentDir: string): string => join(agentDir, "pi-multi-account-providers.json");
 
 const ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-/** Built-in ids are the five the engine owns; a definition may not shadow them. */
-export const BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github-copilot", "google-antigravity"] as const;
+/** Built-in ids are the four the engine owns; a definition may not shadow them. */
+export const BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github-copilot"] as const;
 
 /**
  * Account aliases are `<builtin>-<account>` (`anthropic-work`) and come and go with the accounts, so a
@@ -85,7 +85,7 @@ export const BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github
  * router's own id.
  */
 /** The alias prefixes the engine builds from its `ACTIVE` map: `codex-work`, `anthropic-personal`. */
-const BUILTIN_ALIAS = /^(anthropic|codex|xai|copilot|antigravity)-/;
+const BUILTIN_ALIAS = /^(anthropic|codex|xai|copilot)-/;
 const RESERVED_ID = (id: string): boolean => BUILTIN_ALIAS.test(id) || id === "pma";
 
 function fail(message: string): never {

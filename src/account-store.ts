@@ -76,10 +76,10 @@ export class LocklessReadAccountStore extends AccountStore {
 	private parse(text: string | undefined): AccountsData {
 		if (text === undefined) return this.checked(text);
 		const raw: unknown = JSON.parse(text);
-		// pi-accounts validates provider ids against its own closed list, so a provider this build
-		// adds ahead of that dependency (Google Antigravity) would fail every read, for every
-		// provider. Its state is checked against the same schema alone, under a known id, and put
-		// back: unknown keys are tolerated, their contents are not.
+		// pi-accounts validates provider ids against its own closed list, so a provider it does not
+		// know (Google Antigravity, written by pma 1.6) would fail every read, for every provider.
+		// Its state is checked against the same schema alone, under a known id, and put back:
+		// unknown keys are tolerated, their contents are not.
 		const foreign = foreignProviders(raw);
 		if (foreign.size === 0) return this.checked(text);
 		for (const id of foreign.keys()) delete (raw as { providers: Record<string, unknown> }).providers[id];

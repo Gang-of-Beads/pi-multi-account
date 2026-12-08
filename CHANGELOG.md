@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0
+
+- Google Antigravity is removed: the provider, its `/accounts` sign-in, the `antigravity` / `antigravity-<account>` models and `usage google-antigravity`. Since 1 December 2026, section 6 of the Antigravity terms forbids using Antigravity OAuth tokens in third-party software, and Google suspends the account's Antigravity access for it. Use Gemini through an AI Studio or Vertex API key instead.
+- A `google-antigravity` entry left in `pi-accounts.json` by 1.6 is still read and kept without breaking the other providers; `pi-multi-account account remove google-antigravity <name>` forgets it. Revoke the grant too, at https://myaccount.google.com/permissions.
+
 ## 1.6.3
 
 - A model whose id already ends in its thinking level (`gemini-4-hydrogen-xhigh`, `gemini-4-neon-low`) no longer offers a level picker in `/model`, and no level is sent for it: the catalogue lists each level as its own model, so the two controls were duplicates. Ids without a suffix (`gemini-3-flash`, the Claude ones) keep the picker.

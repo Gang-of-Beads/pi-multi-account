@@ -13,7 +13,7 @@ const { readRoutes, saveRoute, RouteRouter } = await import("../src/core/routes.
 const { PmaEngine } = await import("../src/core/engine.ts");
 const { LocklessReadAccountStore } = await import("../src/account-store.ts");
 {
-	// A provider this build knows and pi-accounts does not (Google Antigravity) must not break the
+	// A provider pi-accounts does not know (Google Antigravity, left by pma 1.6) must not break the
 	// file: its state is checked against the same schema, reads and writes keep it, and a bad state
 	// is still refused.
 	const file = join(dir, "foreign-accounts.json");

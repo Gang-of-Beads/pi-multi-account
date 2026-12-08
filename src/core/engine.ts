@@ -13,7 +13,6 @@ import {
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
 import { LocklessReadAccountStore } from "../account-store.ts";
-import { antigravityProvider, ANTIGRAVITY_ID, userAgent } from "../antigravity.ts";
 import { patchedProviders } from "../adapters.ts";
 import { attachShaping, applyUserAgentOverride } from "../billing.ts";
 import { withExtraModels, type RegisteredModel } from "../models.ts";
@@ -33,7 +32,7 @@ import { definitionToProvider, readProviderDefs, type ProviderDefinition } from 
 import { nativeCredentials, offline, readJson } from "./storage.ts";
 
 /** Provider id of the active slot: `codex` for `openai-codex`, `anthropic` for `anthropic`. */
-const ACTIVE: Record<string, string> = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot", [ANTIGRAVITY_ID]: "antigravity" };
+const ACTIVE: Record<string, string> = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
 export const accountProviderId = (provider: string, account: string): string => `${ACTIVE[provider] ?? provider}-${account}`;
 export interface Target {
 	provider: string;
@@ -70,7 +69,7 @@ export class PmaEngine {
 		this.store = options.store ?? new LocklessReadAccountStore(join(agentDir, "pi-accounts.json"));
 		this.catalog = new ModelCatalog(agentDir, options.fetch);
 		this.models = createModels({ credentials: nativeCredentials(join(agentDir, "auth.json")) });
-		this.baseline = new Map((options.providers ?? [...builtinProviders(), antigravityProvider()]).map((p) => [p.id, p]));
+		this.baseline = new Map((options.providers ?? builtinProviders()).map((p) => [p.id, p]));
 		// A malformed definitions file fails the engine here rather than silently routing elsewhere.
 		this.definitions = readProviderDefs(agentDir).providers;
 		for (const p of this.baseline.values()) {
@@ -243,7 +242,6 @@ export class PmaEngine {
 		this.models.setProvider(provider);
 	}
 	private headers(provider: string, previous?: Record<string, string>): Record<string, string> | undefined {
-		if (provider === ANTIGRAVITY_ID) return { ...previous, "user-agent": userAgent() };
 		if (provider === "openai-codex")
 			return { ...previous, version: clientVersion(provider), "user-agent": `codex_cli_rs/${clientVersion(provider)}` };
 		if (provider === "xai") return { ...previous, "x-grok-client-version": clientVersion(provider) };
