@@ -62,7 +62,7 @@ import { applyUserAgentOverride, attachShaping, buildUserAgent } from "./billing
 import { credentialSummary, logDebug, logError, logInfo } from "./debug-log.ts";
 import { errorMessage, isEndpointTrouble } from "./errors.ts";
 import { expandPoolAccounts, NATIVE_POOL_NAME, readPools, type PoolDefinition } from "./pools-store.ts";
-import { isCredentialSuspect, markCredentialSuspect, REFRESH_SKEW_MS, refreshAccountCredential } from "./refresh.ts";
+import { isCredentialSuspect, markCredentialSuspect, REFRESH_SKEW_MS, refreshAccountCredential, refreshBlockedUntil, refreshFailureDetail, refreshFailurePermanent } from "./refresh.ts";
 import { wireCredential } from "./core/credentials.ts";
 import { storeObserver } from "./store-watch.ts";
 
@@ -526,8 +526,26 @@ export function createPoolRuntime(
 				return resolved;
 			};
 			if (credential.type === "api_key") return served(wireCredential(credential));
+			const expired = credential.expires <= Date.now() + REFRESH_SKEW_MS;
 			const suspect = isCredentialSuspect("anthropic", accountName);
-			if (suspect || credential.expires <= Date.now() + REFRESH_SKEW_MS) {
+			// A refresh inside its recorded backoff is not attempted again: a token endpoint that
+			// keeps failing would otherwise be paid for on every request. The reason is passed on
+			// instead, so the breakdown still names the account. Only a permanent failure
+			// (`invalid_grant`: the refresh token is expired or revoked) gets the re-login advice,
+			// because that alone is what a retry cannot fix; a re-login writes a new token, which no
+			// longer matches the failed fingerprint and lifts the backoff by itself. The sweep reads
+			// the same backoff on the same terms.
+			const blockedUntil = refreshBlockedUntil("anthropic", accountName, credential, Date.now());
+			if (blockedUntil !== undefined) {
+				const detail = refreshFailureDetail("anthropic", accountName) ?? "credential refresh keeps failing";
+				logDebug("pool.credential_blocked", { account: accountName, detail, retryAt: new Date(blockedUntil).toISOString() });
+				failures?.set(
+					accountName,
+					refreshFailurePermanent("anthropic", accountName) ? `${detail} (re-login this account in /accounts)` : detail,
+				);
+				return undefined;
+			}
+			if (suspect || expired) {
 				credential = await refreshAccountCredential(
 					store,
 					refreshAdapter,

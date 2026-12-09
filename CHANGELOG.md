@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1
+
+- An account whose token endpoint keeps failing is no longer asked again on every request. The pool reads the refresh backoff the background sweep already kept: inside it the account is skipped, its recorded reason is passed to the breakdown instead of a fresh round trip, and the request moves on to the next account. This is what an expired or revoked refresh token (`invalid_grant`, `Refresh token expired`) looks like from the pool, and one dead account used to cost a failing token call before every single request.
+- Only a permanent failure gets the "re-login this account in /accounts" advice; a network or 5xx blip on the token endpoint is retried on its own and keeps the "tokens are not the problem" wording. The footer's list of accounts needing a re-login follows the same rule, and no longer names accounts a retry still fixes.
+- A re-login lifts the skip by itself: the new token no longer matches the failed one.
+
 ## 1.7.0
 
 - Google Antigravity is removed: the provider, its `/accounts` sign-in, the `antigravity` / `antigravity-<account>` models and `usage google-antigravity`. Since 1 December 2026, section 6 of the Antigravity terms forbids using Antigravity OAuth tokens in third-party software, and Google suspends the account's Antigravity access for it. Use Gemini through an AI Studio or Vertex API key instead.

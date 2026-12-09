@@ -353,7 +353,7 @@ function clearRefreshFailure(providerId: string, accountName: string): void {
  * that is what a re-login, or a refresh by another installation, looks like from
  * here.
  */
-function refreshBlockedUntil(
+export function refreshBlockedUntil(
 	providerId: string,
 	accountName: string,
 	credential: { access?: string },
@@ -370,14 +370,19 @@ export function refreshFailureDetail(providerId: string, accountName: string): s
 	return refreshFailures.get(refreshFailureKey(providerId, accountName))?.detail;
 }
 
+/** Whether the recorded failure is one no retry fixes; only a re-login does. */
+export function refreshFailurePermanent(providerId: string, accountName: string): boolean {
+	return refreshFailures.get(refreshFailureKey(providerId, accountName))?.permanent === true;
+}
+
 /** Clear all recorded failures. Tests only. */
 export function resetRefreshFailuresForTesting(): void {
 	refreshFailures.clear();
 }
 
-/** Names of the given provider's accounts that need a re-login. */
+/** Names of the given provider's accounts that need a re-login, not the ones a retry still fixes. */
 export function accountsNeedingRelogin(providerId: string, accountNames: Iterable<string>): string[] {
-	return [...accountNames].filter((accountName) => refreshFailures.has(refreshFailureKey(providerId, accountName)));
+	return [...accountNames].filter((accountName) => refreshFailures.get(refreshFailureKey(providerId, accountName))?.permanent === true);
 }
 
 /**

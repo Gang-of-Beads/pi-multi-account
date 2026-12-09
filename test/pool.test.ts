@@ -27,7 +27,7 @@ import {
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
-import { isCredentialSuspect, resetSuspectCredentialsForTesting } from "../src/refresh.ts";
+import { isCredentialSuspect, markCredentialSuspect as markSuspect, refreshAccountCredential, resetRefreshFailuresForTesting, resetSuspectCredentialsForTesting } from "../src/refresh.ts";
 import {
 	createPoolRuntime,
 	drainPoolNotices,
@@ -487,11 +487,13 @@ resetPoolsFileForTesting();
 	}));
 	const fake = makeFakeProvider([{ status: 200, text: "never reached" }]);
 	const { pi, providers } = stubPi();
+	let offlineRefreshes = 0;
 	const networkAdapter = {
 		id: "anthropic",
 		displayName: "Anthropic",
 		oauth: {
 			refresh: async () => {
+				offlineRefreshes += 1;
 				throw new Error("fetch failed; cause=Error: getaddrinfo ENOTFOUND platform.claude.com");
 			},
 		},
@@ -508,8 +510,136 @@ resetPoolsFileForTesting();
 	assert.match(message, /not the problem/, "and the accounts are cleared");
 	assert.doesNotMatch(message, /Check \/accounts/, "so the re-login advice stays out of it");
 	assert.equal(fake.requests.length, 0, "no request could be attempted");
+
+	// A second request inside the backoff: the failure is quoted again, but a transient
+	// endpoint failure must not claim a re-login that would not help.
+	const replay = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	const replayEvent = replay.events.find((event) => event.type === "error") as { error?: { errorMessage?: string } } | undefined;
+	const second = replayEvent?.error?.errorMessage ?? "";
+	assert.equal(offlineRefreshes, 2, "the backoff skipped both refreshes");
+	assert.match(second, /ENOTFOUND|getaddrinfo/, "the recorded endpoint error is still quoted");
+	assert.doesNotMatch(second, /re-login this account/, "a transient backoff must not claim a re-login");
+	assert.equal(fake.requests.length, 0, "still no request could be attempted");
 }
 resetSuspectCredentialsForTesting();
+resetRefreshFailuresForTesting();
+resetPoolStateForTesting();
+resetPoolsFileForTesting();
+
+{
+	// An account whose refresh token is dead (`invalid_grant`: expired or revoked) cannot be
+	// fixed by asking again. Inside the backoff the failure records, the pool must not spend a
+	// token round trip on it: the request goes straight to the next account, and the surfaced
+	// message still names it with the only action that helps.
+	const store = await makeStore("personal", ["personal", "work"]);
+	const state = await store.readProviderAsync("anthropic");
+	await store.updateProviderAsync("anthropic", async (current) => ({
+		...current,
+		accounts: {
+			...current.accounts,
+			personal: { ...state.accounts.personal!, access: "access-dead", expires: Date.now() - 60_000 },
+		},
+	}));
+	let refreshes = 0;
+	const deadAdapter = {
+		id: "anthropic",
+		displayName: "Anthropic",
+		oauth: {
+			refresh: async () => {
+				refreshes += 1;
+				throw new Error('HTTP 400: { "error": "invalid_grant", "error_description": "Refresh token expired" }');
+			},
+		},
+	} as unknown as AccountProviderAdapter;
+	// The failure is recorded once, the way the sweep or a first request would.
+	await assert.rejects(
+		refreshAccountCredential(store, deadAdapter, "personal", (await store.readProviderAsync("anthropic")).accounts.personal!, Date.now(), { force: true }),
+		/invalid_grant/,
+	);
+	assert.equal(refreshes, 1);
+
+	const fake = makeFakeProvider([{ status: 200, text: "ok" }]);
+	const { pi, providers } = stubPi();
+	const runtime = createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: deadAdapter });
+	runtime.registerPool({ name: "team", accounts: ["personal", "work"] });
+	const { events } = await collect((providers.team!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	assert.equal(refreshes, 1, "the dead refresh token is not asked again inside the backoff");
+	assert.equal(fake.requests[0]?.apiKey, "access-work", "the next account serves the request instead");
+	assert.equal((events.at(-1) as { message?: { content: Array<{ text?: string }> } }).message?.content[0]?.text, "ok");
+	runtime.unregisterPool("team");
+
+	// Second run on the same store: the blocked account is the only one left to skip, so
+	// the all-accounts error is the only place its reason can appear.
+	const deadFake = makeFakeProvider([{ status: 503 }]);
+	const { pi: secondPi, providers: secondProviders } = stubPi();
+	const second = createPoolRuntime(secondPi, store, { baseProvider: deadFake, refreshAdapter: deadAdapter });
+	second.registerPool({ name: "team-dead", accounts: ["personal", "work"] });
+	const { events: deadEvents } = await collect((secondProviders["team-dead"]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: deadFake.fetch }));
+	const deadMessage = (deadEvents.find((event) => event.type === "error") as { error?: { errorMessage?: string } } | undefined)?.error?.errorMessage ?? "";
+	assert.match(deadMessage, /"personal" → error: no credential: .*invalid_grant/, "the skipped account is named with its reason");
+	// The trace clips each detail at 120 chars, so the tail of the hint is not in the text.
+	assert.match(deadMessage, /\(re-login this accou/, "and with the only action that helps");
+	assert.equal(deadMessage.match(/"personal"/g)?.length, 1, "named once, not twice");
+	assert.equal(refreshes, 1, "and still no token round trip for it");
+	second.unregisterPool("team-dead");
+
+	// A token the provider already rejected (suspect) keeps its hours of life, so an expiry-only
+	// gate would still refresh it on every request; the backoff is read for it too.
+	resetRefreshFailuresForTesting();
+	resetSuspectCredentialsForTesting();
+	await store.updateProviderAsync("anthropic", async (current) => ({
+		...current,
+		accounts: {
+			...current.accounts,
+			personal: { ...current.accounts.personal!, access: "access-dead", expires: Date.now() + 4 * HOUR },
+		},
+	}));
+	await assert.rejects(
+		refreshAccountCredential(store, deadAdapter, "personal", (await store.readProviderAsync("anthropic")).accounts.personal!, Date.now(), { force: true }),
+		/invalid_grant/,
+	);
+	await store.updateProviderAsync("anthropic", async (current) => ({
+		...current,
+		accounts: { ...current.accounts, personal: { ...current.accounts.personal!, access: "access-dead", expires: Date.now() + 4 * HOUR } },
+	}));
+	// The provider rejected this very token, so the account is suspect while it still has life.
+	markSuspect("anthropic", "personal", "provider answered 401");
+	const beforeSuspect = refreshes;
+	const { pi: suspectPi, providers: suspectProviders } = stubPi();
+	const suspectRuntime = createPoolRuntime(suspectPi, store, { baseProvider: fake, refreshAdapter: deadAdapter });
+	suspectRuntime.registerPool({ name: "team-suspect", accounts: ["personal", "work"] });
+	await collect((suspectProviders["team-suspect"]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	assert.equal(refreshes, beforeSuspect, "a suspect account inside its backoff is not refreshed either");
+	suspectRuntime.unregisterPool("team-suspect");
+
+	// A re-login is a new token: it does not match the failed fingerprint, so the backoff lifts and
+	// the account is tried again instead of being skipped for six hours.
+	await store.updateProviderAsync("anthropic", async (current) => ({
+		...current,
+		accounts: { ...current.accounts, personal: { ...current.accounts.personal!, access: "access-reborn", expires: Date.now() + 4 * HOUR } },
+	}));
+	let rebornRefreshes = 0;
+	const rebornAdapter = {
+		id: "anthropic",
+		displayName: "Anthropic",
+		oauth: {
+			refresh: async () => {
+				rebornRefreshes += 1;
+				return { access: "access-reborn-2", refresh: "refresh-reborn", expires: Date.now() + 4 * HOUR, type: "oauth" };
+			},
+		},
+	} as unknown as AccountProviderAdapter;
+	markSuspect("anthropic", "personal", "provider answered 401");
+	assert.equal(isCredentialSuspect("anthropic", "personal"), true, "the mark is live before the request");
+	const { pi: rebornPi, providers: rebornProviders } = stubPi();
+	const rebornRuntime = createPoolRuntime(rebornPi, store, { baseProvider: fake, refreshAdapter: rebornAdapter });
+	rebornRuntime.registerPool({ name: "team-reborn", accounts: ["personal"] });
+	await collect((rebornProviders["team-reborn"]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	assert.equal(rebornRefreshes, 1, "a new token lifts the backoff and is refreshed as usual");
+	rebornRuntime.unregisterPool("team-reborn");
+}
+resetSuspectCredentialsForTesting();
+resetRefreshFailuresForTesting();
 resetPoolStateForTesting();
 resetPoolsFileForTesting();
 
