@@ -112,13 +112,13 @@ const ops = (run: CliRunner) => operationsFor(run);
 	console.log("ok: usage is asked for one account");
 }
 
-// The store the CLI reads is the one this instance owns, never the default instance's.
+// The store the CLI reads is the one the daemon profile uses, never the instance data directory.
 {
 	assert.equal(agentDirOf({ PI_CODING_AGENT_DIR: "/x/agent", PI_WEB_DATA_DIR: "/x/data" }), "/x/agent", "an explicit agent dir wins");
 	assert.equal(agentDirOf({ PI_WEB_AGENT_DIR: "/x/agent2" }), "/x/agent2", "the operator's profile wins next");
 	assert.equal(agentDirOf({ PI_WEB_DATA_DIR: "/x/data" }), join(homedir(), ".pi", "agent"), "an instance's data dir is not where accounts live");
 	assert.match(agentDirOf({}), /[\\/]\.pi[\\/]agent$/, "without either, pi's default");
-	console.log("ok: the agent dir follows the instance");
+	console.log("ok: the agent dir follows the daemon profile");
 }
 
 // Every provider this build can hold accounts for is asked about, not four of them.
@@ -129,6 +129,6 @@ const ops = (run: CliRunner) => operationsFor(run);
 		return { stdout: "{}", stderr: "", code: 0 };
 	};
 	await ops(run)["accounts.list"]!({}, { signal });
-	for (const provider of ["anthropic", "openai-codex", "xai", "github-copilot", "openai", "openrouter"]) assert.ok(asked.includes(provider), `${provider} is asked`);
+	for (const provider of ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"]) assert.ok(asked.includes(provider), `${provider} is asked`);
 	console.log("ok: every supported provider is listed");
 }

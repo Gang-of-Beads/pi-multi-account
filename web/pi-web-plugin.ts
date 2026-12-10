@@ -7,8 +7,6 @@ import { accountsListModel, CHANNELS, type ProviderRows } from "./accountsList.j
  * session's /accounts, which already has the browser flow; the page says so rather than half-copying it.
  */
 
-const PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot"] as const;
-
 type Call = (operation: string, input?: unknown) => Promise<unknown>;
 
 function familiesOf(answer: unknown): ProviderRows[] {
@@ -71,7 +69,7 @@ export function usageLine(answer: unknown): string {
 		.join(" · ");
 }
 
-function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | undefined, context: GlobalPanelContext, state: { families: ProviderRows[]; notes: Map<string, string>; busy: Set<string>; at: number }) {
+function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | undefined, context: GlobalPanelContext, state: { families: ProviderRows[]; notes: Map<string, string>; busy: Set<string>; at: number; reading: boolean; failed: boolean }) {
 	if (ui?.renderList === undefined) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
 	if (call === undefined) return html`<p>This page needs a newer PI WEB to reach the account store.</p>`;
 	const redraw = (): void => { context.host.requestRender(); };
@@ -93,8 +91,12 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 		try {
 			state.families = familiesOf(await call(CHANNELS.list));
 			state.at = Date.now();
+			state.failed = false;
 		} catch (error) {
 			state.notes.set("page", error instanceof Error ? error.message : "the account list could not be read");
+			state.failed = true;
+		} finally {
+			state.reading = false;
 		}
 	};
 	const controls = {
@@ -108,8 +110,13 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 		busy: (key: string): boolean => state.busy.has(key),
 	};
 	if (state.at === 0) {
-		void read().then(redraw);
-		return html`<p>Reading the accounts…</p>`;
+		// shortcut: no timer retry, the reader presses Try again; upgrade if failures turn out transient-common
+		if (!state.reading && !state.failed) {
+			state.reading = true;
+			void read().then(redraw);
+		}
+		const firstNote = state.notes.get("page");
+		return html`${firstNote === undefined ? "" : html`<p>${firstNote}</p>`}${state.failed ? html`<button type="button" @click=${(): void => { state.notes.delete("page"); state.failed = false; redraw(); }}>Try again</button>` : html`<p>Reading the accounts…</p>`}`;
 	}
 	const pageNote = state.notes.get("page");
 	return html`${pageNote === undefined ? "" : html`<p>${pageNote}</p>`}${ui.renderList(accountsListModel(state.families, state.at, controls))}`;
@@ -120,7 +127,7 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state = { families: [] as ProviderRows[], notes: new Map<string, string>(), busy: new Set<string>(), at: 0 };
+		const state = { families: [] as ProviderRows[], notes: new Map<string, string>(), busy: new Set<string>(), at: 0, reading: false, failed: false };
 		return {
 			contributions: {
 				globalPanels: [{
@@ -135,5 +142,4 @@ const plugin: PiWebPlugin = {
 	},
 };
 
-export { PROVIDERS };
 export default plugin;

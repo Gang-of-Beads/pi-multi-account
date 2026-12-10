@@ -106,15 +106,16 @@ export async function main(argv: string[]): Promise<void> {
 	}
 	if (command === "account") {
 		const store: AccountStore = new LocklessReadAccountStore();
-		// `remove`/`activate` also take Google Antigravity: 1.6 could sign in, 1.7 no longer serves it,
-		// but a leftover entry must stay removable.
+		// list/activate/remove also take Google Antigravity: 1.6 could sign in, 1.7 no longer serves it,
+		// but a leftover entry must stay readable and removable.
 		const providerOf = (value: string | undefined, leftover = false): AccountProviderId => {
 			const id = (value ?? "anthropic") as AccountProviderId;
 			if (!SUPPORTED_PROVIDER_IDS.includes(id) && !(leftover && (id as string) === "google-antigravity")) throw new Error(`Unknown provider "${id}"`);
 			return id;
 		};
 		if (action === "list") {
-			const id = providerOf(rest[0]);
+			// Listing a leftover provider too: without it you cannot even read the name to remove.
+			const id = providerOf(rest[0], true);
 			const state = await store.readProviderAsync(id);
 			process.stdout.write(
 				`${JSON.stringify(

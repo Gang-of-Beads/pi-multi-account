@@ -11,6 +11,8 @@
 - An alias registers on the **session's own** model registry, not only through the process-wide API: with many PI WEB sessions in one daemon, an alias used to land in whichever session was active, so a new account stayed missing in the session on screen.
 - A failed usage read says so (`usage failed: HTTP 401`) instead of reading like an empty plan.
 - The page takes the agent directory the daemon's profile uses, not the instance's data directory: on this stack those differ, so the page listed a shadow store while the daemon served the real one.
+- The follower counts its sessions by session id (the host hands a fresh context to every event, so a counter keyed by the object never matched its own stop) and publishes to **every** session still open, not only the last one seen.
+- Every account row has its own removal; a leftover `google-antigravity` entry can be listed and removed again (the page offers it too, marked retired).
 
 ## 1.7.1
 

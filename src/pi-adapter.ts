@@ -40,19 +40,39 @@ export function registerPiProviders(
 	let starting: Promise<GatewayHandle> | undefined;
 	let lifecycle = 0;
 	let debounce: ReturnType<typeof setTimeout> | undefined;
-	let context: ExtensionContext | undefined;
 	let syncing: Promise<void> | undefined;
 	let stopped = false;
 	let lastRefresh = Date.now();
 	let snapshot = "";
 	/**
-	 * Sessions currently asking for the follower. A daemon runs every session in one process, so one
-	 * session ending must not switch the follower off for the others: before this count, the first
-	 * shutdown cleared the interval and a login that landed afterwards was never seen until restart.
+	 * The live sessions, by session id, each with the context of its own model registry.
+	 *
+	 * A daemon runs every session in one process and the host mints a **fresh context object for
+	 * every event**, so a count keyed by the object never matched its own stop. Keyed by the session
+	 * id it does, one session ending no longer switches the follower off for the others, and a
+	 * publish reaches the registry of every session still open instead of whichever was last seen.
 	 */
-	let watchers = 0;
-	/** Session contexts already counted, so a repeated call for the same session cannot inflate it. */
-	const countedSessions = new WeakSet<object>();
+	const sessions = new Map<string, ExtensionContext>();
+
+	/** A stable key for a context: the session id, or the object itself where a host gives none. */
+	const fallbackIds = new WeakMap<object, string>();
+	let fallbackSeq = 0;
+	function sessionIdOf(ctx: ExtensionContext | undefined): string {
+		const id = ctx?.sessionManager?.getSessionId?.();
+		if (typeof id === "string" && id !== "") return id;
+		if (ctx === undefined) return "process";
+		let made = fallbackIds.get(ctx);
+		if (made === undefined) {
+			made = `ctx-${String(++fallbackSeq)}`;
+			fallbackIds.set(ctx, made);
+		}
+		return made;
+	}
+
+	/** What a publish must target: every live session. */
+	function liveContexts(): ExtensionContext[] {
+		return [...sessions.values()];
+	}
 	const fileSnapshot = () =>
 		["pi-accounts.json", "pi-multi-account-routes.json", "pi-multi-account-providers.json"]
 			.map((name) => {
@@ -92,29 +112,39 @@ export function registerPiProviders(
 		pi.unregisterProvider(id);
 	}
 
-	function publish(ctx?: ExtensionContext): void {
+	function publish(one?: ExtensionContext): void {
+		// With no session open (bootstrap) the process-wide API is all there is to publish to.
+		const targets: (ExtensionContext | undefined)[] = one === undefined ? (sessions.size === 0 ? [undefined] : liveContexts()) : [one];
 		const wanted = new Set<string>();
+		/** Register once per live session: the process-wide API alone cannot reach their registries. */
+		const add = (provider: Provider): void => {
+			for (const target of targets) registerOn(target, provider);
+		};
+		const drop = (id: string): void => {
+			for (const target of targets) unregisterOn(target, id);
+		};
 		if (!options.families)
 			for (const provider of engine.dynamicProviders) {
 				if (provider.id === "anthropic" && options.skipNativeAnthropic?.()) continue;
 				wanted.add(provider.id);
-				registerOn(ctx, provider);
+				add(provider);
 			}
 		for (const provider of engine.accountProviders)
 			if (enabled(provider.id)) {
 				wanted.add(provider.id);
-				registerOn(ctx, provider);
+				add(provider);
 			}
 		// User-defined providers are Pi providers of their own: `relay/model` becomes selectable. They
 		// come from the engine cached, so a publish never re-registers a new object for the same id.
 		for (const provider of engine.definedProviders) {
 			if (!enabled(provider.id)) continue;
 			wanted.add(provider.id);
-			registerOn(ctx, provider);
+			add(provider);
 		}
-		for (const id of registered) if (!wanted.has(id) && !(id === "anthropic" && options.skipNativeAnthropic?.())) unregisterOn(ctx, id);
-		if (ctx)
-			for (const id of ctx.modelRegistry.getRegisteredProviderIds()) {
+		for (const id of registered) if (!wanted.has(id) && !(id === "anthropic" && options.skipNativeAnthropic?.())) drop(id);
+		for (const ctx of targets)
+			if (ctx)
+				for (const id of ctx.modelRegistry.getRegisteredProviderIds()) {
 				const family = ["anthropic", "codex", "xai", "copilot"].find((prefix) => id.startsWith(`${prefix}-`));
 				if (
 					family &&
@@ -122,12 +152,13 @@ export function registerPiProviders(
 						options.families.includes(family === "codex" ? "openai-codex" : family === "copilot" ? "github-copilot" : family)) &&
 					!wanted.has(id)
 				)
-					unregisterOn(ctx, id);
+					drop(id);
 			}
 		registered = wanted;
 		// Say so when a registration did not stick: otherwise the alias is silently absent from
 		// /model and nothing but a process restart brings it back.
-		if (ctx) {
+		for (const ctx of targets) {
+			if (ctx === undefined) continue;
 			const live = new Set(ctx.modelRegistry.getRegisteredProviderIds());
 			for (const id of wanted) if (!live.has(id)) logError("provider.register_missing", { provider: id });
 		}
@@ -137,16 +168,16 @@ export function registerPiProviders(
 		}
 	}
 	async function sync(ctx?: ExtensionContext, refresh = false): Promise<void> {
-		if (ctx) context = ctx;
+		if (ctx) sessions.set(sessionIdOf(ctx), ctx);
 		if (syncing) return syncing;
 		return (syncing = (async () => {
 			await engine.syncAccounts();
-			if (context)
-				for (const id of context.modelRegistry.getRegisteredProviderIds()) {
+			for (const live of liveContexts())
+				for (const id of live.modelRegistry.getRegisteredProviderIds()) {
 					// Ours: the router, the account providers, the definitions. Only the rest are imported.
 					if (id === "pma" || id === "anthropic" || engine.accountProviders.some((p) => p.id === id)) continue;
 					if (engine.definedProviders.some((p) => p.id === id)) continue;
-					const provider = context.modelRegistry.getProvider?.(id);
+					const provider = live.modelRegistry.getProvider?.(id);
 					if (provider) engine.importProvider(provider);
 				}
 			// A definition written while this runs is live before the next publish, and before the refresh.
@@ -159,7 +190,7 @@ export function registerPiProviders(
 				await engine.refresh();
 				lastRefresh = Date.now();
 			}
-			if (!stopped) publish(context);
+			if (!stopped) publish();
 		})().finally(() => {
 			syncing = undefined;
 		}));
@@ -192,24 +223,22 @@ export function registerPiProviders(
 	/** `watch: false` leaves the poll alone in place, which is what a host without fs events has. */
 	function watchStore(ctx: ExtensionContext, watchOptions: { watch?: boolean } = {}): void {
 		stopped = false;
-		context = ctx;
-		if (!countedSessions.has(ctx)) {
-			countedSessions.add(ctx);
-			watchers += 1;
-		}
+		sessions.set(sessionIdOf(ctx), ctx);
 		if (timer) return;
-		try {
-			if (watchOptions.watch === false) throw new Error("disabled");
-			watcher = watch(engine.agentDir, (_event, file) => {
-				if (!file || !WATCHED_FILES.has(String(file))) return;
-				if (debounce) clearTimeout(debounce);
-				debounce = setTimeout(() => {
-					if (!stopped)
-						void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));
-				}, 200);
-			});
-		} catch (error) {
-			logError("watch.unavailable", { detail: error instanceof Error ? error.message : String(error) });
+		// `watch: false` is the poll-only host, not a failing watcher.
+		if (watchOptions.watch !== false) {
+			try {
+				watcher = watch(engine.agentDir, (_event, file) => {
+					if (!file || !WATCHED_FILES.has(String(file))) return;
+					if (debounce) clearTimeout(debounce);
+					debounce = setTimeout(() => {
+						if (!stopped)
+							void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));
+					}, 200);
+				});
+			} catch (error) {
+				logError("watch.unavailable", { detail: error instanceof Error ? error.message : String(error) });
+			}
 		}
 		snapshot = fileSnapshot();
 		// Unset on purpose: the first tick must always reconcile, since a login can land between the
@@ -241,12 +270,10 @@ export function registerPiProviders(
 		if (pending) await (await pending.catch(() => undefined))?.close();
 	}
 	async function stop(ctx: ExtensionContext): Promise<void> {
-		// Only a counted session gives its slot back; a session that never reached watchStore (a
-		// start that threw earlier) still tears the instance down. `delete` lets a session that comes
-		// back count again.
-		const counted = countedSessions.delete(ctx);
-		if (counted) watchers -= 1;
-		if (watchers > 0) return;
+		// Only a session that registered gives its slot back; one that never reached watchStore (a
+		// start that threw earlier) still tears the instance down for good.
+		sessions.delete(sessionIdOf(ctx));
+		if (sessions.size > 0) return;
 		stopped = true;
 		watcher?.close();
 		watcher = undefined;
@@ -255,7 +282,6 @@ export function registerPiProviders(
 		if (debounce) clearTimeout(debounce);
 		debounce = undefined;
 		await closeGateway();
-		context = undefined;
 	}
 	if (options.commands !== false) {
 		for (const name of ["anthropic-account-providers", "codex-account-providers"])

@@ -12,7 +12,7 @@ import { join } from "node:path";
  * Every provider this build can hold accounts for, the build's own list first. Spelled out rather
  * than imported: pi-accounts' module drags pi-ai into the server bundle (4 KB -> 8.6 MB).
  */
-const PROVIDERS: readonly string[] = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius"];
+const PROVIDERS: readonly string[] = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"];
 
 const LABELS: Record<string, string> = {
 	anthropic: "Anthropic",
@@ -24,6 +24,7 @@ const LABELS: Record<string, string> = {
 	"kimi-coding": "Kimi Coding",
 	meta: "Meta",
 	radius: "Radius",
+	"google-antigravity": "Google Antigravity (retired)",
 };
 
 /** The account name grammar the CLI accepts, so a name cannot arrive half-escaped from the page. */

@@ -40,18 +40,17 @@ function accountsListModel(families, now, controls) {
     id: family.provider,
     heading: family.error === void 0 ? family.label : `${family.label} (${family.error})`,
     rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
-    ...family.active === null ? {} : {
-      actions: [
-        {
-          id: `remove:${family.active}`,
-          label: `Remove ${family.active}`,
-          tone: "danger",
-          disabled: controls.busy(`${family.provider}/${family.active}`),
-          run: () => {
-            controls.remove(family.provider, family.active);
-          }
+    // A removal per account, not only the active one: the row's own button is the more likely press.
+    ...family.accounts.length === 0 ? {} : {
+      actions: family.accounts.map((account) => ({
+        id: `remove:${account.name}`,
+        label: `Remove ${account.name}`,
+        tone: "danger",
+        disabled: controls.busy(`${family.provider}/${account.name}`),
+        run: () => {
+          controls.remove(family.provider, account.name);
         }
-      ]
+      }))
     }
   }));
   const empty = groups.every((group) => group.rows.length === 0);
@@ -64,7 +63,6 @@ function accountsListModel(families, now, controls) {
 }
 
 // web/pi-web-plugin.ts
-var PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot"];
 function familiesOf(answer) {
   const families = typeof answer === "object" && answer !== null ? Reflect.get(answer, "families") : void 0;
   if (!Array.isArray(families)) return [];
@@ -142,8 +140,12 @@ function page(html, call, ui, context, state) {
     try {
       state.families = familiesOf(await call(CHANNELS.list));
       state.at = Date.now();
+      state.failed = false;
     } catch (error) {
       state.notes.set("page", error instanceof Error ? error.message : "the account list could not be read");
+      state.failed = true;
+    } finally {
+      state.reading = false;
     }
   };
   const controls = {
@@ -163,8 +165,16 @@ function page(html, call, ui, context, state) {
     busy: (key) => state.busy.has(key)
   };
   if (state.at === 0) {
-    void read().then(redraw);
-    return html`<p>Reading the accounts…</p>`;
+    if (!state.reading && !state.failed) {
+      state.reading = true;
+      void read().then(redraw);
+    }
+    const firstNote = state.notes.get("page");
+    return html`${firstNote === void 0 ? "" : html`<p>${firstNote}</p>`}${state.failed ? html`<button type="button" @click=${() => {
+      state.notes.delete("page");
+      state.failed = false;
+      redraw();
+    }}>Try again</button>` : html`<p>Reading the accounts…</p>`}`;
   }
   const pageNote = state.notes.get("page");
   return html`${pageNote === void 0 ? "" : html`<p>${pageNote}</p>`}${ui.renderList(accountsListModel(state.families, state.at, controls))}`;
@@ -174,7 +184,7 @@ var plugin = {
   name: "Accounts",
   activate: (context) => {
     const call = context.callOperation === void 0 ? void 0 : (operation, input) => context.callOperation(operation, input);
-    const state = { families: [], notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), at: 0 };
+    const state = { families: [], notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false };
     return {
       contributions: {
         globalPanels: [{
@@ -190,7 +200,6 @@ var plugin = {
 };
 var pi_web_plugin_default = plugin;
 export {
-  PROVIDERS,
   pi_web_plugin_default as default,
   usageLine
 };

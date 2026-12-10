@@ -85,18 +85,17 @@ export function accountsListModel(families: readonly ProviderRows[], now: number
 		id: family.provider,
 		heading: family.error === undefined ? family.label : `${family.label} (${family.error})`,
 		rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
-		...(family.active === null
+		// A removal per account, not only the active one: the row's own button is the more likely press.
+		...(family.accounts.length === 0
 			? {}
 			: {
-					actions: [
-						{
-							id: `remove:${family.active}`,
-							label: `Remove ${family.active}`,
-							tone: "danger" as const,
-							disabled: controls.busy(`${family.provider}/${family.active}`),
-							run: (): void => { controls.remove(family.provider, family.active!); },
-						},
-					],
+					actions: family.accounts.map((account) => ({
+						id: `remove:${account.name}`,
+						label: `Remove ${account.name}`,
+						tone: "danger" as const,
+						disabled: controls.busy(`${family.provider}/${account.name}`),
+						run: (): void => { controls.remove(family.provider, account.name); },
+					})),
 				}),
 	}));
 	const empty = groups.every((group) => group.rows.length === 0);

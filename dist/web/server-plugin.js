@@ -1,7 +1,7 @@
 // web/server-plugin.ts
 import { homedir } from "node:os";
 import { join } from "node:path";
-var PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius"];
+var PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"];
 var LABELS = {
   anthropic: "Anthropic",
   "openai-codex": "ChatGPT / Codex",
@@ -11,7 +11,8 @@ var LABELS = {
   openrouter: "OpenRouter",
   "kimi-coding": "Kimi Coding",
   meta: "Meta",
-  radius: "Radius"
+  radius: "Radius",
+  "google-antigravity": "Google Antigravity (retired)"
 };
 var NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 function stringField(input, key) {

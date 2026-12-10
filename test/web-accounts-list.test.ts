@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { accountsListModel, statusOf, viaWords, type AccountRow, type ProviderRows } from "../web/accountsList.ts";
-import { usageLine } from "../web/pi-web-plugin.ts";
+import plugin, { usageLine } from "../web/pi-web-plugin.ts";
 
 /** The controls a page hands the model, with their calls recorded. */
 function controls() {
@@ -83,12 +83,11 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	const now = Date.now();
 	const control = controls();
 	const model = accountsListModel([family({ active: "work", accounts: [account("work", { active: true }), account("other")] })], now, control.value);
-	const action = model.groups[0]!.actions![0]!;
-	assert.equal(action.label, "Remove work");
-	action.run();
-	assert.deepEqual(control.calls, ["remove anthropic work"]);
+	assert.deepEqual(model.groups[0]!.actions!.map((entry) => entry.label), ["Remove work", "Remove other"], "every account can be removed, not only the active one");
+	model.groups[0]!.actions![1]!.run();
+	assert.deepEqual(control.calls, ["remove anthropic other"]);
 	assert.match(model.groups[0]!.rows[0]!.detail ?? "", /seven_day: 40% left/, "a kept usage answer stays on the row");
-	console.log("ok: the group removes the active account and keeps a usage note");
+	console.log("ok: every account has a removal and a kept usage note stays on its row");
 }
 
 // A provider the daemon could not read keeps its name, says why, and does not stop the others.
@@ -115,4 +114,41 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	assert.equal(usageLine([{ provider: "x", account: "y", windows: [] }]), "no allowance reported");
 	assert.equal(usageLine([{ provider: "x", account: "y", windows: [], error: "HTTP 401" }]), "usage failed: HTTP 401");
 	console.log("ok: a usage answer becomes one line per window");
+}
+
+// A first list that fails says why and is read once, not on every draw; only Try again reads again.
+{
+	const calls: string[] = [];
+	let clickable: unknown[] = [];
+	const tag = (strings: TemplateStringsArray, ...values: unknown[]): string =>
+		strings.reduce((out, part, index) => `${out}${part}${index < values.length ? String(values[index]) : ""}`, "");
+	const page = plugin
+		.activate({
+			html: (strings: TemplateStringsArray, ...values: unknown[]) => {
+				clickable.push(...values);
+				return tag(strings, ...values);
+			},
+			svg: tag,
+			callOperation: async (): Promise<never> => {
+				calls.push("list");
+				throw new Error("connection refused");
+			},
+			ui: { renderList: (): string => "[list]" },
+			host: { requestRender: (): void => {} },
+		} as never)
+		.contributions.globalPanels[0] as unknown as { render: (context: unknown) => string };
+	const context = { host: { requestRender: (): void => {} } };
+	const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+	assert.match(page.render(context), /Reading the accounts…/);
+	await settled();
+	assert.equal(calls.length, 1, "a failed list is read once, not on every draw");
+	const failed = page.render(context);
+	assert.match(failed, /connection refused/, "the reason a failed list is shown");
+	assert.match(failed, /Try again/);
+	(clickable.filter((value) => typeof value === "function").at(-1) as () => void)();
+	assert.match(page.render(context), /Reading the accounts…/, "the press reads the list again");
+	await settled();
+	assert.equal(calls.length, 2, "only the press reads the list again");
+	assert.match(page.render(context), /connection refused/);
+	console.log("ok: a failed first list is said once and the press reads again");
 }
