@@ -10,51 +10,62 @@ function viaWords(now, state, expiresAt) {
   if (hours < 36) return `${String(hours)} h left`;
   return `until ${new Date(expiresAt).toLocaleDateString()}`;
 }
-function statusOf(account, now) {
+function statusFromNote(note) {
+  if (note === void 0) return void 0;
+  if (/invalid_grant|usage failed: HTTP 401/i.test(note)) return { label: "needs sign-in", tone: "problem" };
+  if (/usage failed: HTTP 429/i.test(note)) return { label: "rate limited", tone: "attention" };
+  return void 0;
+}
+function statusOf(account) {
   if (account.kind === "builtin") return { label: "pi login", tone: "neutral" };
   if (account.kind === "api_key") return { label: "API key", tone: "neutral" };
-  if (account.state === "expired") return { label: "needs sign-in", tone: "problem" };
+  if (account.state === "expired") return { label: "token expired", tone: "attention" };
   if (account.state === "expiring") return { label: "expiring", tone: "attention" };
   if (account.state === "unknown") return { label: "unknown", tone: "neutral" };
   return { label: "ready", tone: "good" };
 }
 function accountRow(provider, account, now, controls) {
   const key = `${provider}/${account.name}`;
-  const status = statusOf(account, now);
-  const detail = [viaWords(now, account.state, account.expiresAt), account.key === void 0 ? void 0 : `key ${account.key}`, controls.note(provider, account.name)].filter((part) => part !== void 0 && part !== "").join(" \xB7 ");
+  const note = controls.note(provider, account.name);
+  const proved = statusFromNote(note);
+  const status = proved ?? statusOf(account);
+  const notePart = proved === void 0 ? note : /invalid_grant/i.test(note ?? "") ? "invalid_grant" : /HTTP (\d+)/.exec(note ?? "")?.[0];
+  const detail = [viaWords(now, account.state, account.expiresAt), account.key === void 0 ? void 0 : `key ${account.key}`, notePart].filter((part) => part !== void 0 && part !== "").join(" \xB7 ");
   const busy = controls.busy(key);
-  const use = !account.active ? { label: "Use", primary: true, run: () => {
-    controls.activate(provider, account.name);
-  } } : account.kind === "oauth" ? { label: "Usage", run: () => {
-    controls.usage(provider, account.name);
-  } } : void 0;
+  const buttons = [
+    { id: "use", label: "Use", primary: !account.active, ...account.active || busy ? { disabled: true } : {}, run: () => {
+      controls.activate(provider, account.name);
+    } },
+    ...account.kind === "builtin" ? [] : [
+      // The CLI's usage asks an OAuth credential; a key row has none to ask.
+      ...account.kind === "oauth" ? [{ id: "usage", label: "Usage", ...busy ? { disabled: true } : {}, run: () => {
+        controls.usage(provider, account.name);
+      } }] : [],
+      { id: "remove", label: "Remove", tone: "danger", ...busy ? { disabled: true } : {}, run: () => {
+        controls.remove(provider, account.name);
+      } }
+    ]
+  ];
   return {
     id: key,
     title: account.active ? `${account.name} (active)` : account.name,
     status: busy ? { label: "working\u2026", tone: "neutral" } : status,
     ...detail === "" ? {} : { detail },
-    ...use === void 0 ? {} : { action: { ...use, disabled: busy, tone: void 0 } }
+    expansion: {
+      expanded: controls.expanded(key),
+      onToggle: () => {
+        controls.toggle(key);
+      },
+      body: () => controls.buttons(key, buttons)
+    }
   };
 }
 function accountsListModel(families, now, controls) {
   const groups = families.map((family) => {
-    const removable = family.accounts.filter((account) => account.kind !== "builtin");
     return {
       id: family.provider,
       heading: family.error === void 0 ? family.label : `${family.label} (${family.error})`,
-      rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
-      // A removal per account, not only the active one: the row's own button is the more likely press.
-      ...removable.length === 0 ? {} : {
-        actions: removable.map((account) => ({
-          id: `remove:${account.name}`,
-          label: `Remove ${account.name}`,
-          tone: "danger",
-          disabled: controls.busy(`${family.provider}/${account.name}`),
-          run: () => {
-            controls.remove(family.provider, account.name);
-          }
-        }))
-      }
+      rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls))
     };
   });
   const empty = groups.every((group) => group.rows.length === 0);
@@ -119,7 +130,8 @@ function usageLine(answer) {
   }).join(" \xB7 ");
 }
 function page(html, call, ui, context, state) {
-  if (ui?.renderList === void 0) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
+  if (ui?.renderList === void 0 || ui.renderButton === void 0) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
+  const host = ui;
   if (call === void 0) return html`<p>This page needs a newer PI WEB to reach the account store.</p>`;
   const redraw = () => {
     context.host.requestRender();
@@ -154,9 +166,12 @@ function page(html, call, ui, context, state) {
   };
   const controls = {
     activate: (provider, name) => {
+      state.notes.delete(`${provider}/${name}`);
       void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
     },
     remove: (provider, name) => {
+      state.notes.delete(`${provider}/${name}`);
+      state.open.delete(`${provider}/${name}`);
       void act(`${provider}/${name}`, () => call(CHANNELS.remove, { provider, name }));
     },
     usage: (provider, name) => {
@@ -166,7 +181,16 @@ function page(html, call, ui, context, state) {
       });
     },
     note: (provider, name) => state.notes.get(`${provider}/${name}`),
-    busy: (key) => state.busy.has(key)
+    busy: (key) => state.busy.has(key),
+    expanded: (key) => state.open.has(key),
+    toggle: (key) => {
+      if (state.open.has(key)) state.open.delete(key);
+      else state.open.add(key);
+      redraw();
+    },
+    buttons: (_key, items) => html`<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-2,8px);padding:2px 0 6px">
+			${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
+		</div>`
   };
   if (state.at === 0) {
     if (!state.reading && !state.failed) {
@@ -188,7 +212,7 @@ var plugin = {
   name: "Accounts",
   activate: (context) => {
     const call = context.callOperation === void 0 ? void 0 : (operation, input) => context.callOperation(operation, input);
-    const state = { families: [], notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false };
+    const state = { families: [], notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false };
     return {
       contributions: {
         globalPanels: [{

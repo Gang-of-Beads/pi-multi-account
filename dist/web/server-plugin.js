@@ -14,7 +14,7 @@ var LABELS = {
   radius: "Radius",
   "google-antigravity": "Google Antigravity (retired)"
 };
-var NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+var NAME = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
 function stringField(input, key) {
   const value = typeof input === "object" && input !== null ? Reflect.get(input, key) : void 0;
   return typeof value === "string" ? value : void 0;
@@ -46,11 +46,9 @@ async function list(run, signal) {
           provider,
           label: LABELS[provider] ?? provider,
           active: state.active ?? null,
-          accounts: [
-            // pi's own login is "no active account" in the store; it belongs in the row list
-            // as the way back from an account, not as a stored one.
-            { name: "default", kind: "builtin", active: state.active === void 0, state: "builtin" }
-          ].concat(state.accounts.map((account) => ({
+          // pi's own login is "no active account" in the store: it belongs in the row list as the
+          // way back from an account, and only where there is an account to come back from.
+          accounts: (state.accounts.length === 0 ? [] : [{ name: "default", kind: "builtin", active: state.active === void 0, state: "builtin" }]).concat(state.accounts.map((account) => ({
             name: account.name,
             kind: account.kind,
             active: account.name === state.active,

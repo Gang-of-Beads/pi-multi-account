@@ -39,11 +39,20 @@ export function viaWords(now: number, state: AccountState, expiresAt: number | u
 	return `until ${new Date(expiresAt).toLocaleDateString()}`;
 }
 
-/** The status word and its colour: what the row says at a glance. */
-export function statusOf(account: AccountRow, now: number): PluginListStatus {
+/** What a usage answer proved about the credential: a 429 is rate limiting, a 401 needs a sign-in. */
+function statusFromNote(note: string | undefined): PluginListStatus | undefined {
+	if (note === undefined) return undefined;
+	if (/invalid_grant|usage failed: HTTP 401/i.test(note)) return { label: "needs sign-in", tone: "problem" };
+	if (/usage failed: HTTP 429/i.test(note)) return { label: "rate limited", tone: "attention" };
+	return undefined;
+}
+
+/** The status word and its colour: what the row says at a glance, judged by its own record. */
+export function statusOf(account: AccountRow): PluginListStatus {
 	if (account.kind === "builtin") return { label: "pi login", tone: "neutral" };
 	if (account.kind === "api_key") return { label: "API key", tone: "neutral" };
-	if (account.state === "expired") return { label: "needs sign-in", tone: "problem" };
+	// A lapsed timestamp alone is not a sign-in: the refresh token usually still renews it.
+	if (account.state === "expired") return { label: "token expired", tone: "attention" };
 	if (account.state === "expiring") return { label: "expiring", tone: "attention" };
 	if (account.state === "unknown") return { label: "unknown", tone: "neutral" };
 	return { label: "ready", tone: "good" };
@@ -56,53 +65,67 @@ export interface ListControls {
 	/** Lines the page keeps between reads (a usage answer, a refusal), keyed by provider and name. */
 	readonly note: (provider: string, name: string) => string | undefined;
 	readonly busy: (key: string) => boolean;
+	/** Whether a row's management panel is open, and the toggle for it. */
+	readonly expanded: (key: string) => boolean;
+	readonly toggle: (key: string) => void;
+	/** The buttons of a management panel, drawn by the host (each acts on its own). */
+	readonly buttons: (key: string, items: readonly ManageButton[]) => unknown;
+}
+
+export interface ManageButton {
+	readonly id: string;
+	readonly label: string;
+	readonly primary?: boolean;
+	readonly tone?: "danger";
+	readonly disabled?: boolean;
+	readonly run: () => void;
 }
 
 function accountRow(provider: string, account: AccountRow, now: number, controls: ListControls): PluginListRow {
 	const key = `${provider}/${account.name}`;
-	const status = statusOf(account, now);
-	const detail = [viaWords(now, account.state, account.expiresAt), account.key === undefined ? undefined : `key ${account.key}`, controls.note(provider, account.name)]
+	const note = controls.note(provider, account.name);
+	// What the credential answered beats the clock; the note then shrinks to its evidence below.
+	const proved = statusFromNote(note);
+	const status = proved ?? statusOf(account);
+	const notePart = proved === undefined ? note : /invalid_grant/i.test(note ?? "") ? "invalid_grant" : /HTTP (\d+)/.exec(note ?? "")?.[0];
+	const detail = [viaWords(now, account.state, account.expiresAt), account.key === undefined ? undefined : `key ${account.key}`, notePart]
 		.filter((part): part is string => part !== undefined && part !== "")
 		.join(" · ");
 	const busy = controls.busy(key);
-	// The most likely press is the other one, so an inactive row offers "Use"; a removal is a group action.
-	// An inactive row offers the switch; an active one offers what can be done with it — usage for a
-	// subscription, nothing for a key or pi's own login.
-	const use = !account.active
-		? { label: "Use", primary: true, run: (): void => { controls.activate(provider, account.name); } }
-		: account.kind === "oauth"
-			? { label: "Usage", run: (): void => { controls.usage(provider, account.name); } }
-			: undefined;
+	// Every action lives in the row's own panel, so "use" and "usage" never share a place: using an
+	// account and reading what it has left are independent, and removal belongs to the same row.
+	const buttons: ManageButton[] = [
+		{ id: "use", label: "Use", primary: !account.active, ...(account.active || busy ? { disabled: true } : {}), run: () => { controls.activate(provider, account.name); } },
+		...(account.kind === "builtin"
+			? []
+			: [
+					// The CLI's usage asks an OAuth credential; a key row has none to ask.
+					...(account.kind === "oauth"
+						? [{ id: "usage", label: "Usage", ...(busy ? { disabled: true } : {}), run: () => { controls.usage(provider, account.name); } }]
+						: []),
+					{ id: "remove", label: "Remove", tone: "danger" as const, ...(busy ? { disabled: true } : {}), run: () => { controls.remove(provider, account.name); } },
+				]),
+	];
 	return {
 		id: key,
 		title: account.active ? `${account.name} (active)` : account.name,
 		status: busy ? { label: "working…", tone: "neutral" } : status,
 		...(detail === "" ? {} : { detail }),
-		...(use === undefined ? {} : { action: { ...use, disabled: busy, tone: undefined } }),
+		expansion: {
+			expanded: controls.expanded(key),
+			onToggle: () => { controls.toggle(key); },
+			body: () => controls.buttons(key, buttons),
+		},
 	};
 }
 
 /** The page: one group per provider, its accounts, and the page-wide notes. */
 export function accountsListModel(families: readonly ProviderRows[], now: number, controls: ListControls): PluginListModel {
 	const groups: PluginListGroup[] = families.map((family) => {
-		// pi's own login has no stored entry to forget.
-		const removable = family.accounts.filter((account) => account.kind !== "builtin");
 		return {
 			id: family.provider,
 			heading: family.error === undefined ? family.label : `${family.label} (${family.error})`,
 			rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
-			// A removal per account, not only the active one: the row's own button is the more likely press.
-			...(removable.length === 0
-				? {}
-				: {
-						actions: removable.map((account) => ({
-							id: `remove:${account.name}`,
-							label: `Remove ${account.name}`,
-							tone: "danger" as const,
-							disabled: controls.busy(`${family.provider}/${account.name}`),
-							run: (): void => { controls.remove(family.provider, account.name); },
-						})),
-					}),
 		};
 	});
 	const empty = groups.every((group) => group.rows.length === 0);

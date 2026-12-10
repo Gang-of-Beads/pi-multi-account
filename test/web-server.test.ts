@@ -32,6 +32,7 @@ const ops = (run: CliRunner) => operationsFor(run);
 			}),
 		},
 		"account list xai": { stdout: JSON.stringify({ provider: "xai", accounts: [] }) },
+		"account list radius": { stdout: JSON.stringify({ provider: "radius", accounts: [] }) },
 		"account list openai-codex": { stdout: JSON.stringify({ provider: "openai-codex", accounts: [] }) },
 		"account list github-copilot": { stdout: JSON.stringify({ provider: "github-copilot", accounts: [] }) },
 	});
@@ -49,6 +50,9 @@ const ops = (run: CliRunner) => operationsFor(run);
 	assert.equal(anthropic.accounts[2]?.state, "key");
 	assert.equal(anthropic.accounts[2]?.key, "5df0b499", "the fingerprint rides along, never the key");
 	assert.equal(anthropic.accounts[2]?.expiresAt, undefined);
+	// A provider with nothing stored has nothing to come back from, so no login row either.
+	assert.deepEqual(answer.families.find((family) => family.provider === "xai")!.accounts, []);
+	assert.deepEqual(answer.families.find((family) => family.provider === "radius")!.accounts, []);
 	console.log("ok: the list is read per provider, with the active account and the token state");
 }
 
@@ -101,6 +105,10 @@ const ops = (run: CliRunner) => operationsFor(run);
 	const api = ops(run);
 	await assert.rejects(api["accounts.activate"]!({ provider: "nope", name: "work" }, { signal }), /unknown provider/);
 	await assert.rejects(api["accounts.activate"]!({ provider: "anthropic", name: "--active" }, { signal }), /account name/);
+	// The store allows a leading dot; only a leading dash collides with the CLI's own options.
+	const dotted = cli({ "account activate anthropic .spare": { stdout: "active anthropic .spare\n" } });
+	await operationsFor(dotted.run)["accounts.activate"]!({ provider: "anthropic", name: ".spare" }, { signal });
+	assert.deepEqual(dotted.calls[0], ["account", "activate", "anthropic", ".spare"], "a dotted name reaches the CLI");
 	assert.equal(calls.length, 0, "nothing ran");
 	console.log("ok: an unknown provider or a bad name is refused before the CLI runs");
 }

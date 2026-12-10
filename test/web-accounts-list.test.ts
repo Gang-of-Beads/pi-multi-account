@@ -6,15 +6,21 @@ import plugin, { usageLine } from "../web/pi-web-plugin.ts";
 function controls() {
 	const calls: string[] = [];
 	const busy = new Set<string>();
+	const open = new Set<string>();
 	return {
 		calls,
 		busy,
+		open,
 		value: {
 			activate: (provider: string, name: string) => calls.push(`activate ${provider} ${name}`),
 			remove: (provider: string, name: string) => calls.push(`remove ${provider} ${name}`),
 			usage: (provider: string, name: string) => calls.push(`usage ${provider} ${name}`),
 			note: (provider: string, name: string) => (provider === "anthropic" && name === "work" ? "seven_day: 40% left" : undefined),
 			busy: (key: string) => busy.has(key),
+			expanded: (key: string) => open.has(key),
+			toggle: (key: string) => { if (open.has(key)) open.delete(key); else open.add(key); },
+			// The host draws buttons; here they are just recorded so a test can press them.
+			buttons: (_key: string, items: readonly { label: string; run: () => void; disabled?: boolean }[]) => items,
 		},
 	};
 }
@@ -37,10 +43,10 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 // The status colour is what the row leads with: problem before attention before good.
 {
 	const now = Date.now();
-	assert.deepEqual(statusOf(account("a", { state: "expired" }), now), { label: "needs sign-in", tone: "problem" });
-	assert.deepEqual(statusOf(account("a", { state: "expiring" }), now), { label: "expiring", tone: "attention" });
-	assert.deepEqual(statusOf(account("a"), now), { label: "ready", tone: "good" });
-	assert.equal(statusOf(account("a", { kind: "api_key", state: "key" }), now).tone, "neutral");
+	assert.deepEqual(statusOf(account("a", { state: "expired" })), { label: "token expired", tone: "attention" }, "a lapsed timestamp alone is not a sign-in");
+	assert.deepEqual(statusOf(account("a", { state: "expiring" })), { label: "expiring", tone: "attention" });
+	assert.deepEqual(statusOf(account("a")), { label: "ready", tone: "good" });
+	assert.equal(statusOf(account("a", { kind: "api_key", state: "key" })).tone, "neutral");
 	console.log("ok: the status tone follows the state");
 }
 
@@ -55,15 +61,33 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	);
 	const rows = model.groups[0]!.rows;
 	assert.deepEqual(rows.map((row) => row.title), ["work (active)", "spare"]);
-	assert.equal(rows[0]!.action?.label, "Usage");
-	assert.equal(rows[1]!.action?.label, "Use");
-	rows[1]!.action!.run();
-	rows[0]!.action!.run();
-	assert.deepEqual(control.calls, ["activate anthropic spare", "usage anthropic work"]);
-	// An API-key profile has no usage to read.
-	const keyModel = accountsListModel([family({ active: "k", accounts: [account("k", { kind: "api_key", state: "key", active: true })] })], now, control.value);
-	assert.equal(keyModel.groups[0]!.rows[0]!.action, undefined);
-	console.log("ok: a row offers the action that fits its account");
+	// Each row's own panel carries both, so neither has to be "won" by the other.
+	const buttonsOf = (index: number) => (rows[index]!.expansion!.body() as { label: string; disabled?: boolean; run: () => void }[]);
+	assert.deepEqual(buttonsOf(0).map((b) => b.label), ["Use", "Usage", "Remove"]);
+	assert.equal(buttonsOf(0)[0]!.disabled, true, "the active row cannot be used again");
+	assert.equal(buttonsOf(1)[0]!.disabled, undefined, "an inactive row can");
+	// Usage is read from an inactive account too: using it and reading it are independent.
+	buttonsOf(1)[1]!.run();
+	buttonsOf(1)[0]!.run();
+	buttonsOf(0)[1]!.run();
+	assert.deepEqual(control.calls, ["usage anthropic spare", "activate anthropic spare", "usage anthropic work"]);
+	// A key profile has no OAuth credential to ask, so no usage at all; only the builtin row lacks removal too.
+	const keyRow = accountsListModel([family({ accounts: [account("k", { kind: "api_key", state: "key" })] })], now, control.value);
+	assert.deepEqual((keyRow.groups[0]!.rows[0]!.expansion!.body() as { label: string }[]).map((b) => b.label), ["Use", "Remove"], "a key is used and removed, never asked for usage");
+	const builtin = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin" })] })], now, control.value);
+	assert.deepEqual((builtin.groups[0]!.rows[0]!.expansion!.body() as { label: string }[]).map((b) => b.label), ["Use"], "nothing to read or remove for the login");
+	// The panel really opens, and only for that row.
+	assert.equal(rows[0]!.expansion!.expanded, false, "a panel starts closed");
+	rows[0]!.expansion!.onToggle();
+	assert.equal(control.open.has("anthropic/work"), true, "the toggle opens that row");
+	const reopened = accountsListModel(
+		[family({ active: "work", accounts: [account("work", { active: true, expiresAt: now + 3_600_000 }), account("spare")] })],
+		now,
+		control.value,
+	);
+	assert.equal(reopened.groups[0]!.rows[0]!.expansion!.expanded, true, "the open state is read back");
+	assert.equal(reopened.groups[0]!.rows[1]!.expansion!.expanded, false, "another row stays closed");
+	console.log("ok: every row opens a panel with its own independent actions");
 }
 
 // A busy row says so and cannot be pressed twice.
@@ -74,7 +98,7 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	const model = accountsListModel([family({ accounts: [account("spare")] })], now, control.value);
 	const row = model.groups[0]!.rows[0]!;
 	assert.deepEqual(row.status, { label: "working…", tone: "neutral" });
-	assert.equal(row.action?.disabled, true);
+	assert.equal((row.expansion!.body() as { disabled?: boolean }[]).every((b) => b.disabled === true), true);
 	console.log("ok: a busy account reads as working and is not pressable");
 }
 
@@ -83,8 +107,10 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	const now = Date.now();
 	const control = controls();
 	const model = accountsListModel([family({ active: "work", accounts: [account("work", { active: true }), account("other")] })], now, control.value);
-	assert.deepEqual(model.groups[0]!.actions!.map((entry) => entry.label), ["Remove work", "Remove other"], "every account can be removed, not only the active one");
-	model.groups[0]!.actions![1]!.run();
+	const labelsOf = (index: number) => (model.groups[0]!.rows[index]!.expansion!.body() as { label: string; run: () => void }[]).map((b) => b.label);
+	assert.deepEqual(labelsOf(0), ["Use", "Usage", "Remove"], "the active row has its own removal too");
+	assert.deepEqual(labelsOf(1), ["Use", "Usage", "Remove"]);
+	(model.groups[0]!.rows[1]!.expansion!.body() as { label: string; run: () => void }[])[2]!.run();
 	assert.deepEqual(control.calls, ["remove anthropic other"]);
 	assert.match(model.groups[0]!.rows[0]!.detail ?? "", /seven_day: 40% left/, "a kept usage answer stays on the row");
 	console.log("ok: every account has a removal and a kept usage note stays on its row");
@@ -133,7 +159,7 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 				calls.push("list");
 				throw new Error("connection refused");
 			},
-			ui: { renderList: (): string => "[list]" },
+			ui: { renderList: (): string => "[list]", renderButton: (): string => "[button]" },
 			host: { requestRender: (): void => {} },
 		} as never)
 		.contributions.globalPanels[0] as unknown as { render: (context: unknown) => string };
@@ -151,6 +177,69 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	assert.equal(calls.length, 2, "only the press reads the list again");
 	assert.match(page.render(context), /connection refused/);
 	console.log("ok: a failed first list is said once and the press reads again");
+	// A host that can list but not draw a row button would show the rows and no controls at all.
+	const oldHost = plugin
+		// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+		.activate as unknown as (input: unknown) => { contributions: { globalPanels: { render: (context: unknown) => string }[] } };
+	const old = oldHost({ html: tag, svg: tag, callOperation: async (): Promise<never> => { throw new Error("x"); }, ui: { renderList: (): string => "[list]" }, host: { requestRender: (): void => {} } });
+	assert.match(old.contributions.globalPanels[0]!.render(context), /needs a newer PI WEB/);
+}
+
+// A usage answer describes one credential; switching away makes it stale, so it must not survive.
+{
+	let clickable: unknown[] = [];
+	const tag = (strings: TemplateStringsArray, ...values: unknown[]): string =>
+		strings.reduce((out, part, index) => `${out}${part}${index < values.length ? String(values[index]) : ""}`, "");
+	const list = { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "w", kind: "oauth", state: "ready", expiresAt: Date.now() + 3_600_000 }] }] };
+	const page = plugin
+		.activate({
+			html: (strings: TemplateStringsArray, ...values: unknown[]) => {
+				clickable.push(...values);
+				return tag(strings, ...values);
+			},
+			svg: tag,
+			callOperation: async (operation: string): Promise<unknown> => {
+				if (operation === "accounts.list") return list;
+				if (operation === "accounts.usage") return [{ provider: "anthropic", account: "w", windows: [], error: "HTTP 401" }];
+				return "";
+			},
+			ui: {
+				renderList: (model: { groups: { rows: { title: string; status?: { label: string }; detail?: string; expansion?: { body: () => unknown } }[] }[] }): string => {
+					const rows = model.groups.flatMap((group) => group.rows);
+					clickable.push(...rows);
+					// The host draws the panel only when a row is open; here they all are, so press() sees them.
+					for (const row of rows) row.expansion?.body();
+					// The model is drawn flat here, so the assertions can read the row's words back.
+					return rows.map((row) => `${row.title} ${row.status?.label ?? ""}${row.detail === undefined ? "" : ` ${row.detail}`}`).join(" | ");
+				},
+				renderButton: (button: { label: string; run: () => void }): string => {
+					clickable.push(button);
+					return `[${button.label}]`;
+				},
+			},
+			host: { requestRender: (): void => {} },
+		} as never)
+		.contributions.globalPanels[0] as unknown as { render: (context: unknown) => string };
+	const context = { host: { requestRender: (): void => {} } };
+	const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
+	const press = (label: string): void => {
+		const button = clickable.filter((value): value is { label: string; run: () => void } => typeof value === "object" && value !== null && "label" in value).find((value) => value.label === label);
+		if (button === undefined) throw new Error(`no ${label} button`);
+		button.run();
+	};
+	page.render(context);
+	await settled();
+	const ready = page.render(context);
+	assert.match(ready, /ready/, "the account starts ready");
+	press("Usage");
+	await settled();
+	assert.match(page.render(context), /needs sign-in/, "the answer shows on the row");
+	press("Use");
+	await settled();
+	const after = page.render(context);
+	assert.match(after, /ready/, "the old answer is gone once another account is active");
+	assert.doesNotMatch(after, /needs sign-in/);
+	console.log("ok: a stale usage answer does not outlive the credential it described");
 }
 
 // pi's own login is a row: the way back from an account, with no removal of its own.
@@ -160,13 +249,13 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	const model = accountsListModel([family({ active: "work", accounts: [account("default", { kind: "builtin", state: "builtin" }), account("work", { active: true })] })], now, control.value);
 	const [builtinRow] = model.groups[0]!.rows;
 	assert.deepEqual(builtinRow!.status, { label: "pi login", tone: "neutral" });
-	assert.equal(builtinRow!.action?.label, "Use");
-	builtinRow!.action!.run();
+	const builtinButtons = builtinRow!.expansion!.body() as { label: string; run: () => void }[];
+	assert.deepEqual(builtinButtons.map((b) => b.label), ["Use"], "nothing to read or remove for the login");
+	builtinButtons[0]!.run();
 	assert.deepEqual(control.calls, ["activate anthropic default"]);
-	assert.deepEqual(model.groups[0]!.actions!.map((entry) => entry.label), ["Remove work"], "nothing to remove for the login");
-	// Active as the default: no action, and it keeps its row.
+	// Active as the default: the button is there but disabled, and the row stays.
 	const activeDefault = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin", active: true })] })], now, control.value);
-	assert.equal(activeDefault.groups[0]!.rows[0]!.action, undefined);
+	assert.equal((activeDefault.groups[0]!.rows[0]!.expansion!.body() as { disabled?: boolean }[])[0]!.disabled, true);
 	assert.equal(activeDefault.groups[0]!.actions, undefined);
 	console.log("ok: pi's own login is a row that can be switched back to");
 }
@@ -180,9 +269,27 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 		now,
 		controls().value,
 	);
-	assert.deepEqual(model.groups[0]!.actions!.map((entry) => entry.label), ["Remove default-2", "Remove Default"]);
-	// Even a family whose only stored row is called "default" keeps its removal.
+	const removals = (group: typeof model.groups[number]) => group.rows.map((row) => (row.expansion!.body() as { label: string }[]).map((b) => b.label));
+	assert.deepEqual(removals(model.groups[0]!), [["Use"], ["Use", "Usage", "Remove"], ["Use", "Usage", "Remove"]], "the builtin row is told apart by its kind");
+	// Even a row that is merely named "default" keeps its removal.
 	const named = accountsListModel([family({ accounts: [account("default", { kind: "oauth" })] })], now, controls().value);
-	assert.deepEqual(named.groups[0]!.actions!.map((entry) => entry.label), ["Remove default"]);
+	assert.deepEqual(removals(named.groups[0]!), [["Use", "Usage", "Remove"]]);
 	console.log("ok: a stored account called default keeps its removal");
+}
+
+// What the credential answered beats the clock: a rate-limited account is not a sign-in, a 401 is.
+{
+	const now = Date.now();
+	const control = controls();
+	const limited = accountsListModel([family({ accounts: [account("w", { state: "expired" })] })], now, { ...control.value, note: () => "usage failed: HTTP 429" });
+	assert.deepEqual(limited.groups[0]!.rows[0]!.status, { label: "rate limited", tone: "attention" });
+	assert.equal(limited.groups[0]!.rows[0]!.detail, "HTTP 429", "the detail cites the code, not the whole sentence");
+	const refused = accountsListModel([family({ accounts: [account("w")] })], now, { ...control.value, note: () => "usage failed: HTTP 401" });
+	assert.deepEqual(refused.groups[0]!.rows[0]!.status, { label: "needs sign-in", tone: "problem" });
+	assert.equal(refused.groups[0]!.rows[0]!.detail, "HTTP 401");
+	const revoked = accountsListModel([family({ accounts: [account("w")] })], now, { ...control.value, note: () => 'usage failed: {"error":"invalid_grant"}' });
+	assert.equal(revoked.groups[0]!.rows[0]!.detail, "invalid_grant");
+	assert.deepEqual(revoked.groups[0]!.rows[0]!.status, { label: "needs sign-in", tone: "problem" });
+	assert.deepEqual(revoked.groups[0]!.rows[0]!.status, { label: "needs sign-in", tone: "problem" });
+	console.log("ok: a 429 reads as rate limited, a 401 as a sign-in, both over the clock");
 }

@@ -1,5 +1,5 @@
 import type { GlobalPanelContext, HtmlTemplateTag, PluginHostUi, PiWebPlugin } from "@gang-of-beads/pi-web-plugin-api/plugin-api";
-import { accountsListModel, CHANNELS, type ProviderRows } from "./accountsList.js";
+import { accountsListModel, CHANNELS, type ManageButton, type ProviderRows } from "./accountsList.js";
 
 /**
  * Accounts: the Go to page for pi-multi-account. It lists every account this machine holds, switches
@@ -69,8 +69,22 @@ export function usageLine(answer: unknown): string {
 		.join(" · ");
 }
 
-function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | undefined, context: GlobalPanelContext, state: { families: ProviderRows[]; notes: Map<string, string>; busy: Set<string>; at: number; reading: boolean; failed: boolean }) {
-	if (ui?.renderList === undefined) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
+/** What the page keeps between draws: the last list, per-row notes and busy keys, open panels. */
+interface PageState {
+	families: ProviderRows[];
+	notes: Map<string, string>;
+	busy: Set<string>;
+	open: Set<string>;
+	at: number;
+	reading: boolean;
+	failed: boolean;
+}
+
+function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | undefined, context: GlobalPanelContext, state: PageState) {
+	// Rows carry their actions in an expansion and draw them with renderButton; a host from before
+	// either draws them flat and read-only, so it needs the same sentence as no list at all.
+	if (ui?.renderList === undefined || ui.renderButton === undefined) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
+	const host = ui as PluginHostUi & { renderButton: NonNullable<PluginHostUi["renderButton"]> };
 	if (call === undefined) return html`<p>This page needs a newer PI WEB to reach the account store.</p>`;
 	const redraw = (): void => { context.host.requestRender(); };
 	const act = async (key: string, run: () => Promise<unknown>, after?: (answer: unknown, note: (text: string) => void) => void): Promise<void> => {
@@ -100,14 +114,31 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 		}
 	};
 	const controls = {
-		activate: (provider: string, name: string): void => { void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name })); },
-		remove: (provider: string, name: string): void => { void act(`${provider}/${name}`, () => call(CHANNELS.remove, { provider, name })); },
+		activate: (provider: string, name: string): void => {
+			// The old answer described the previous credential; drop it rather than let it outrank the row.
+			state.notes.delete(`${provider}/${name}`);
+			void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
+		},
+		remove: (provider: string, name: string): void => {
+			state.notes.delete(`${provider}/${name}`);
+			state.open.delete(`${provider}/${name}`);
+			void act(`${provider}/${name}`, () => call(CHANNELS.remove, { provider, name }));
+		},
 		usage: (provider: string, name: string): void => {
 			const key = `${provider}/${name}`;
 			void act(key, () => call(CHANNELS.usage, { provider, name }), (answer, note) => { note(usageLine(answer)); });
 		},
 		note: (provider: string, name: string): string | undefined => state.notes.get(`${provider}/${name}`),
 		busy: (key: string): boolean => state.busy.has(key),
+		expanded: (key: string): boolean => state.open.has(key),
+		toggle: (key: string): void => {
+			if (state.open.has(key)) state.open.delete(key);
+			else state.open.add(key);
+			redraw();
+		},
+		buttons: (_key: string, items: readonly ManageButton[]): unknown => html`<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-2,8px);padding:2px 0 6px">
+			${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
+		</div>`,
 	};
 	if (state.at === 0) {
 		// shortcut: no timer retry, the reader presses Try again; upgrade if failures turn out transient-common
@@ -127,7 +158,7 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state = { families: [] as ProviderRows[], notes: new Map<string, string>(), busy: new Set<string>(), at: 0, reading: false, failed: false };
+		const state: PageState = { families: [], notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false };
 		return {
 			contributions: {
 				globalPanels: [{

@@ -27,8 +27,11 @@ const LABELS: Record<string, string> = {
 	"google-antigravity": "Google Antigravity (retired)",
 };
 
-/** The account name grammar the CLI accepts, so a name cannot arrive half-escaped from the page. */
-const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+/**
+ * The store's name grammar, minus a leading dash: the CLI's argument parser would take a name like
+ * `--active` for an option. Anything the store holds outside it is listed but cannot be driven here.
+ */
+const NAME = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
 
 interface Account {
 	readonly name: string;
@@ -79,11 +82,12 @@ async function list(run: CliRunner, signal: AbortSignal): Promise<{ families: Re
 					provider,
 					label: LABELS[provider] ?? provider,
 					active: state.active ?? null,
-					accounts: [
-						// pi's own login is "no active account" in the store; it belongs in the row list
-						// as the way back from an account, not as a stored one.
-						{ name: "default", kind: "builtin", active: state.active === undefined, state: "builtin" },
-					].concat(state.accounts.map((account) => ({
+					// pi's own login is "no active account" in the store: it belongs in the row list as the
+					// way back from an account, and only where there is an account to come back from.
+					accounts: (state.accounts.length === 0
+						? []
+						: [{ name: "default", kind: "builtin", active: state.active === undefined, state: "builtin" }]
+					).concat(state.accounts.map((account) => ({
 						name: account.name,
 						kind: account.kind,
 						active: account.name === state.active,

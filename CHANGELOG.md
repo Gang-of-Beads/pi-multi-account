@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.5
+
+- Every account row opens its own management panel: using an account, reading its usage and removing it are three independent buttons, no longer one shared slot and a removal strip under each group.
+- Usage is offered on subscription accounts only; a key profile gets use and remove, since the CLI's usage asks an OAuth credential.
+- A usage answer now outranks the clock (`429` rate limited, `401`/`invalid_grant` needs sign-in), the plain token-expiry wording is "token expired", and a switch or removal clears the answer it described.
+- The login row appears only for providers that have stored accounts, instead of marking every empty provider active.
+- A host that can list but cannot draw row buttons gets "needs a newer PI WEB" instead of a silently read-only page.
+- The page accepts the store's account names (including a leading dot) again.
+
 ## 1.7.4
 
 - A stored account that happens to be named `default` keeps its removal: the page tells the builtin row apart by its kind, not by the name.
