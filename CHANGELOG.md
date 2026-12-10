@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.4
+
+- A stored account that happens to be named `default` keeps its removal: the page tells the builtin row apart by its kind, not by the name.
+- `account activate <provider> default` is covered end to end by a CLI test (clears the active account, the stored account survives, `remove default` refuses), and the lockfile follows the package version.
+
 ## 1.7.3
 
 Same as 1.7.2 plus the round after its tag: the `default` row back to pi's own login, a killed CLI reported as one, and the tests made able to fail (per-session registries, upstream provider list, the agent-dir argv).

@@ -170,3 +170,19 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	assert.equal(activeDefault.groups[0]!.actions, undefined);
 	console.log("ok: pi's own login is a row that can be switched back to");
 }
+
+// A stored account that happens to be called "default" is not the builtin row: it still needs a
+// removal, so the filter must key off the kind, not the name.
+{
+	const now = Date.now();
+	const model = accountsListModel(
+		[family({ accounts: [account("default", { kind: "builtin", state: "builtin" }), account("default-2"), account("Default")] })],
+		now,
+		controls().value,
+	);
+	assert.deepEqual(model.groups[0]!.actions!.map((entry) => entry.label), ["Remove default-2", "Remove Default"]);
+	// Even a family whose only stored row is called "default" keeps its removal.
+	const named = accountsListModel([family({ accounts: [account("default", { kind: "oauth" })] })], now, controls().value);
+	assert.deepEqual(named.groups[0]!.actions!.map((entry) => entry.label), ["Remove default"]);
+	console.log("ok: a stored account called default keeps its removal");
+}

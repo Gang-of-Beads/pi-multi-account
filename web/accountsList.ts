@@ -84,24 +84,27 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 
 /** The page: one group per provider, its accounts, and the page-wide notes. */
 export function accountsListModel(families: readonly ProviderRows[], now: number, controls: ListControls): PluginListModel {
-	const groups: PluginListGroup[] = families.map((family) => ({
-		id: family.provider,
-		heading: family.error === undefined ? family.label : `${family.label} (${family.error})`,
-		rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
-		// A removal per account, not only the active one: the row's own button is the more likely press.
-		...(family.accounts.filter((account) => account.name !== "default").length === 0
-			? {}
-			: {
-					// pi's own login has no stored entry to forget.
-					actions: family.accounts.filter((account) => account.name !== "default").map((account) => ({
-						id: `remove:${account.name}`,
-						label: `Remove ${account.name}`,
-						tone: "danger" as const,
-						disabled: controls.busy(`${family.provider}/${account.name}`),
-						run: (): void => { controls.remove(family.provider, account.name); },
-					})),
-				}),
-	}));
+	const groups: PluginListGroup[] = families.map((family) => {
+		// pi's own login has no stored entry to forget.
+		const removable = family.accounts.filter((account) => account.kind !== "builtin");
+		return {
+			id: family.provider,
+			heading: family.error === undefined ? family.label : `${family.label} (${family.error})`,
+			rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
+			// A removal per account, not only the active one: the row's own button is the more likely press.
+			...(removable.length === 0
+				? {}
+				: {
+						actions: removable.map((account) => ({
+							id: `remove:${account.name}`,
+							label: `Remove ${account.name}`,
+							tone: "danger" as const,
+							disabled: controls.busy(`${family.provider}/${account.name}`),
+							run: (): void => { controls.remove(family.provider, account.name); },
+						})),
+					}),
+		};
+	});
 	const empty = groups.every((group) => group.rows.length === 0);
 	return {
 		read: "ready",

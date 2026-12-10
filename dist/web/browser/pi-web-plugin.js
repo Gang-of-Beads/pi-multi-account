@@ -37,24 +37,26 @@ function accountRow(provider, account, now, controls) {
   };
 }
 function accountsListModel(families, now, controls) {
-  const groups = families.map((family) => ({
-    id: family.provider,
-    heading: family.error === void 0 ? family.label : `${family.label} (${family.error})`,
-    rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
-    // A removal per account, not only the active one: the row's own button is the more likely press.
-    ...family.accounts.filter((account) => account.name !== "default").length === 0 ? {} : {
-      // pi's own login has no stored entry to forget.
-      actions: family.accounts.filter((account) => account.name !== "default").map((account) => ({
-        id: `remove:${account.name}`,
-        label: `Remove ${account.name}`,
-        tone: "danger",
-        disabled: controls.busy(`${family.provider}/${account.name}`),
-        run: () => {
-          controls.remove(family.provider, account.name);
-        }
-      }))
-    }
-  }));
+  const groups = families.map((family) => {
+    const removable = family.accounts.filter((account) => account.kind !== "builtin");
+    return {
+      id: family.provider,
+      heading: family.error === void 0 ? family.label : `${family.label} (${family.error})`,
+      rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
+      // A removal per account, not only the active one: the row's own button is the more likely press.
+      ...removable.length === 0 ? {} : {
+        actions: removable.map((account) => ({
+          id: `remove:${account.name}`,
+          label: `Remove ${account.name}`,
+          tone: "danger",
+          disabled: controls.busy(`${family.provider}/${account.name}`),
+          run: () => {
+            controls.remove(family.provider, account.name);
+          }
+        }))
+      }
+    };
+  });
   const empty = groups.every((group) => group.rows.length === 0);
   return {
     read: "ready",
