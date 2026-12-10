@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.3
+
+Same as 1.7.2 plus the round after its tag: the `default` row back to pi's own login, a killed CLI reported as one, and the tests made able to fail (per-session registries, upstream provider list, the agent-dir argv).
+
 ## 1.7.2
 
 - An account added or re-signed-in while PI WEB runs now appears (`anthropic-<name>` in `/model`) within a second instead of needing a daemon restart. The follower polls the account id set next to the existing file watch, so a login that lands in the window between a session's own sync and its watcher starting is still seen.
