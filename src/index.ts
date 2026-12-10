@@ -625,6 +625,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// convinced that a run is still in flight.
 		releaseRun(ctx);
 		refreshLoop.stop();
-		await aliases.stop();
+		await aliases.stop(ctx);
 	});
 }

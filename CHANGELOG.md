@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.7.2
+
+- An account added or re-signed-in while PI WEB runs now appears (`anthropic-<name>` in `/model`) within a second instead of needing a daemon restart. The follower polls the account id set next to the existing file watch, so a login that lands in the window between a session's own sync and its watcher starting is still seen.
+- If a registration does not stick, `provider.register_missing` is logged with the provider id; a failed `fs.watch` is logged as `watch.unavailable` instead of being swallowed. Both were silent before, which is how "the alias never showed up" reached a restart to fix.
+- The poll runs every second instead of every two, and the first tick after it starts always reconciles, so a login landing between a session's own sync and the watcher is still caught.
+- The follower survives a session ending: the PI WEB daemon runs every session in one process, and the first shutdown used to clear it for the rest.
+- PI WEB gets an **Accounts** page in Go to: every account with its kind, remaining lifetime, the active one marked, and presses for use, usage and removal. It reads and writes the store through the CLI (`account activate` is new), so no private import enters a browser bundle. Sign-in stays in a session's `/accounts`.
+- The account poll no longer spends a second full catalogue refresh per login: the branch advances the stat snapshot it is about to compare.
+- An alias registers on the **session's own** model registry, not only through the process-wide API: with many PI WEB sessions in one daemon, an alias used to land in whichever session was active, so a new account stayed missing in the session on screen.
+- A failed usage read says so (`usage failed: HTTP 401`) instead of reading like an empty plan.
+- The page takes the agent directory the daemon's profile uses, not the instance's data directory: on this stack those differ, so the page listed a shadow store while the daemon served the real one.
+
 ## 1.7.1
 
 - An account whose token endpoint keeps failing is no longer asked again on every request. The pool reads the refresh backoff the background sweep already kept: inside it the account is skipped, its recorded reason is passed to the breakdown instead of a fresh round trip, and the request moves on to the next account. This is what an expired or revoked refresh token (`invalid_grant`, `Refresh token expired`) looks like from the pool, and one dead account used to cost a failing token call before every single request.

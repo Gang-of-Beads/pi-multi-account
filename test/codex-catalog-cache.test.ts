@@ -100,7 +100,14 @@ function token(accountId: string): string {
 		requests.push(String(url));
 		throw new Error("network down");
 	}) as typeof fetch;
-	await registry.sync({ modelRegistry: { getRegisteredProviderIds: () => [...registered.keys()] } } as never);
+	const syncCtx = {
+		modelRegistry: {
+			getRegisteredProviderIds: () => [...registered.keys()],
+			registerProvider: (provider: { id: string }) => registered.set(provider.id, provider as never),
+			unregisterProvider: (id: string) => registered.delete(id),
+		},
+	} as never;
+	await registry.sync(syncCtx);
 	assert.equal(requests.length, 0, "an offline sync neither fetches models nor rotates a token");
 	delete process.env.PI_OFFLINE;
 	const { expiring: _expiring, ...live } = accounts;
@@ -118,6 +125,6 @@ function token(accountId: string): string {
 	assert.equal(failing.models.getModel("codex-cached", "gpt-6.1-sol")?.contextWindow, 872000);
 	assert.equal(failing.models.getModel("codex-fresh", "gpt-6.2-sol")?.contextWindow, 872000);
 	globalThis.fetch = original;
-	await registry.stop();
+	await registry.stop(syncCtx);
 }
 console.log("codex-catalog-cache: ok");

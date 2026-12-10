@@ -1,0 +1,134 @@
+import assert from "node:assert/strict";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { agentDirOf, operationsFor, type CliRunner } from "../web/server-plugin.ts";
+
+/** A CLI stand-in: it records argv and answers the shape the real CLI prints. */
+function cli(answers: Record<string, { stdout?: string; stderr?: string; code?: number }>): { run: CliRunner; calls: string[][] } {
+	const calls: string[][] = [];
+	const run: CliRunner = async (args) => {
+		calls.push(args);
+		const answer = answers[args.join(" ")] ?? { code: 1, stderr: `unexpected ${args.join(" ")}` };
+		return { stdout: answer.stdout ?? "", stderr: answer.stderr ?? "", code: answer.code ?? 0 };
+	};
+	return { run, calls };
+}
+
+const signal = new AbortController().signal;
+const ops = (run: CliRunner) => operationsFor(run);
+
+// The list is per provider, marks the active account, and never repeats a key.
+{
+	const { run, calls } = cli({
+		"account list anthropic": {
+			stdout: JSON.stringify({
+				provider: "anthropic",
+				active: "work",
+				accounts: [
+					{ name: "work", kind: "oauth", expires: Date.now() + 60 * 60_000 },
+					{ name: "work-api", kind: "api_key", key: "5df0b499" },
+				],
+			}),
+		},
+		"account list xai": { stdout: JSON.stringify({ provider: "xai", accounts: [] }) },
+		"account list openai-codex": { stdout: JSON.stringify({ provider: "openai-codex", accounts: [] }) },
+		"account list github-copilot": { stdout: JSON.stringify({ provider: "github-copilot", accounts: [] }) },
+	});
+	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as {
+		families: { provider: string; active: string | null; accounts: { name: string; active: boolean; state: string; key?: string }[] }[];
+	};
+	assert.ok(calls.every((args) => args[0] === "account" && args[1] === "list"), "only the list is read");
+	const anthropic = answer.families.find((family) => family.provider === "anthropic")!;
+	assert.equal(anthropic.active, "work");
+	assert.deepEqual(anthropic.accounts.map((account) => account.name), ["work", "work-api"]);
+	assert.equal(anthropic.accounts[0]?.active, true, "the active account is marked");
+	assert.equal(anthropic.accounts[0]?.state, "ok");
+	assert.equal(anthropic.accounts[1]?.state, "key");
+	assert.equal(anthropic.accounts[1]?.key, "5df0b499", "the fingerprint rides along, never the key");
+	assert.equal(anthropic.accounts[1]?.expiresAt, undefined);
+	console.log("ok: the list is read per provider, with the active account and the token state");
+}
+
+// A short-lived token reads as expiring, an elapsed one as expired.
+{
+	const now = Date.now();
+	const { run } = cli({
+		"account list anthropic": {
+			stdout: JSON.stringify({ accounts: [{ name: "soon", kind: "oauth", expires: now + 5 * 60_000 }, { name: "gone", kind: "oauth", expires: now - 1000 }] }),
+		},
+		"account list openai-codex": { stdout: "{}" },
+		"account list xai": { stdout: "{}" },
+		"account list github-copilot": { stdout: "{}" },
+	});
+	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as { families: { accounts: { state: string }[] }[] };
+	const states = answer.families[0]!.accounts.map((account) => account.state);
+	assert.deepEqual(states, ["expiring", "expired"]);
+	console.log("ok: an almost expired token is flagged before it lapses");
+}
+
+// A provider the CLI refuses becomes an error line, not a failed page.
+{
+	const { run } = cli({
+		"account list anthropic": { code: 1, stderr: "store unreadable" },
+		"account list openai-codex": { stdout: "{}" },
+		"account list xai": { stdout: "{}" },
+		"account list github-copilot": { stdout: "{}" },
+	});
+	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as { families: { provider: string; error?: string; accounts: unknown[] }[] };
+	const anthropic = answer.families.find((family) => family.provider === "anthropic")!;
+	assert.equal(anthropic.error, "store unreadable");
+	assert.deepEqual(anthropic.accounts, []);
+	console.log("ok: a refused provider is one error line, the other groups still answer");
+}
+
+// The writes go to the account commands and report the CLI's own words.
+{
+	const { run, calls } = cli({ "account activate anthropic work": { stdout: "active anthropic work\n" }, "account remove anthropic work": { stdout: "removed anthropic work\n" } });
+	const api = ops(run);
+	assert.deepEqual(await api["accounts.activate"]!({ provider: "anthropic", name: "work" }, { signal }), { ok: true, message: "active anthropic work" });
+	assert.deepEqual(calls.at(-1), ["account", "activate", "anthropic", "work"]);
+	assert.deepEqual(await api["accounts.remove"]!({ provider: "anthropic", name: "work" }, { signal }), { ok: true, message: "removed anthropic work" });
+	assert.deepEqual(calls.at(-1), ["account", "remove", "anthropic", "work"]);
+	console.log("ok: activating and removing call the account commands");
+}
+
+// Input the page cannot be trusted for is refused before anything runs.
+{
+	const { run, calls } = cli({});
+	const api = ops(run);
+	await assert.rejects(api["accounts.activate"]!({ provider: "nope", name: "work" }, { signal }), /unknown provider/);
+	await assert.rejects(api["accounts.activate"]!({ provider: "anthropic", name: "--active" }, { signal }), /account name/);
+	assert.equal(calls.length, 0, "nothing ran");
+	console.log("ok: an unknown provider or a bad name is refused before the CLI runs");
+}
+
+// Usage is one account's, read as JSON.
+{
+	const { run, calls } = cli({ "usage anthropic personal --json": { stdout: JSON.stringify([{ provider: "anthropic", account: "personal", windows: [{ id: "seven_day", usedPercent: 10 }] }]) } });
+	const answer = (await ops(run)["accounts.usage"]!({ provider: "anthropic", name: "personal" }, { signal })) as { windows: unknown[] }[];
+	assert.ok(Array.isArray(answer), "the CLI array is handed back as it came, not wrapped: the page reads it as an array");
+	assert.equal(answer[0]!.windows.length, 1);
+	assert.deepEqual(calls.at(-1), ["usage", "anthropic", "personal", "--json"]);
+	console.log("ok: usage is asked for one account");
+}
+
+// The store the CLI reads is the one this instance owns, never the default instance's.
+{
+	assert.equal(agentDirOf({ PI_CODING_AGENT_DIR: "/x/agent", PI_WEB_DATA_DIR: "/x/data" }), "/x/agent", "an explicit agent dir wins");
+	assert.equal(agentDirOf({ PI_WEB_AGENT_DIR: "/x/agent2" }), "/x/agent2", "the operator's profile wins next");
+	assert.equal(agentDirOf({ PI_WEB_DATA_DIR: "/x/data" }), join(homedir(), ".pi", "agent"), "an instance's data dir is not where accounts live");
+	assert.match(agentDirOf({}), /[\\/]\.pi[\\/]agent$/, "without either, pi's default");
+	console.log("ok: the agent dir follows the instance");
+}
+
+// Every provider this build can hold accounts for is asked about, not four of them.
+{
+	const asked: string[] = [];
+	const run: CliRunner = async (args) => {
+		if (args[1] === "list") asked.push(args[2]!);
+		return { stdout: "{}", stderr: "", code: 0 };
+	};
+	await ops(run)["accounts.list"]!({}, { signal });
+	for (const provider of ["anthropic", "openai-codex", "xai", "github-copilot", "openai", "openrouter"]) assert.ok(asked.includes(provider), `${provider} is asked`);
+	console.log("ok: every supported provider is listed");
+}

@@ -12,6 +12,12 @@ See the [gateway and v1 architecture guide](docs/gateway.md) for standalone oper
 - Shape the request body so Anthropic's payload classifier stops answering with `You're out of extra usage` or the `reasoning_extraction` refusal. See [Request shaping](#request-shaping).
 - Create aggregate pools that fail over to another Anthropic account on 401/403/408/429/5xx errors before output starts.
 
+## Accounts page in PI WEB
+
+`/accounts` works in a terminal, and the same store is a **Go to** page in PI WEB while this package is installed there: every account per provider, with its kind, how long its credential lasts, the active one marked, and one press to switch or forget it. A subscription account also offers **Usage**, which reads its remaining allowance.
+
+Sign-in and re-sign-in stay in a session's `/accounts` (that is where the browser flow lives); the page lists, switches, removes and reports.
+
 ## Compatibility
 
 - v1 uses Pi `1.5.0` or newer provider/registry APIs; keep v0.8.x if you need an older Pi

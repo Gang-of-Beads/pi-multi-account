@@ -39,6 +39,7 @@ const HELP = `pi-multi-account
   key list                                 List key metadata, never secrets
   key revoke <id>                           Revoke a key
   account add-key <name> [provider] [key]    Store a named API key profile (key: argument, or stdin)
+  account activate <provider> <name>         Make one account the active one
   account list [provider]                    List accounts; key profiles are marked
   account remove <provider> <name>           Forget one account
   usage [provider] [account] [--json]        Remaining allowance of subscription accounts
@@ -105,7 +106,8 @@ export async function main(argv: string[]): Promise<void> {
 	}
 	if (command === "account") {
 		const store: AccountStore = new LocklessReadAccountStore();
-		// `remove` also takes Google Antigravity, which 1.6 could sign in and 1.7 no longer serves.
+		// `remove`/`activate` also take Google Antigravity: 1.6 could sign in, 1.7 no longer serves it,
+		// but a leftover entry must stay removable.
 		const providerOf = (value: string | undefined, leftover = false): AccountProviderId => {
 			const id = (value ?? "anthropic") as AccountProviderId;
 			if (!SUPPORTED_PROVIDER_IDS.includes(id) && !(leftover && (id as string) === "google-antigravity")) throw new Error(`Unknown provider "${id}"`);
@@ -146,6 +148,18 @@ export async function main(argv: string[]): Promise<void> {
 			});
 			if (!removed) throw new Error(`no ${id} account "${name}"`);
 			process.stdout.write(`removed ${id} ${name}\n`);
+		} else if (action === "activate") {
+			const [provider, name] = rest;
+			if (!provider || !name) throw new Error("Use account activate <provider> <name>");
+			const id = providerOf(provider, true);
+			let done = false;
+			await store.updateProvider(id, (current) => {
+				if (!getOwnCredential(current.accounts, name)) return current;
+				done = true;
+				return { ...current, active: name };
+			});
+			if (!done) throw new Error(`no ${id} account "${name}"`);
+			process.stdout.write(`active ${id} ${name}\n`);
 		} else if (action === "add-key") {
 			const [nameArg, providerArg, keyArg] = rest;
 			if (!nameArg) throw new Error("Use account add-key <name> [provider] [key]");
@@ -160,7 +174,7 @@ export async function main(argv: string[]): Promise<void> {
 				accounts: defineOwn(current.accounts, parsed.name, key),
 			}));
 			process.stdout.write(`saved ${id} api key profile ${parsed.name} (active) ${fingerprint(key.key)}\n`);
-		} else throw new Error("Use account add-key, account list, or account remove");
+		} else throw new Error("Use account activate <provider> <name>, account add-key <name> [provider] [key], account list, or account remove <provider> <name>");
 		return;
 	}
 	if (command === "provider") {

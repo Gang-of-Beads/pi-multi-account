@@ -1,5 +1,6 @@
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { watch, statSync, type FSWatcher } from "node:fs";
+import type { Provider } from "@earendil-works/pi-ai";
+import { readFileSync, watch, statSync, type FSWatcher } from "node:fs";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
 import { PmaEngine } from "./core/engine.ts";
 import { readRoutes, RouteRouter, saveRoute, parseTarget } from "./core/routes.ts";
@@ -44,6 +45,14 @@ export function registerPiProviders(
 	let stopped = false;
 	let lastRefresh = Date.now();
 	let snapshot = "";
+	/**
+	 * Sessions currently asking for the follower. A daemon runs every session in one process, so one
+	 * session ending must not switch the follower off for the others: before this count, the first
+	 * shutdown cleared the interval and a login that landed afterwards was never seen until restart.
+	 */
+	let watchers = 0;
+	/** Session contexts already counted, so a repeated call for the same session cannot inflate it. */
+	const countedSessions = new WeakSet<object>();
 	const fileSnapshot = () =>
 		["pi-accounts.json", "pi-multi-account-routes.json", "pi-multi-account-providers.json"]
 			.map((name) => {
@@ -64,27 +73,46 @@ export function registerPiProviders(
 			!(id === "anthropic" && options.skipNativeAnthropic?.())
 		);
 	}
+	/**
+	 * Register on the session's own registry when there is one.
+	 *
+	 * Each PI WEB session owns a model runtime, while `pi.registerProvider` lands on whichever
+	 * context is active: in a daemon that serves many sessions the alias then existed only for the
+	 * one that happened to be active when it was registered — a new account stayed invisible in the
+	 * session you were looking at, and only a restart (which made that session the first) fixed it.
+	 */
+	function registerOn(ctx: ExtensionContext | undefined, provider: Provider): void {
+		// A host older than the per-session registry only has the API.
+		(ctx?.modelRegistry as { registerProvider?: (provider: Provider) => void } | undefined)?.registerProvider?.(provider);
+		pi.registerProvider(provider);
+	}
+
+	function unregisterOn(ctx: ExtensionContext | undefined, id: string): void {
+		(ctx?.modelRegistry as { unregisterProvider?: (id: string) => void } | undefined)?.unregisterProvider?.(id);
+		pi.unregisterProvider(id);
+	}
+
 	function publish(ctx?: ExtensionContext): void {
 		const wanted = new Set<string>();
 		if (!options.families)
 			for (const provider of engine.dynamicProviders) {
 				if (provider.id === "anthropic" && options.skipNativeAnthropic?.()) continue;
 				wanted.add(provider.id);
-				pi.registerProvider(provider);
+				registerOn(ctx, provider);
 			}
 		for (const provider of engine.accountProviders)
 			if (enabled(provider.id)) {
 				wanted.add(provider.id);
-				pi.registerProvider(provider);
+				registerOn(ctx, provider);
 			}
 		// User-defined providers are Pi providers of their own: `relay/model` becomes selectable. They
 		// come from the engine cached, so a publish never re-registers a new object for the same id.
 		for (const provider of engine.definedProviders) {
 			if (!enabled(provider.id)) continue;
 			wanted.add(provider.id);
-			pi.registerProvider(provider);
+			registerOn(ctx, provider);
 		}
-		for (const id of registered) if (!wanted.has(id) && !(id === "anthropic" && options.skipNativeAnthropic?.())) pi.unregisterProvider(id);
+		for (const id of registered) if (!wanted.has(id) && !(id === "anthropic" && options.skipNativeAnthropic?.())) unregisterOn(ctx, id);
 		if (ctx)
 			for (const id of ctx.modelRegistry.getRegisteredProviderIds()) {
 				const family = ["anthropic", "codex", "xai", "copilot"].find((prefix) => id.startsWith(`${prefix}-`));
@@ -94,9 +122,15 @@ export function registerPiProviders(
 						options.families.includes(family === "codex" ? "openai-codex" : family === "copilot" ? "github-copilot" : family)) &&
 					!wanted.has(id)
 				)
-					pi.unregisterProvider(id);
+					unregisterOn(ctx, id);
 			}
 		registered = wanted;
+		// Say so when a registration did not stick: otherwise the alias is silently absent from
+		// /model and nothing but a process restart brings it back.
+		if (ctx) {
+			const live = new Set(ctx.modelRegistry.getRegisteredProviderIds());
+			for (const id of wanted) if (!live.has(id)) logError("provider.register_missing", { provider: id });
+		}
 		if (options.commands !== false) {
 			const routes = readRoutes(engine.agentDir).routes;
 			pi.registerProvider(router.provider(routes));
@@ -130,11 +164,42 @@ export function registerPiProviders(
 			syncing = undefined;
 		}));
 	}
-	function watchStore(ctx: ExtensionContext): void {
+	/**
+	 * The account ids the store holds right now, read synchronously and cheaply.
+	 *
+	 * The file watcher alone is not enough to keep registrations true: a login can land in the
+	 * window between a session's own sync and its watcher starting, and on a host whose events are
+	 * unreliable (or coalesced into a bootstrap that already read the old file) the alias would then
+	 * stay missing until the process restarts. Comparing this list every second costs one small
+	 * read and catches exactly that: a new or removed account, whatever wrote it.
+	 */
+	function accountIds(): string {
+		try {
+			const data = JSON.parse(readFileSync(`${engine.agentDir}/pi-accounts.json`, "utf8")) as {
+				providers?: Record<string, { accounts?: Record<string, unknown> }>;
+			};
+			const ids: string[] = [];
+			// Providers are registered per kind by the engine itself; the id set is what counts here,
+			// so every stored account is listed whatever its credential type.
+			for (const [canonical, state] of Object.entries(data.providers ?? {}))
+				for (const name of Object.keys(state.accounts ?? {})) ids.push(`${canonical}/${name}`);
+			return ids.sort().join(",");
+		} catch {
+			return ""; // no store yet, or mid-write: the next tick reads it again
+		}
+	}
+
+	/** `watch: false` leaves the poll alone in place, which is what a host without fs events has. */
+	function watchStore(ctx: ExtensionContext, watchOptions: { watch?: boolean } = {}): void {
 		stopped = false;
 		context = ctx;
+		if (!countedSessions.has(ctx)) {
+			countedSessions.add(ctx);
+			watchers += 1;
+		}
 		if (timer) return;
 		try {
+			if (watchOptions.watch === false) throw new Error("disabled");
 			watcher = watch(engine.agentDir, (_event, file) => {
 				if (!file || !WATCHED_FILES.has(String(file))) return;
 				if (debounce) clearTimeout(debounce);
@@ -143,16 +208,28 @@ export function registerPiProviders(
 						void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));
 				}, 200);
 			});
-		} catch {
-			/* The periodic refresh also catches missed filesystem events. */
+		} catch (error) {
+			logError("watch.unavailable", { detail: error instanceof Error ? error.message : String(error) });
 		}
 		snapshot = fileSnapshot();
+		// Unset on purpose: the first tick must always reconcile, since a login can land between the
+		// sync before this watcher and its first tick.
+		let accountSnapshot: string | undefined;
 		timer = setInterval(() => {
+			if (stopped) return;
+			// A changed account set is the one thing that must go live at once, without a restart.
+			const accounts = accountIds();
+			if (accounts !== accountSnapshot) {
+				accountSnapshot = accounts;
+				snapshot = fileSnapshot(); // the sync below already rereads the store; otherwise the next tick sees this login as an unsnapshotted stat change
+				void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));
+				return;
+			}
 			const next = fileSnapshot();
-			if (stopped || (next === snapshot && Date.now() - lastRefresh < 15 * 60_000)) return;
+			if (next === snapshot && Date.now() - lastRefresh < 15 * 60_000) return;
 			snapshot = next;
 			void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));
-		}, 2000);
+		}, 1000);
 		timer.unref?.();
 	}
 	async function closeGateway(): Promise<void> {
@@ -163,7 +240,13 @@ export function registerPiProviders(
 		await owned?.close();
 		if (pending) await (await pending.catch(() => undefined))?.close();
 	}
-	async function stop(): Promise<void> {
+	async function stop(ctx: ExtensionContext): Promise<void> {
+		// Only a counted session gives its slot back; a session that never reached watchStore (a
+		// start that threw earlier) still tears the instance down. `delete` lets a session that comes
+		// back count again.
+		const counted = countedSessions.delete(ctx);
+		if (counted) watchers -= 1;
+		if (watchers > 0) return;
 		stopped = true;
 		watcher?.close();
 		watcher = undefined;

@@ -24,7 +24,12 @@ const dir = mkdtempSync(join(tmpdir(), "pma-entrypoint-v1-"));
 	await binding.bootstrap();
 	const ctx = {
 		hasUI: true,
-		modelRegistry: { getRegisteredProviderIds: () => [...providers.keys()], getProvider: () => undefined },
+		modelRegistry: {
+			getRegisteredProviderIds: () => [...providers.keys()],
+			getProvider: () => undefined,
+			registerProvider: (provider: { id: string }) => providers.set(provider.id, provider),
+			unregisterProvider: (id: string) => providers.delete(id),
+		},
 		ui: {
 			notify: (m: string) => notices.push(m),
 			editor: async (_title: string, secret: string) => {
@@ -50,8 +55,8 @@ const dir = mkdtempSync(join(tmpdir(), "pma-entrypoint-v1-"));
 	const url = notices.at(-1)!.match(/http:\/\/127\.0\.0\.1:\d+/)![0];
 	assert.equal((await fetch(`${url}/healthz`)).status, 200);
 	binding.watchStore(ctx);
-	await binding.stop();
-	await binding.stop();
+	await binding.stop(ctx);
+	await binding.stop(ctx);
 	await assert.rejects(fetch(`${url}/healthz`));
 	assert.equal(JSON.parse(readFileSync(join(dir, "pi-multi-account-gateway-owner.json"), "utf8")), null);
 }
@@ -71,7 +76,7 @@ const dir = mkdtempSync(join(tmpdir(), "pma-entrypoint-v1-"));
 	await binding.bootstrap();
 	const ctx = {
 		hasUI: true,
-		modelRegistry: { getRegisteredProviderIds: () => [], getProvider: () => undefined },
+		modelRegistry: { getRegisteredProviderIds: () => [], getProvider: () => undefined, registerProvider: () => undefined, unregisterProvider: () => undefined },
 		ui: { notify: () => undefined, editor: async () => undefined },
 	} as never;
 	const starting = commands
@@ -79,7 +84,7 @@ const dir = mkdtempSync(join(tmpdir(), "pma-entrypoint-v1-"));
 		.handler("start 0", ctx)
 		.then(() => "resolved" as const)
 		.catch(() => "cancelled" as const);
-	const stopping = binding.stop();
+	const stopping = binding.stop(ctx);
 	assert.equal(await starting, "cancelled", "a startup interrupted by shutdown reports that it did not stay up");
 	await stopping;
 	const owner = join(data, "pi-multi-account-gateway-owner.json");
@@ -88,7 +93,7 @@ const dir = mkdtempSync(join(tmpdir(), "pma-entrypoint-v1-"));
 		"an interrupted startup never leaves a live owner behind",
 	);
 	await assert.rejects(commands.get("gateway")!.handler("start 0", ctx), /ended/);
-	await binding.stop();
+	await binding.stop(ctx);
 }
 {
 	const cli = fileURLToPath(new URL("../bin/pi-multi-account.mjs", import.meta.url));
