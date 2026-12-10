@@ -160,7 +160,7 @@ console.log("ok: Pi adapter compatibility refresh commands report discovery erro
 	const dir = mkdtempSync(join(tmpdir(), "pma-adapter-sessions-"));
 	const storeFile = join(dir, "pi-accounts.json");
 	writeFileSync(storeFile, JSON.stringify({ version: 1, providers: { anthropic: { accounts: { work: { type: "oauth" } } } } }));
-	const live = new Set<string>();
+	const apiRegistered = new Set<string>();
 	let syncs = 0;
 	const sharedEngine = {
 		agentDir: dir,
@@ -176,30 +176,44 @@ console.log("ok: Pi adapter compatibility refresh commands report discovery erro
 	const binding = registerPiProviders(
 		{
 			registerCommand: () => undefined,
-			registerProvider: (provider: { id: string }) => live.add(provider.id),
-			unregisterProvider: (id: string) => live.delete(id),
+			registerProvider: (provider: { id: string }) => apiRegistered.add(provider.id),
+			unregisterProvider: (id: string) => apiRegistered.delete(id),
 		} as never,
 		sharedEngine as never,
 		{ families: ["anthropic"], skipNativeAnthropic: () => true, commands: false },
 	);
-	// Two sessions of this one instance, exactly as the daemon has them.
-	const sessionA = { modelRegistry: { getRegisteredProviderIds: () => [...live], getProvider: () => undefined, registerProvider: (provider: { id: string }) => live.add(provider.id), unregisterProvider: (id: string) => live.delete(id) } } as never;
-	const sessionB = { modelRegistry: { getRegisteredProviderIds: () => [...live], getProvider: () => undefined, registerProvider: (provider: { id: string }) => live.add(provider.id), unregisterProvider: (id: string) => live.delete(id) } } as never;
+	// Two sessions of this one instance, exactly as the daemon has them: each owns its own registry,
+	// which is the only way to tell a publish that reached both from one that reached the last seen.
+	const sessionOf = () => {
+		const ids = new Set<string>();
+		const ctx = { modelRegistry: { getRegisteredProviderIds: () => [...ids], getProvider: () => undefined, registerProvider: (provider: { id: string }) => ids.add(provider.id), unregisterProvider: (id: string) => ids.delete(id) } } as never;
+		return { ids, ctx };
+	};
+	const { ids: idsA, ctx: sessionA } = sessionOf();
+	const { ids: idsB, ctx: sessionB } = sessionOf();
 	binding.watchStore(sessionA, { watch: false });
 	binding.watchStore(sessionB, { watch: false });
 	binding.watchStore(sessionA, { watch: false }); // a reload re-registers the same session
 	await new Promise((resolve) => setTimeout(resolve, 1200));
+	sharedEngine.accountProviders.push({ id: "anthropic-personal" });
+	writeFileSync(storeFile, JSON.stringify({ version: 1, providers: { anthropic: { accounts: { work: { type: "oauth" }, personal: { type: "oauth" } } } } }));
+	await new Promise((resolve) => setTimeout(resolve, 1400));
+	assert.equal(apiRegistered.has("anthropic-personal"), true, "the process-wide registration still happens");
+	assert.equal(idsA.has("anthropic-personal"), true, "the session that was not seen last is reached too");
+	assert.equal(idsB.has("anthropic-personal"), true);
 	await binding.stop(sessionA); // session A closes, session B stays
 	// A session that comes back must count again, or its next stop steals B's slot.
 	binding.watchStore(sessionA, { watch: false });
 	await new Promise((resolve) => setTimeout(resolve, 1200));
 	await binding.stop(sessionA);
 	const afterFirstStop = syncs;
-	sharedEngine.accountProviders.push({ id: "anthropic-personal" });
-	writeFileSync(storeFile, JSON.stringify({ version: 1, providers: { anthropic: { accounts: { work: { type: "oauth" }, personal: { type: "oauth" } } } } }));
+	sharedEngine.accountProviders.push({ id: "anthropic-later" });
+	writeFileSync(storeFile, JSON.stringify({ version: 1, providers: { anthropic: { accounts: { work: { type: "oauth" }, personal: { type: "oauth" }, later: { type: "oauth" } } } } }));
 	await new Promise((resolve) => setTimeout(resolve, 1400));
 	assert.ok(syncs > afterFirstStop, "the remaining session still follows the store");
-	assert.equal(live.has("anthropic-personal"), true);
+	assert.equal(idsB.has("anthropic-later"), true, "the account goes live in the session still open");
+	assert.equal(idsA.has("anthropic-personal"), true, "the closed session keeps what it had");
+	assert.equal(idsA.has("anthropic-later"), false, "and is not written to any more");
 	// The last session leaving does stop it: nothing follows the store any more.
 	await binding.stop(sessionB);
 	const afterLastStop = syncs;

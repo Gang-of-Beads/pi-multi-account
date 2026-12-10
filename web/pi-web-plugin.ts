@@ -29,7 +29,7 @@ function familiesOf(answer: unknown): ProviderRows[] {
 					const name: unknown = Reflect.get(account, "name");
 					const kind: unknown = Reflect.get(account, "kind");
 					const state: unknown = Reflect.get(account, "state");
-					if (typeof name !== "string" || (kind !== "oauth" && kind !== "api_key")) return [];
+					if (typeof name !== "string" || (kind !== "oauth" && kind !== "api_key" && kind !== "builtin")) return [];
 					const expiresAt: unknown = Reflect.get(account, "expiresAt");
 					const key: unknown = Reflect.get(account, "key");
 					return [{

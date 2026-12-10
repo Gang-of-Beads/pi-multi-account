@@ -152,3 +152,21 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	assert.match(page.render(context), /connection refused/);
 	console.log("ok: a failed first list is said once and the press reads again");
 }
+
+// pi's own login is a row: the way back from an account, with no removal of its own.
+{
+	const now = Date.now();
+	const control = controls();
+	const model = accountsListModel([family({ active: "work", accounts: [account("default", { kind: "builtin", state: "builtin" }), account("work", { active: true })] })], now, control.value);
+	const [builtinRow] = model.groups[0]!.rows;
+	assert.deepEqual(builtinRow!.status, { label: "pi login", tone: "neutral" });
+	assert.equal(builtinRow!.action?.label, "Use");
+	builtinRow!.action!.run();
+	assert.deepEqual(control.calls, ["activate anthropic default"]);
+	assert.deepEqual(model.groups[0]!.actions!.map((entry) => entry.label), ["Remove work"], "nothing to remove for the login");
+	// Active as the default: no action, and it keeps its row.
+	const activeDefault = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin", active: true })] })], now, control.value);
+	assert.equal(activeDefault.groups[0]!.rows[0]!.action, undefined);
+	assert.equal(activeDefault.groups[0]!.actions, undefined);
+	console.log("ok: pi's own login is a row that can be switched back to");
+}

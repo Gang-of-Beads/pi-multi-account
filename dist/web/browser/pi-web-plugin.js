@@ -1,7 +1,7 @@
 // web/accountsList.ts
 var CHANNELS = { list: "accounts.list", activate: "accounts.activate", remove: "accounts.remove", usage: "accounts.usage" };
 function viaWords(now, state, expiresAt) {
-  if (state === "key") return void 0;
+  if (state === "key" || state === "builtin") return void 0;
   if (expiresAt === void 0) return state === "unknown" ? "expiry unknown" : void 0;
   const minutes = Math.round((expiresAt - now) / 6e4);
   if (minutes <= 0) return "expired";
@@ -11,6 +11,7 @@ function viaWords(now, state, expiresAt) {
   return `until ${new Date(expiresAt).toLocaleDateString()}`;
 }
 function statusOf(account, now) {
+  if (account.kind === "builtin") return { label: "pi login", tone: "neutral" };
   if (account.kind === "api_key") return { label: "API key", tone: "neutral" };
   if (account.state === "expired") return { label: "needs sign-in", tone: "problem" };
   if (account.state === "expiring") return { label: "expiring", tone: "attention" };
@@ -22,11 +23,11 @@ function accountRow(provider, account, now, controls) {
   const status = statusOf(account, now);
   const detail = [viaWords(now, account.state, account.expiresAt), account.key === void 0 ? void 0 : `key ${account.key}`, controls.note(provider, account.name)].filter((part) => part !== void 0 && part !== "").join(" \xB7 ");
   const busy = controls.busy(key);
-  const use = account.active ? account.kind === "oauth" ? { label: "Usage", run: () => {
-    controls.usage(provider, account.name);
-  } } : void 0 : { label: "Use", primary: true, run: () => {
+  const use = !account.active ? { label: "Use", primary: true, run: () => {
     controls.activate(provider, account.name);
-  } };
+  } } : account.kind === "oauth" ? { label: "Usage", run: () => {
+    controls.usage(provider, account.name);
+  } } : void 0;
   return {
     id: key,
     title: account.active ? `${account.name} (active)` : account.name,
@@ -41,8 +42,9 @@ function accountsListModel(families, now, controls) {
     heading: family.error === void 0 ? family.label : `${family.label} (${family.error})`,
     rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
     // A removal per account, not only the active one: the row's own button is the more likely press.
-    ...family.accounts.length === 0 ? {} : {
-      actions: family.accounts.map((account) => ({
+    ...family.accounts.filter((account) => account.name !== "default").length === 0 ? {} : {
+      // pi's own login has no stored entry to forget.
+      actions: family.accounts.filter((account) => account.name !== "default").map((account) => ({
         id: `remove:${account.name}`,
         label: `Remove ${account.name}`,
         tone: "danger",
@@ -82,7 +84,7 @@ function familiesOf(answer) {
         const name = Reflect.get(account, "name");
         const kind = Reflect.get(account, "kind");
         const state = Reflect.get(account, "state");
-        if (typeof name !== "string" || kind !== "oauth" && kind !== "api_key") return [];
+        if (typeof name !== "string" || kind !== "oauth" && kind !== "api_key" && kind !== "builtin") return [];
         const expiresAt = Reflect.get(account, "expiresAt");
         const key = Reflect.get(account, "key");
         return [{

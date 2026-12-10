@@ -12,7 +12,7 @@ import { join } from "node:path";
  * Every provider this build can hold accounts for, the build's own list first. Spelled out rather
  * than imported: pi-accounts' module drags pi-ai into the server bundle (4 KB -> 8.6 MB).
  */
-const PROVIDERS: readonly string[] = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"];
+export const PROVIDERS: readonly string[] = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"];
 
 const LABELS: Record<string, string> = {
 	anthropic: "Anthropic",
@@ -32,7 +32,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
 interface Account {
 	readonly name: string;
-	readonly kind: "oauth" | "api_key";
+	readonly kind: "oauth" | "api_key" | "builtin";
 	readonly expires?: number;
 	readonly key?: string;
 }
@@ -79,7 +79,11 @@ async function list(run: CliRunner, signal: AbortSignal): Promise<{ families: Re
 					provider,
 					label: LABELS[provider] ?? provider,
 					active: state.active ?? null,
-					accounts: state.accounts.map((account) => ({
+					accounts: [
+						// pi's own login is "no active account" in the store; it belongs in the row list
+						// as the way back from an account, not as a stored one.
+						{ name: "default", kind: "builtin", active: state.active === undefined, state: "builtin" },
+					].concat(state.accounts.map((account) => ({
 						name: account.name,
 						kind: account.kind,
 						active: account.name === state.active,
@@ -87,7 +91,7 @@ async function list(run: CliRunner, signal: AbortSignal): Promise<{ families: Re
 						state: account.kind === "api_key" ? "key" : account.expires === undefined ? "unknown" : account.expires <= now ? "expired" : account.expires <= now + 15 * 60_000 ? "expiring" : "ok",
 						...(account.expires === undefined ? {} : { expiresAt: account.expires }),
 						...(account.key === undefined ? {} : { key: account.key }),
-					})),
+					}))),
 				};
 			} catch (error) {
 				return { provider, label: LABELS[provider] ?? provider, active: null, accounts: [], error: error instanceof Error ? error.message : String(error) };
@@ -122,6 +126,7 @@ function runnerFor(context: ServerPluginActivationContext): CliRunner {
 			signal,
 			timeoutMs: 20_000,
 		});
+		if (answer.exitCode === null) throw new Error(answer.signal === null ? "the CLI ended without an exit code" : `the CLI was killed by ${answer.signal}`);
 		return { stdout: answer.stdout, stderr: answer.stderr, code: answer.exitCode ?? 0 };
 	};
 }

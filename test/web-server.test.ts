@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { agentDirOf, operationsFor, type CliRunner } from "../web/server-plugin.ts";
+import { SUPPORTED_PROVIDER_IDS } from "@narumitw/pi-accounts/src/oauth.ts";
+import plugin, { agentDirOf, operationsFor, PROVIDERS, type CliRunner } from "../web/server-plugin.ts";
 
 /** A CLI stand-in: it records argv and answers the shape the real CLI prints. */
 function cli(answers: Record<string, { stdout?: string; stderr?: string; code?: number }>): { run: CliRunner; calls: string[][] } {
@@ -40,12 +41,14 @@ const ops = (run: CliRunner) => operationsFor(run);
 	assert.ok(calls.every((args) => args[0] === "account" && args[1] === "list"), "only the list is read");
 	const anthropic = answer.families.find((family) => family.provider === "anthropic")!;
 	assert.equal(anthropic.active, "work");
-	assert.deepEqual(anthropic.accounts.map((account) => account.name), ["work", "work-api"]);
-	assert.equal(anthropic.accounts[0]?.active, true, "the active account is marked");
-	assert.equal(anthropic.accounts[0]?.state, "ok");
-	assert.equal(anthropic.accounts[1]?.state, "key");
-	assert.equal(anthropic.accounts[1]?.key, "5df0b499", "the fingerprint rides along, never the key");
-	assert.equal(anthropic.accounts[1]?.expiresAt, undefined);
+	assert.deepEqual(anthropic.accounts.map((account) => account.name), ["default", "work", "work-api"], "pi's own login leads the rows");
+	assert.equal(anthropic.accounts[0]?.kind, "builtin", "the default row is pi's own login, never a stored account");
+	assert.equal(anthropic.accounts[0]?.active, false, "not active while an account is");
+	assert.equal(anthropic.accounts[1]?.active, true, "the active account is marked");
+	assert.equal(anthropic.accounts[1]?.state, "ok");
+	assert.equal(anthropic.accounts[2]?.state, "key");
+	assert.equal(anthropic.accounts[2]?.key, "5df0b499", "the fingerprint rides along, never the key");
+	assert.equal(anthropic.accounts[2]?.expiresAt, undefined);
 	console.log("ok: the list is read per provider, with the active account and the token state");
 }
 
@@ -62,7 +65,7 @@ const ops = (run: CliRunner) => operationsFor(run);
 	});
 	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as { families: { accounts: { state: string }[] }[] };
 	const states = answer.families[0]!.accounts.map((account) => account.state);
-	assert.deepEqual(states, ["expiring", "expired"]);
+	assert.deepEqual(states, ["builtin", "expiring", "expired"]);
 	console.log("ok: an almost expired token is flagged before it lapses");
 }
 
@@ -112,6 +115,32 @@ const ops = (run: CliRunner) => operationsFor(run);
 	console.log("ok: usage is asked for one account");
 }
 
+// The runner hands the CLI the daemon profile's agent dir, not a bare argv.
+{
+	const seen: { file: string; args: string[] }[] = [];
+	const api = plugin.activate({
+		packageRoot: "/pkg",
+		execFile: async (o: { file: string; args: string[] }) => {
+			seen.push(o);
+			return { stdout: "[]", stderr: "", exitCode: 0 };
+		},
+	} as never).operations as Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<unknown>>;
+	await api["accounts.usage"]!({ provider: "anthropic", name: "personal" }, { signal });
+	assert.deepEqual(seen.at(-1)!.args, [join("/pkg", "bin", "pi-multi-account.mjs"), "usage", "anthropic", "personal", "--json", "--agent-dir", agentDirOf(process.env)]);
+	console.log("ok: the runner appends the daemon profile's agent dir");
+}
+
+// A CLI the kernel killed (exitCode null) is a failure, not a silent success with empty output.
+{
+	const killed = plugin.activate({
+		packageRoot: "/pkg",
+		execFile: async () => ({ stdout: "", stderr: "", exitCode: null, signal: "SIGKILL" }),
+	} as never).operations as Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<unknown>>;
+	await assert.rejects(killed["accounts.activate"]!({ provider: "anthropic", name: "work" }, { signal }), /killed by SIGKILL/);
+	await assert.rejects(killed["accounts.usage"]!({ provider: "anthropic", name: "work" }, { signal }), /killed by SIGKILL/, "usage too, instead of a JSON parse error");
+	console.log("ok: a killed CLI is reported as one");
+}
+
 // The store the CLI reads is the one the daemon profile uses, never the instance data directory.
 {
 	assert.equal(agentDirOf({ PI_CODING_AGENT_DIR: "/x/agent", PI_WEB_DATA_DIR: "/x/data" }), "/x/agent", "an explicit agent dir wins");
@@ -129,6 +158,7 @@ const ops = (run: CliRunner) => operationsFor(run);
 		return { stdout: "{}", stderr: "", code: 0 };
 	};
 	await ops(run)["accounts.list"]!({}, { signal });
-	for (const provider of ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"]) assert.ok(asked.includes(provider), `${provider} is asked`);
+	assert.deepEqual([...PROVIDERS].sort(), [...SUPPORTED_PROVIDER_IDS, "google-antigravity"].sort(), "every provider the CLI knows is listed");
+	for (const provider of PROVIDERS) assert.ok(asked.includes(provider), `${provider} is asked`);
 	console.log("ok: every supported provider is listed");
 }

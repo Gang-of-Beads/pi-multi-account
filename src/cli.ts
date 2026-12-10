@@ -39,7 +39,7 @@ const HELP = `pi-multi-account
   key list                                 List key metadata, never secrets
   key revoke <id>                           Revoke a key
   account add-key <name> [provider] [key]    Store a named API key profile (key: argument, or stdin)
-  account activate <provider> <name>         Make one account the active one
+  account activate <provider> <name>         Make one account active, or "default" for pi's own login
   account list [provider]                    List accounts; key profiles are marked
   account remove <provider> <name>           Forget one account
   usage [provider] [account] [--json]        Remaining allowance of subscription accounts
@@ -153,6 +153,12 @@ export async function main(argv: string[]): Promise<void> {
 			const [provider, name] = rest;
 			if (!provider || !name) throw new Error("Use account activate <provider> <name>");
 			const id = providerOf(provider, true);
+			// "default" is pi's own login, which the store models as no active account at all.
+			if (isDefaultPiLoginName(name)) {
+				await store.updateProvider(id, (current) => ({ ...current, active: undefined }));
+				process.stdout.write(`active ${id} default\n`);
+				return;
+			}
 			let done = false;
 			await store.updateProvider(id, (current) => {
 				if (!getOwnCredential(current.accounts, name)) return current;

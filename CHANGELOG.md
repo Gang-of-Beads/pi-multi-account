@@ -13,6 +13,8 @@
 - The page takes the agent directory the daemon's profile uses, not the instance's data directory: on this stack those differ, so the page listed a shadow store while the daemon served the real one.
 - The follower counts its sessions by session id (the host hands a fresh context to every event, so a counter keyed by the object never matched its own stop) and publishes to **every** session still open, not only the last one seen.
 - Every account row has its own removal; a leftover `google-antigravity` entry can be listed and removed again (the page offers it too, marked retired).
+- The page carries a `default` row for pi's own login: `account activate <provider> default` clears the active account, so there is a way back from an account (the store models the built-in login as no active account).
+- A CLI the kernel killed reports the signal instead of reading as success with empty output.
 
 ## 1.7.1
 

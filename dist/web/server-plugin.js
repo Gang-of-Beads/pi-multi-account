@@ -46,7 +46,11 @@ async function list(run, signal) {
           provider,
           label: LABELS[provider] ?? provider,
           active: state.active ?? null,
-          accounts: state.accounts.map((account) => ({
+          accounts: [
+            // pi's own login is "no active account" in the store; it belongs in the row list
+            // as the way back from an account, not as a stored one.
+            { name: "default", kind: "builtin", active: state.active === void 0, state: "builtin" }
+          ].concat(state.accounts.map((account) => ({
             name: account.name,
             kind: account.kind,
             active: account.name === state.active,
@@ -54,7 +58,7 @@ async function list(run, signal) {
             state: account.kind === "api_key" ? "key" : account.expires === void 0 ? "unknown" : account.expires <= now ? "expired" : account.expires <= now + 15 * 6e4 ? "expiring" : "ok",
             ...account.expires === void 0 ? {} : { expiresAt: account.expires },
             ...account.key === void 0 ? {} : { key: account.key }
-          }))
+          })))
         };
       } catch (error) {
         return { provider, label: LABELS[provider] ?? provider, active: null, accounts: [], error: error instanceof Error ? error.message : String(error) };
@@ -80,6 +84,7 @@ function runnerFor(context) {
       signal,
       timeoutMs: 2e4
     });
+    if (answer.exitCode === null) throw new Error(answer.signal === null ? "the CLI ended without an exit code" : `the CLI was killed by ${answer.signal}`);
     return { stdout: answer.stdout, stderr: answer.stderr, code: answer.exitCode ?? 0 };
   };
 }
@@ -109,6 +114,7 @@ var plugin = {
 };
 var server_plugin_default = plugin;
 export {
+  PROVIDERS,
   agentDirOf,
   server_plugin_default as default,
   operationsFor
