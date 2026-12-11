@@ -246,21 +246,26 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	press("Usage");
 	await settled();
 	assert.match(page.render(context), /w needs sign-in/, "the answer shows on the row it describes");
-	press("Use");
-	await settled();
-	const after = page.render(context);
-	assert.equal(ops.filter((op) => op === "accounts.activate").length, 1, "the press really asked for the switch");
-	assert.match(after, /w \(active\)/, "the switch landed");
-	assert.match(after, /a ready/, "the other account is no longer the active one");
-	assert.doesNotMatch(after, /needs sign-in/, "the old answer is gone");
 	// A refused switch is said on the row; the answer is gone either way, so it cannot outrank the row.
-	press("Usage");
-	await settled();
+	// w is not active yet, so its Use is a real press; a failure leaves the row where it was.
 	failing = true;
 	press("Use");
 	await settled();
-	assert.match(page.render(context), /switch refused/, "the refusal is said on the row");
-	assert.doesNotMatch(page.render(context), /needs sign-in/, "the answer is gone even though the switch failed");
+	const refused = page.render(context);
+	assert.equal(ops.filter((op) => op === "accounts.activate").length, 1, "the press really asked for the switch");
+	assert.match(refused, /w ready[^|]*switch refused/, "the refusal is said on that row, not on the page");
+	assert.match(refused, /a \(active\)/, "the refused switch leaves the active account alone");
+	assert.doesNotMatch(refused, /needs sign-in/, "the answer is gone even though the switch failed");
+	failing = false;
+	// w is still not active, so the same press works the second time.
+	press("Use");
+	await settled();
+	const after = page.render(context);
+	assert.equal(ops.filter((op) => op === "accounts.activate").length, 2, "the second press really asked for the switch");
+	assert.match(after, /w \(active\)/, "the switch landed");
+	assert.match(after, /a ready/, "the other account is no longer the active one");
+	assert.doesNotMatch(after, /needs sign-in/, "the old answer is gone");
+	assert.doesNotMatch(after, /switch refused/, "and the refusal does not outlive the switch that succeeded");
 	console.log("ok: a stale usage answer does not outlive the credential it described");
 }
 
