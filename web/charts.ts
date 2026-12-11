@@ -13,8 +13,14 @@ export const by = (dimension: Dimension): Pick => (bucket) => bucket[dimension] 
 
 type SvgTag = HtmlTemplateTag;
 
-/** Series colours, readable on both themes; an account keeps its colour by its place in the legend. */
-const PALETTE = ["#5b8def", "#e0a03b", "#4cb782", "#d0587e", "#9b6be0", "#3bb5c4", "#c9864a", "#7f8c9a"];
+/**
+ * Series colours, after the ai-infra monitor (Geist): series get the palette, everything else is
+ * monochrome, and colour only means status. An account keeps its colour by its place in the legend.
+ */
+const PALETTE = ["#52a8ff", "#4ac26b", "#f5b544", "#bf7af0", "#f75f8f", "#0ac7b4", "#ff990a", "#8f8f8f"];
+/** A single series and a meter's fill: the text colour, softened. */
+const NEUTRAL = "color-mix(in srgb, var(--pi-text) 78%, transparent)";
+const TRACK = "color-mix(in srgb, var(--pi-text) 10%, transparent)";
 export const colourOf = (index: number): string => PALETTE[index % PALETTE.length]!;
 
 export function compact(n: number): string {
@@ -47,7 +53,8 @@ export function stackedBars(buckets: readonly Pick2[], series: readonly string[]
 	const totals = buckets.map((bucket) => series.reduce((sum, key) => sum + (pick(bucket)[key]?.tokens ?? 0), 0));
 	const max = Math.max(0, ...totals);
 	const slot = buckets.length === 0 ? 0 : width / buckets.length;
-	const gap = Math.min(2, slot * 0.2);
+	// A column is 62% of its slot, centred: the gaps read as time passing.
+	const bar = Math.max(1, slot * 0.62);
 	const rects: StackRect[] = [];
 	if (max === 0) return { rects, max };
 	buckets.forEach((bucket, column) => {
@@ -58,7 +65,7 @@ export function stackedBars(buckets: readonly Pick2[], series: readonly string[]
 			const h = (tokens / max) * height;
 			top -= h;
 			// Clamped: summing shares drifts a full column a hair above the box.
-			rects.push({ series: index, x: column * slot + gap / 2, y: Math.max(0, top), width: Math.max(0, slot - gap), height: Math.min(h, top + h) });
+			rects.push({ series: index, x: column * slot + (slot - bar) / 2, y: Math.max(0, top), width: bar, height: Math.min(h, top + h) });
 		});
 	});
 	return { rects, max };
@@ -84,13 +91,133 @@ export function quotaWindow(quota: Record<string, readonly QuotaPoint[]> | undef
 	return { from: Math.max(weekAgo, Math.min(first, now - 6 * 3_600_000)), lines };
 }
 
-/** The tone of a remaining share: plenty, getting low, nearly gone. */
-export const quotaColour = (left: number): string => (left >= 50 ? "var(--pi-success, #4cb782)" : left >= 20 ? "var(--pi-warning, #e0a03b)" : "var(--pi-danger, #d0587e)");
+/** The value a series holds at `at`: its last sample then, or none before its first. */
+export function valueAt(points: readonly QuotaPoint[], at: number): number | undefined {
+	let value: number | undefined;
+	for (const point of points) {
+		if (point.at > at) break;
+		value = point.left;
+	}
+	return value;
+}
+
+/** A meter's tone: neutral while there is room; colour only when it runs low (warning) or out (danger). */
+export const quotaColour = (left: number): string => (left <= 0 ? "var(--pi-danger)" : left < 20 ? "var(--pi-warning)" : NEUTRAL);
 
 const MUTED = "color:var(--pi-muted);font-size:var(--pi-text-xs,12px)";
+const AXIS = "color:var(--pi-muted);opacity:.75;font-size:10.5px;font-variant-numeric:tabular-nums;white-space:nowrap";
+
+interface TipRow {
+	readonly colour?: string;
+	readonly name: string;
+	readonly text: string;
+}
+
+/**
+ * Hover, and a tap on a touch screen: a crosshair on the slot under the pointer and a bubble with
+ * every series' value there, as the monitor's charts do. Drawn straight into the frame's own nodes,
+ * which the template leaves unbound, so a redraw of the page does not fight it.
+ */
+function pointer(slots: number, band: boolean, describe: (slot: number) => { head: string; rows: readonly TipRow[] }) {
+	const parts = (event: Event) => {
+		const plot = event.currentTarget;
+		if (!(plot instanceof SVGSVGElement)) return undefined;
+		const frame = plot.closest("[data-plot]");
+		const tip = frame?.querySelector("[data-tip]");
+		const cursor = plot.querySelector("[data-cursor]");
+		return frame instanceof HTMLElement && tip instanceof HTMLElement && cursor !== null ? { plot, frame, tip, cursor } : undefined;
+	};
+	const move = (event: PointerEvent): void => {
+		const found = parts(event);
+		if (found === undefined || slots === 0) return;
+		const { plot, frame, tip, cursor } = found;
+		const box = plot.getBoundingClientRect();
+		const share = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
+		const slot = Math.min(slots - 1, band ? Math.floor(share * slots) : Math.round(share * (slots - 1)));
+		const x = band ? (slot + 0.5) / slots : slots === 1 ? 0.5 : slot / (slots - 1);
+		const width = Number(plot.viewBox.baseVal.width) || 480;
+		cursor.setAttribute("x1", String(x * width));
+		cursor.setAttribute("x2", String(x * width));
+		cursor.setAttribute("opacity", "0.7");
+		const { head, rows } = describe(slot);
+		const title = document.createElement("b");
+		title.textContent = head;
+		title.style.cssText = "display:block;font-weight:600;margin-bottom:2px";
+		tip.replaceChildren(title, ...rows.map((row) => {
+			const line = document.createElement("div");
+			line.style.cssText = "display:flex;gap:8px;align-items:center";
+			const swatch = document.createElement("span");
+			swatch.style.cssText = `width:8px;height:8px;border-radius:2px;flex:none;background:${row.colour ?? "transparent"}`;
+			const name = document.createElement("span");
+			name.textContent = row.name;
+			name.style.cssText = "flex:1;color:var(--pi-muted)";
+			const value = document.createElement("span");
+			value.textContent = row.text;
+			value.style.cssText = "font-variant-numeric:tabular-nums";
+			line.append(swatch, name, value);
+			return line;
+		}));
+		tip.hidden = false;
+		// Beside the crosshair, kept inside the frame.
+		const frameBox = frame.getBoundingClientRect();
+		const left = box.left - frameBox.left + x * box.width;
+		const tipWidth = tip.offsetWidth;
+		tip.style.left = `${String(Math.max(0, Math.min(frameBox.width - tipWidth, left + (left + tipWidth + 12 > frameBox.width ? -tipWidth - 10 : 10))))}px`;
+	};
+	const leave = (event: PointerEvent): void => {
+		const found = parts(event);
+		if (found === undefined) return;
+		found.tip.hidden = true;
+		found.cursor.setAttribute("opacity", "0");
+	};
+	return { move, leave };
+}
+
+/**
+ * The monitor's plot frame: the top and zero of the scale on the left, three faint guides, the first
+ * and last time below, and the hover bubble. `body` is drawn in a `W` x `height` box.
+ */
+function plotFrame(
+	html: HtmlTemplateTag,
+	svg: SvgTag,
+	frame: {
+		readonly height: number;
+		readonly label: string;
+		readonly top: string;
+		readonly bottom: string;
+		readonly first: string;
+		readonly last: string;
+		readonly body: unknown;
+		readonly hover: ReturnType<typeof pointer>;
+	},
+) {
+	const W = 480;
+	const H = frame.height;
+	return html`<div data-plot style="position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:6px">
+		<div style="display:flex;flex-direction:column;justify-content:space-between;text-align:right;${AXIS}"><span>${frame.top}</span><span>${frame.bottom}</span></div>
+		<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label=${frame.label} style="width:100%;height:${H}px;display:block;cursor:crosshair;touch-action:pan-y"
+			@pointermove=${frame.hover.move} @pointerdown=${frame.hover.move} @pointerleave=${frame.hover.leave}>
+			${[3, H / 2, H - 3].map((y) => svg`<line x1="0" x2=${W} y1=${y} y2=${y} stroke="var(--pi-border-muted, rgba(127,127,127,.25))" stroke-width="1" vector-effect="non-scaling-stroke"></line>`)}
+			${frame.body}
+			<line data-cursor x1="0" x2="0" y1="0" y2=${H} stroke="var(--pi-muted)" stroke-width="1" vector-effect="non-scaling-stroke" opacity="0" pointer-events="none"></line>
+		</svg>
+		<span></span>
+		<div style="display:flex;justify-content:space-between;margin-top:3px;${AXIS}"><span>${frame.first}</span><span>${frame.last}</span></div>
+		<div data-tip hidden role="status" style="position:absolute;top:0;z-index:2;min-width:120px;max-width:240px;padding:6px 8px;border-radius:7px;border:1px solid var(--pi-border);background:var(--pi-surface);color:var(--pi-text);font-size:var(--pi-text-xs,12px);box-shadow:0 4px 14px rgba(0,0,0,.25);pointer-events:none"></div>
+	</div>`;
+}
+
+/** The monitor's legend: a small swatch and the name, wrapping. */
+function legend(html: HtmlTemplateTag, names: readonly string[]) {
+	return html`<div style="display:flex;flex-wrap:wrap;gap:3px 14px;${MUTED}">${names.map((name, index) => html`<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:8px;height:8px;border-radius:2px;background:${colourOf(index)}"></span>${name}</span>`)}</div>`;
+}
 
 function hourLabel(start: number): string {
 	return new Date(start).toLocaleTimeString([], { hour: "numeric" });
+}
+
+function timeLabel(at: number): string {
+	return new Date(at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
 }
 
 function dayLabel(start: number): string {
@@ -136,19 +263,34 @@ export function renderSpendChart(
 	if (series.length === 0)
 		return html`<p style=${MUTED}>No turns recorded in this window yet. Turns are counted from this version on, in pi sessions and through the gateway.</p>`;
 	const W = 480;
-	const H = 120;
-	const { rects, max } = stackedBars(buckets, series, W, H, pick);
+	const H = 140;
+	// Bars stand on the bottom guide and stop at the top one.
+	const { rects, max } = stackedBars(buckets, series, W, H - 6, pick);
 	const { all, series: totals } = totalsOf(buckets, pick);
 	const name = dimension === "accounts" ? label : (key: string) => key;
-	const ticks = scale === "hours" ? [0, 6, 12, 18, buckets.length - 1] : buckets.map((_, index) => index);
+	const when = (start: number): string => (scale === "hours" ? hourLabel(start) : dayLabel(start));
+	const unit = scale === "hours" ? "hour" : "day";
+	const hover = pointer(buckets.length, true, (slot) => {
+		const bucket = pick(buckets[slot]!);
+		const rows = series.map((key, index) => ({ key, index, tokens: bucket[key]?.tokens ?? 0 })).filter((row) => row.tokens > 0).sort((a, b) => b.tokens - a.tokens);
+		const total = rows.reduce((sum, row) => sum + row.tokens, 0);
+		return {
+			head: `${slot === buckets.length - 1 ? `this ${unit}` : when(buckets[slot]!.start)} · ${compact(total)} tok`,
+			rows: rows.length === 0 ? [{ name: "no turns", text: "" }] : rows.map((row) => ({ colour: colourOf(row.index), name: name(row.key), text: compact(row.tokens) })),
+		};
+	});
 	return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style="display:flex;justify-content:space-between;${MUTED}"><span>tokens per ${scale === "hours" ? "hour" : "day"}</span><span>peak ${compact(max)}</span></div>
-		<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label=${`Tokens per ${scale === "hours" ? "hour" : "day"} by ${dimension.slice(0, -1)}`} style="width:100%;height:120px;display:block;border-bottom:1px solid var(--pi-border)">
-			${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(rect.series)}><title>${name(series[rect.series]!)}</title></rect>`)}
-		</svg>
-		<div style="position:relative;height:14px;${MUTED}">
-			${ticks.map((index) => html`<span style="position:absolute;left:${(index + 0.5) / buckets.length * 100}%;transform:translateX(${index === 0 ? "-10%" : index === buckets.length - 1 ? "-90%" : "-50%"});white-space:nowrap">${index === buckets.length - 1 ? "now" : scale === "hours" ? hourLabel(buckets[index]!.start) : dayLabel(buckets[index]!.start)}</span>`)}
-		</div>
+		<div style=${MUTED}>tokens per ${unit}</div>
+		${plotFrame(html, svg, {
+			height: H,
+			label: `Tokens per ${unit} by ${dimension.slice(0, -1)}`,
+			top: compact(max),
+			bottom: "0",
+			first: when(buckets[0]!.start),
+			last: "now",
+			body: svg`<g transform="translate(0,3)">${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(rect.series)}></rect>`)}</g>`,
+			hover,
+		})}
 		<table style="width:100%;border-collapse:collapse;font-size:var(--pi-text-xs,12px)">
 			<thead><tr style="color:var(--pi-muted);text-align:right"><th style="text-align:left;font-weight:normal;padding:2px 0">${dimension === "accounts" ? "account" : dimension === "models" ? "model" : "provider"}</th><th style="font-weight:normal">tokens</th><th style="font-weight:normal">share</th><th style="font-weight:normal">turns</th><th style="font-weight:normal">cost</th></tr></thead>
 			<tbody>
@@ -178,32 +320,65 @@ export function renderAccountCharts(
 	},
 ) {
 	const W = 480;
+	const QH = 80;
+	const HH = 56;
 	// The axis starts at the first sample (at least 6 h back): a fixed week would squeeze a young
 	// history into the last pixels. Too little history draws nothing rather than a dot.
 	const { from, lines } = quotaWindow(input.quota, input.now);
 	const own = input.hours.map((bucket) => ({ start: bucket.start, accounts: bucket.accounts[input.key] === undefined ? {} : { [input.key]: bucket.accounts[input.key]! } }));
-	const { rects, max } = stackedBars(own, [input.key], W, 48);
+	const { rects, max } = stackedBars(own, [input.key], W, HH - 6);
+	const span = Math.max(1, input.now - from);
+	// The remaining-share line is read at 96 points across its window: enough to land on any step.
+	const QUOTA_SLOTS = 96;
+	const quotaHover = pointer(QUOTA_SLOTS, false, (slot) => {
+		const at = from + span * (slot / (QUOTA_SLOTS - 1));
+		return {
+			head: slot === QUOTA_SLOTS - 1 ? "now" : timeLabel(at),
+			rows: lines.map(([id, points], index) => {
+				const left = valueAt(points, at);
+				return { colour: colourOf(index), name: id, text: left === undefined ? "no reading" : `${String(left)}% left` };
+			}),
+		};
+	});
+	const hourHover = pointer(own.length, true, (slot) => ({
+		head: slot === own.length - 1 ? "this hour" : hourLabel(own[slot]!.start),
+		rows: [{ colour: NEUTRAL, name: "tokens", text: compact(own[slot]!.accounts[input.key]?.tokens ?? 0) }],
+	}));
 	return html`<div style="display:grid;gap:10px;padding:2px 0 8px">
 		${input.windows.length === 0 ? "" : html`<div style="display:grid;gap:6px">
-			${input.windows.map((window) => html`<div style="display:grid;gap:3px">
-				<div style="display:flex;justify-content:space-between;font-size:var(--pi-text-xs,12px)"><span>${window.label}</span><span style="color:var(--pi-muted)">${String(window.left)}% left${window.reset === undefined ? "" : ` · ${window.reset}`}</span></div>
-				<div role="meter" aria-label=${`${window.label} remaining`} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${window.left} style="height:8px;border-radius:4px;background:var(--pi-border-muted, rgba(127,127,127,.2));overflow:hidden">
-					<div style="height:100%;width:${window.left}%;background:${quotaColour(window.left)}"></div>
+			${input.windows.map((window) => html`<div style="display:grid;gap:4px">
+				<div style="display:flex;justify-content:space-between;gap:8px;font-size:var(--pi-text-xs,12px)"><span>${window.label}</span><span style="color:var(--pi-muted);font-variant-numeric:tabular-nums"><span style=${window.left < 20 ? `color:${quotaColour(window.left)}` : ""}>${String(window.left)}% left</span>${window.reset === undefined ? "" : ` · ${window.reset}`}</span></div>
+				<div role="meter" aria-label=${`${window.label} remaining`} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${window.left} style="height:6px;border-radius:999px;background:${TRACK};overflow:hidden">
+					<div style="height:100%;border-radius:999px;width:${window.left}%;background:${quotaColour(window.left)}"></div>
 				</div>
 			</div>`)}
 		</div>`}
-		${lines.length === 0 ? "" : html`<div style="display:grid;gap:3px">
-			<div style=${MUTED}>remaining ${input.now - from >= 6.9 * 24 * 3_600_000 ? "over the last 7 days" : `since ${new Date(from).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}`}</div>
-			<svg viewBox="0 0 ${W} 60" preserveAspectRatio="none" role="img" aria-label="Remaining allowance over the last 7 days" style="width:100%;height:60px;display:block;border-bottom:1px solid var(--pi-border)">
-				${lines.map(([, points], index) => svg`<polyline fill="none" stroke=${colourOf(index)} stroke-width="2" vector-effect="non-scaling-stroke" points=${quotaPath(points, from, input.now, W, 60)}></polyline>`)}
-			</svg>
-			${lines.length > 1 ? html`<div style="display:flex;gap:10px;${MUTED}">${lines.map(([id], index) => html`<span><span style="color:${colourOf(index)}">■</span> ${id}</span>`)}</div>` : ""}
+		${lines.length === 0 ? "" : html`<div style="display:grid;gap:4px">
+			<div style=${MUTED}>remaining ${input.now - from >= 6.9 * 24 * 3_600_000 ? "over the last 7 days" : `since ${timeLabel(from)}`}</div>
+			${plotFrame(html, svg, {
+				height: QH,
+				label: "Remaining allowance over time",
+				top: "100%",
+				bottom: "0%",
+				first: timeLabel(from),
+				last: "now",
+				body: lines.map(([, points], index) => svg`<polyline fill="none" stroke=${colourOf(index)} stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke" points=${quotaPath(points, from, input.now, W, QH)}></polyline>`),
+				hover: quotaHover,
+			})}
+			${legend(html, lines.map(([id]) => id))}
 		</div>`}
-		${max === 0 ? html`<div style=${MUTED}>no turns on this account in the last 24 hours</div>` : html`<div style="display:grid;gap:3px">
-			<div style="display:flex;justify-content:space-between;${MUTED}"><span>tokens per hour, last 24 h</span><span>peak ${compact(max)}</span></div>
-			<svg viewBox="0 0 ${W} 48" preserveAspectRatio="none" role="img" aria-label="Tokens per hour on this account" style="width:100%;height:48px;display:block;border-bottom:1px solid var(--pi-border)">
-				${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(0)}></rect>`)}
-			</svg>
+		${max === 0 ? html`<div style=${MUTED}>no turns on this account in the last 24 hours</div>` : html`<div style="display:grid;gap:4px">
+			<div style=${MUTED}>tokens per hour, last 24 h</div>
+			${plotFrame(html, svg, {
+				height: HH,
+				label: "Tokens per hour on this account",
+				top: compact(max),
+				bottom: "0",
+				first: hourLabel(own[0]!.start),
+				last: "now",
+				body: svg`<g transform="translate(0,3)">${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${NEUTRAL}></rect>`)}</g>`,
+				hover: hourHover,
+			})}
 		</div>`}
 	</div>`;
 }

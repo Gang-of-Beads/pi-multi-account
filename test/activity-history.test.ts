@@ -159,6 +159,8 @@ const lookup: AccountLookup = {
 	assert.equal(Math.round(first.reduce((sum, rect) => sum + rect.height, 0)), 100, "the tallest column fills the box");
 	assert.ok(first.every((rect) => rect.y >= 0 && rect.y + rect.height <= 100.0001));
 	assert.equal(Math.round(rects.find((rect) => rect.x > 200)!.height), 33);
+	assert.ok(rects.every((rect) => Math.abs(rect.width - 62) < 1e-9), "a column is 62% of its slot");
+	assert.equal(first[0]!.x, 19, "centred in its slot");
 	assert.deepEqual(stackedBars([{ start: 0, accounts: {} }], [], 10, 10), { rects: [], max: 0 });
 	assert.equal(linePath([{ at: 0, left: 100 }, { at: 50, left: 50 }, { at: 100, left: 0 }, { at: 200, left: 0 }], 0, 100, 200, 60), "0.0,3.0 100.0,30.0 200.0,57.0", "inset from the edges; points outside the frame are left out");
 	assert.equal(compact(950), "950");
@@ -167,6 +169,11 @@ const lookup: AccountLookup = {
 	assert.equal(money(0), "$0");
 	assert.equal(money(0.004), "<$0.01");
 	assert.equal(money(4.567), "$4.57");
+	const { valueAt, quotaColour } = await import("../web/charts.ts");
+	const steps = [{ at: 10, left: 80 }, { at: 20, left: 40 }];
+	assert.deepEqual([valueAt(steps, 5), valueAt(steps, 10), valueAt(steps, 15), valueAt(steps, 25)], [undefined, 80, 80, 40], "a share holds until the next sample");
+	assert.deepEqual([quotaColour(0), quotaColour(19)], ["var(--pi-danger)", "var(--pi-warning)"], "colour only when low or out");
+	assert.match(quotaColour(20), /color-mix/, "neutral while there is room");
 	console.log("ok: chart geometry fits its box");
 }
 
