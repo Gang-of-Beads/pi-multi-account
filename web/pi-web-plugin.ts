@@ -175,17 +175,15 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 		(tick as unknown as { unref?: () => void }).unref?.();
 	};
 	watchStore();
-	if (state.at === 0) {
-		// shortcut: no timer retry, the reader presses Try again; upgrade if failures turn out transient-common
-		if (!state.reading && !state.failed) {
-			state.reading = true;
-			void read().then(redraw);
-		}
-		const firstNote = state.notes.get("page");
-		return html`${firstNote === undefined ? "" : html`<p>${firstNote}</p>`}${state.failed ? html`<button type="button" @click=${(): void => { state.notes.delete("page"); state.failed = false; redraw(); }}>Try again</button>` : html`<p>Reading the accounts…</p>`}`;
+	// The very first render starts the read; afterwards the store watch, a press or Try again does.
+	// shortcut: no timer retry, the reader presses Try again; upgrade if failures turn out transient-common
+	if (state.at === 0 && !state.reading && !state.failed) {
+		state.reading = true;
+		void read().then(redraw);
 	}
 	const pageNote = state.notes.get("page");
-	return html`${pageNote === undefined ? "" : html`<p>${pageNote}</p>`}${ui.renderList(accountsListModel(state.families, state.at, controls))}`;
+	const model = accountsListModel(state.families, state.at, controls, { reading: state.reading, failed: state.failed });
+	return html`${pageNote === undefined ? "" : html`<p>${pageNote}</p>`}${state.failed ? html`<button type="button" @click=${(): void => { state.notes.delete("page"); state.failed = false; state.reading = true; redraw(); void read().then(redraw); }}>Try again</button>` : ""}${ui.renderList(model)}`;
 }
 
 const plugin: PiWebPlugin = {

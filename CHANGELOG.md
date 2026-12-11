@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.9
+
+- The page says what the read is doing instead of drawing a blank box: "Reading the accounts…", "The accounts could not be read." with the reason and Try again, or "No accounts on this machine yet". The host's own read vocabulary is used instead of being left empty.
+- The browser module has the version in its file name. Pi-web hashes the module URL from the snapshot it took at start while serving the file live, so a replacement without a web restart kept the same URL with different bytes; Safari caches per URL and stayed on the old file while Chrome revalidated. A new name per build removes that trap.
+
 ## 1.7.8
 
 - The command line no longer needs Pi's peer packages: `bin` runs a bundled CLI, so an install with peer resolution skipped (or a machine where Pi's own packages are elsewhere) still lists and changes accounts. `prepare` builds it, so a fresh clone and a publish carry it.

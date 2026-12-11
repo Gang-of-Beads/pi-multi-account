@@ -7,7 +7,7 @@ import * as esbuild from "esbuild";
  */
 await rm("dist/web", { recursive: true, force: true });
 const shared = { bundle: true, format: "esm", target: "es2022", legalComments: "eof", logLevel: "info" };
-await esbuild.build({ ...shared, entryPoints: ["web/pi-web-plugin.ts"], outfile: "dist/web/browser/pi-web-plugin.js", platform: "browser" });
+await esbuild.build({ ...shared, entryPoints: ["web/pi-web-plugin.ts"], outfile: "dist/web/browser/pi-web-plugin.v2.js", platform: "browser" });
 await esbuild.build({ ...shared, entryPoints: ["web/server-plugin.ts"], outfile: "dist/web/server-plugin.js", platform: "node" });
 // The bin is run by npm, outside pi, where the peer packages are not guaranteed to be installed: it
 // carries them. `src/` stays for pi's own loader, which has them.

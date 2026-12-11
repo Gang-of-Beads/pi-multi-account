@@ -130,8 +130,14 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 	};
 }
 
-/** The page: one group per provider, its accounts, and the page-wide notes. */
-export function accountsListModel(families: readonly ProviderRows[], now: number, controls: ListControls): PluginListModel {
+/** How the read itself is doing, so the host can say "reading", "nothing" and "failed" apart. */
+export interface ReadState {
+	readonly reading: boolean;
+	readonly failed: boolean;
+}
+
+/** The page: one group per provider, its accounts, the read state and the page-wide notes. */
+export function accountsListModel(families: readonly ProviderRows[], now: number, controls: ListControls, readState: ReadState = { reading: false, failed: false }): PluginListModel {
 	const groups: PluginListGroup[] = families.map((family) => {
 		return {
 			id: family.provider,
@@ -140,8 +146,14 @@ export function accountsListModel(families: readonly ProviderRows[], now: number
 		};
 	});
 	return {
-		read: "ready",
-		words: { empty: "", reading: "", failed: "", stale: "" },
+		// A failed read keeps what it found and says so; an empty one names the way out.
+		read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
+		words: {
+			empty: "No accounts on this machine yet. Sign one in from a session's /accounts.",
+			reading: "Reading the accounts…",
+			failed: "The accounts could not be read.",
+			stale: "The last read failed; what an earlier read found is still shown.",
+		},
 		groups,
 		// Only the login rows exist on a fresh machine; the page says where a real account comes from.
 		notes: [families.some((family) => family.accounts.some((account) => account.kind !== "builtin"))

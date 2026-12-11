@@ -68,7 +68,7 @@ function accountRow(provider, account, now, controls) {
     }
   };
 }
-function accountsListModel(families, now, controls) {
+function accountsListModel(families, now, controls, readState = { reading: false, failed: false }) {
   const groups = families.map((family) => {
     return {
       id: family.provider,
@@ -77,8 +77,14 @@ function accountsListModel(families, now, controls) {
     };
   });
   return {
-    read: "ready",
-    words: { empty: "", reading: "", failed: "", stale: "" },
+    // A failed read keeps what it found and says so; an empty one names the way out.
+    read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
+    words: {
+      empty: "No accounts on this machine yet. Sign one in from a session's /accounts.",
+      reading: "Reading the accounts\u2026",
+      failed: "The accounts could not be read.",
+      stale: "The last read failed; what an earlier read found is still shown."
+    },
     groups,
     // Only the login rows exist on a fresh machine; the page says where a real account comes from.
     notes: [families.some((family) => family.accounts.some((account) => account.kind !== "builtin")) ? "Sign-in and re-sign-in happen in a session's /accounts; this page lists, switches and removes what exists." : "No accounts on this machine yet. Sign one in from a session's /accounts."]
@@ -224,20 +230,19 @@ function page(html, call, ui, context, state) {
     tick.unref?.();
   };
   watchStore();
-  if (state.at === 0) {
-    if (!state.reading && !state.failed) {
-      state.reading = true;
-      void read().then(redraw);
-    }
-    const firstNote = state.notes.get("page");
-    return html`${firstNote === void 0 ? "" : html`<p>${firstNote}</p>`}${state.failed ? html`<button type="button" @click=${() => {
-      state.notes.delete("page");
-      state.failed = false;
-      redraw();
-    }}>Try again</button>` : html`<p>Reading the accounts…</p>`}`;
+  if (state.at === 0 && !state.reading && !state.failed) {
+    state.reading = true;
+    void read().then(redraw);
   }
   const pageNote = state.notes.get("page");
-  return html`${pageNote === void 0 ? "" : html`<p>${pageNote}</p>`}${ui.renderList(accountsListModel(state.families, state.at, controls))}`;
+  const model = accountsListModel(state.families, state.at, controls, { reading: state.reading, failed: state.failed });
+  return html`${pageNote === void 0 ? "" : html`<p>${pageNote}</p>`}${state.failed ? html`<button type="button" @click=${() => {
+    state.notes.delete("page");
+    state.failed = false;
+    state.reading = true;
+    redraw();
+    void read().then(redraw);
+  }}>Try again</button>` : ""}${ui.renderList(model)}`;
 }
 var plugin = {
   apiVersion: 2,

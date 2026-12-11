@@ -164,7 +164,11 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 				calls.push("list");
 				throw new Error("connection refused");
 			},
-			ui: { renderList: (): string => "[list]", renderButton: (): string => "[button]" },
+			ui: {
+				// The read state is drawn as its word, so the test reads what the host would show.
+				renderList: (model: { read: "reading" | "ready" | "failed"; words: Record<string, string> }): string => `${model.words[model.read] ?? ""}[list]`,
+				renderButton: (): string => "[button]",
+			},
 			host: { requestRender: (): void => {} },
 		} as never)
 		.contributions.globalPanels[0] as unknown as { render: (context: unknown) => string };
@@ -174,6 +178,7 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	await settled();
 	assert.equal(calls.length, 1, "a failed list is read once, not on every draw");
 	const failed = page.render(context);
+	assert.match(failed, /The accounts could not be read/, "the failure is drawn by the host's own word");
 	assert.match(failed, /connection refused/, "the reason a failed list is shown");
 	assert.match(failed, /Try again/);
 	(clickable.filter((value) => typeof value === "function").at(-1) as () => void)();
