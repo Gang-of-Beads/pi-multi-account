@@ -1,4 +1,5 @@
 import type { JsonValue, PiWebServerPlugin, ServerPluginActivationContext } from "@gang-of-beads/pi-web-plugin-api/server-plugin-api";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -38,6 +39,18 @@ interface Account {
 	readonly kind: "oauth" | "api_key" | "builtin";
 	readonly expires?: number;
 	readonly key?: string;
+	/** Only on the login row: whether pi itself holds a credential, so the row cannot lie. */
+	readonly signedIn?: boolean;
+}
+
+/** The providers pi itself is signed in to: its own login is what answers where no account is set. */
+function piLogins(agentDir: string): Set<string> {
+	try {
+		const auth = JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8")) as Record<string, unknown>;
+		return new Set(Object.keys(auth));
+	} catch {
+		return new Set(); // no file yet, or mid-write
+	}
 }
 
 function stringField(input: unknown, key: string): string | undefined {
@@ -72,8 +85,9 @@ async function accountsOf(run: CliRunner, provider: string, signal: AbortSignal)
 }
 
 /** What the page draws, one entry per provider: the accounts, never the key itself, only its fingerprint. */
-async function list(run: CliRunner, signal: AbortSignal): Promise<{ families: Record<string, unknown>[]; at: number }> {
+async function list(run: CliRunner, agentDir: string, signal: AbortSignal): Promise<{ families: Record<string, unknown>[]; at: number }> {
 	const now = Date.now();
+	const signedIn = piLogins(agentDir);
 	const families = await Promise.all(
 		PROVIDERS.map(async (provider) => {
 			try {
@@ -82,12 +96,11 @@ async function list(run: CliRunner, signal: AbortSignal): Promise<{ families: Re
 					provider,
 					label: LABELS[provider] ?? provider,
 					active: state.active ?? null,
-					// pi's own login is "no active account" in the store: it belongs in the row list as the
-					// way back from an account, and only where there is an account to come back from.
-					accounts: (state.accounts.length === 0
-						? []
-						: [{ name: "default", kind: "builtin", active: state.active === undefined, state: "builtin" }]
-					).concat(state.accounts.map((account) => ({
+					// pi's own login is "no active account" in the store: it is the row that leads back from an
+					// account. It says whether pi is signed in at all, so it is never a claim without a credential.
+					accounts: [
+						{ name: "default", kind: "builtin", active: state.active === undefined, state: "builtin", signedIn: signedIn.has(provider) },
+						...state.accounts.map((account) => ({
 						name: account.name,
 						kind: account.kind,
 						active: account.name === state.active,
@@ -95,7 +108,8 @@ async function list(run: CliRunner, signal: AbortSignal): Promise<{ families: Re
 						state: account.kind === "api_key" ? "key" : account.expires === undefined ? "unknown" : account.expires <= now ? "expired" : account.expires <= now + 15 * 60_000 ? "expiring" : "ok",
 						...(account.expires === undefined ? {} : { expiresAt: account.expires }),
 						...(account.key === undefined ? {} : { key: account.key }),
-					}))),
+					})),
+					],
 				};
 			} catch (error) {
 				return { provider, label: LABELS[provider] ?? provider, active: null, accounts: [], error: error instanceof Error ? error.message : String(error) };
@@ -135,14 +149,27 @@ function runnerFor(context: ServerPluginActivationContext): CliRunner {
 	};
 }
 
-export function operationsFor(run: CliRunner): Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<JsonValue>> {
+export function operationsFor(run: CliRunner, agentDir: string = agentDirOf({})): Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<JsonValue>> {
 	const write = (args: (input: unknown) => string[]) => async (input: unknown, { signal }: { signal: AbortSignal }): Promise<JsonValue> => {
 		const { stdout, stderr, code } = await run(args(input), signal);
 		if (code !== 0) throw new Error(stderr.trim() || "the change was refused");
 		return { ok: true, message: stdout.trim() };
 	};
 	return {
-		"accounts.list": async (_input, { signal }): Promise<JsonValue> => (await list(run, signal)) as unknown as JsonValue,
+		"accounts.list": async (_input, { signal }): Promise<JsonValue> => (await list(run, agentDir, signal)) as unknown as JsonValue,
+		// A cheap fingerprint: the page polls this and only reads the full list when it moved. The
+		// store alone is not enough, since the login row's status is read from pi's own auth file.
+		"accounts.revision": async (): Promise<JsonValue> => {
+			const stamp = (file: string): string => {
+				try {
+					const stat = statSync(join(agentDir, file));
+					return `${String(stat.mtimeMs)}:${String(stat.size)}`;
+				} catch {
+					return "none";
+				}
+			};
+			return { at: `${stamp("pi-accounts.json")}|${stamp("auth.json")}` };
+		},
 		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
 		"accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
 		"accounts.usage": async (input, { signal }): Promise<JsonValue> => {
@@ -158,7 +185,7 @@ export function operationsFor(run: CliRunner): Record<string, (input: unknown, o
 const plugin: PiWebServerPlugin = {
 	apiVersion: 1,
 	name: "Account manager",
-	activate: (context) => ({ operations: operationsFor(runnerFor(context)) }),
+	activate: (context) => ({ operations: operationsFor(runnerFor(context), agentDirOf(process.env)) }),
 };
 
 export default plugin;

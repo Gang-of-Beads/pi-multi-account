@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mock } from "node:test";
 import { accountsListModel, statusOf, viaWords, type AccountRow, type ProviderRows } from "../web/accountsList.ts";
 import plugin, { usageLine } from "../web/pi-web-plugin.ts";
 
@@ -126,9 +127,13 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 
 // With nothing stored the page says where accounts come from.
 {
-	const model = accountsListModel([family()], Date.now(), controls().value);
-	assert.match(model.notes![0]!, /\/accounts/);
-	console.log("ok: an empty page points at /accounts");
+	// Only the login row: the page says where a real account comes from.
+	const empty = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin" })] })], Date.now(), controls().value);
+	assert.match(empty.notes![0]!, /No accounts on this machine yet.*\/accounts/);
+	// A stored account: the page explains what it can do instead.
+	const filled = accountsListModel([family({ accounts: [account("work")] })], Date.now(), controls().value);
+	assert.match(filled.notes![0]!, /lists, switches and removes/);
+	console.log("ok: an empty page points at /accounts, a filled one explains the page");
 }
 
 // The usage answer the daemon hands over is the CLI's own array; the line reads its first record's
@@ -269,13 +274,74 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	console.log("ok: a stale usage answer does not outlive the credential it described");
 }
 
+// The page watches the store's fingerprint: a change elsewhere re-reads once, no change does not.
+{
+	mock.timers.enable({ apis: ["setInterval"] });
+	try {
+		let revision = "1";
+		let reads = 0;
+		let renders = 0;
+		const tag = (strings: TemplateStringsArray, ...values: unknown[]): string =>
+			strings.reduce((out, part, index) => `${out}${part}${index < values.length ? String(values[index]) : ""}`, "");
+		const activated = plugin.activate({
+				html: (strings: TemplateStringsArray, ...values: unknown[]) => tag(strings, ...values),
+				svg: tag,
+				callOperation: async (operation: string): Promise<unknown> => {
+					if (operation === "accounts.list") { reads++; return { families: [] }; }
+					if (operation === "accounts.revision") return { at: revision };
+					return "";
+				},
+				ui: { renderList: (): string => "[list]", renderButton: (): string => "[button]" },
+				host: { requestRender: (): void => { renders++; } },
+			} as never) as { contributions: { globalPanels: { render: (context: unknown) => string }[] }; dispose?: () => void };
+		const page = activated.contributions.globalPanels[0]!;
+		const context = { host: { requestRender: (): void => { renders++; } } };
+		page.render(context);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		const afterFirst = reads;
+		page.render(context);
+		mock.timers.tick(2000); // seeds: the first known fingerprint alone reads nothing more
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(reads, afterFirst, "the first tick only seeds");
+		page.render(context);
+		mock.timers.tick(2000); // unchanged
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(reads, afterFirst, "no move, no read");
+		revision = "2";
+		const rendersBefore = renders;
+		page.render(context);
+		mock.timers.tick(2000); // moved
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(reads, afterFirst + 1, "a move re-reads exactly once");
+		assert.ok(renders > rendersBefore, "and redraws");
+		activated.dispose?.();
+		revision = "3";
+		mock.timers.tick(2000);
+		await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(reads, afterFirst + 1, "a disposed page stops asking");
+		console.log("ok: the store watch seeds, re-reads on a move, and stops when disposed");
+	} finally {
+		mock.timers.reset();
+	}
+}
+
 // pi's own login is a row: the way back from an account, with no removal of its own.
 {
 	const now = Date.now();
 	const control = controls();
 	const model = accountsListModel([family({ active: "work", accounts: [account("default", { kind: "builtin", state: "builtin" }), account("work", { active: true })] })], now, control.value);
 	const [builtinRow] = model.groups[0]!.rows;
-	assert.deepEqual(builtinRow!.status, { label: "pi login", tone: "neutral" });
+	// The status says whether pi holds a credential; the row and its Use are there either way.
+	assert.deepEqual(builtinRow!.status, { label: "not signed in", tone: "attention" });
+	const signedControl = controls();
+	const signedIn = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin", signedIn: true })] })], now, signedControl.value);
+	const signedRow = signedIn.groups[0]!.rows[0]!;
+	assert.equal(signedIn.groups[0]!.rows.length, 1, "the signed-in login is still one row");
+	assert.deepEqual(signedRow.status, { label: "pi login", tone: "neutral" });
+	const signedButtons = signedRow.expansion!.body() as { label: string; run: () => void }[];
+	assert.deepEqual(signedButtons.map((b) => b.label), ["Use"], "a signed-in login is a usable way back");
+	signedButtons[0]!.run();
+	assert.deepEqual(signedControl.calls, ["activate anthropic default"]);
 	const builtinButtons = builtinRow!.expansion!.body() as { label: string; run: () => void }[];
 	assert.deepEqual(builtinButtons.map((b) => b.label), ["Use"], "nothing to read or remove for the login");
 	builtinButtons[0]!.run();

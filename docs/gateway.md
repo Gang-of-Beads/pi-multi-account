@@ -32,7 +32,7 @@ node bin/pi-multi-account.mjs --help
 node bin/pi-multi-account.mjs serve
 ```
 
-The standalone command needs the package's Pi peer dependencies installed, but does not start
+The standalone command carries Pi's client libraries itself, so it needs no peer packages installed; an agent directory is all it reads.
 Pi's TUI, session daemon, or SDK agent session. "Standalone" therefore means an independent
 process, not an independent install: no Pi runs alongside it, but pi-ai must resolve and the agent
 directory must be there. Account and configuration paths follow Pi's

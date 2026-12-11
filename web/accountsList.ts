@@ -6,7 +6,14 @@ import type { PluginListGroup, PluginListModel, PluginListRow, PluginListStatus 
  * is a pure function of the daemon's answer, so the wording is testable without a DOM.
  */
 
-export const CHANNELS = { list: "accounts.list", activate: "accounts.activate", remove: "accounts.remove", usage: "accounts.usage" } as const;
+export const CHANNELS = {
+	list: "accounts.list",
+	activate: "accounts.activate",
+	remove: "accounts.remove",
+	usage: "accounts.usage",
+	/** A fingerprint of the store, so an open page notices a change made elsewhere. */
+	revision: "accounts.revision",
+} as const;
 
 type AccountState = "ok" | "expiring" | "expired" | "unknown" | "key" | "builtin";
 
@@ -17,6 +24,8 @@ export interface AccountRow {
 	readonly state: AccountState;
 	readonly expiresAt?: number;
 	readonly key?: string;
+	/** Only on the login row: pi holds a credential of its own for the provider. */
+	readonly signedIn?: boolean;
 }
 
 export interface ProviderRows {
@@ -50,7 +59,8 @@ function statusFromNote(note: string | undefined): { status: PluginListStatus; e
 
 /** The status word and its colour: what the row says at a glance, judged by its own record. */
 export function statusOf(account: AccountRow): PluginListStatus {
-	if (account.kind === "builtin") return { label: "pi login", tone: "neutral" };
+	// pi's own login is only a way back when pi actually holds a credential for that provider.
+	if (account.kind === "builtin") return account.signedIn === true ? { label: "pi login", tone: "neutral" } : { label: "not signed in", tone: "attention" };
 	if (account.kind === "api_key") return { label: "API key", tone: "neutral" };
 	// A lapsed timestamp alone is not a sign-in: the refresh token usually still renews it.
 	if (account.state === "expired") return { label: "token expired", tone: "attention" };
@@ -129,13 +139,13 @@ export function accountsListModel(families: readonly ProviderRows[], now: number
 			rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
 		};
 	});
-	const empty = groups.every((group) => group.rows.length === 0);
 	return {
 		read: "ready",
 		words: { empty: "", reading: "", failed: "", stale: "" },
 		groups,
-		notes: empty
-			? ["No accounts on this machine yet. Sign one in from a session's /accounts, then reload this page."]
-			: ["Sign-in and re-sign-in happen in a session's /accounts; this page lists, switches and removes what exists."],
+		// Only the login rows exist on a fresh machine; the page says where a real account comes from.
+		notes: [families.some((family) => family.accounts.some((account) => account.kind !== "builtin"))
+			? "Sign-in and re-sign-in happen in a session's /accounts; this page lists, switches and removes what exists."
+			: "No accounts on this machine yet. Sign one in from a session's /accounts."],
 	};
 }

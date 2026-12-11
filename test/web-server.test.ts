@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { homedir } from "node:os";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { SUPPORTED_PROVIDER_IDS } from "@narumitw/pi-accounts/src/oauth.ts";
 import plugin, { agentDirOf, operationsFor, PROVIDERS, type CliRunner } from "../web/server-plugin.ts";
@@ -16,7 +17,13 @@ function cli(answers: Record<string, { stdout?: string; stderr?: string; code?: 
 }
 
 const signal = new AbortController().signal;
-const ops = (run: CliRunner) => operationsFor(run);
+/** An agent dir holding pi's own logins: anthropic signed in, nothing else. */
+const agentDir = (): string => {
+	const dir = mkdtempSync(join(tmpdir(), "pma-web-"));
+	writeFileSync(join(dir, "auth.json"), JSON.stringify({ anthropic: { type: "oauth" } }));
+	return dir;
+};
+const ops = (run: CliRunner) => operationsFor(run, agentDir());
 
 // The list is per provider, marks the active account, and never repeats a key.
 {
@@ -37,23 +44,24 @@ const ops = (run: CliRunner) => operationsFor(run);
 		"account list github-copilot": { stdout: JSON.stringify({ provider: "github-copilot", accounts: [] }) },
 	});
 	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as {
-		families: { provider: string; error?: string; active: string | null; accounts: { name: string; active: boolean; state: string; key?: string }[] }[];
+		families: { provider: string; error?: string; active: string | null; accounts: { name: string; active: boolean; state: string; key?: string; signedIn?: boolean }[] }[];
 	};
 	assert.ok(calls.every((args) => args[0] === "account" && args[1] === "list"), "only the list is read");
 	const anthropic = answer.families.find((family) => family.provider === "anthropic")!;
 	assert.equal(anthropic.active, "work");
 	assert.deepEqual(anthropic.accounts.map((account) => account.name), ["default", "work", "work-api"], "pi's own login leads the rows");
 	assert.equal(anthropic.accounts[0]?.kind, "builtin", "the default row is pi's own login, never a stored account");
+	assert.equal(anthropic.accounts[0]?.signedIn, true, "pi holds a login for this provider");
 	assert.equal(anthropic.accounts[0]?.active, false, "not active while an account is");
 	assert.equal(anthropic.accounts[1]?.active, true, "the active account is marked");
 	assert.equal(anthropic.accounts[1]?.state, "ok");
 	assert.equal(anthropic.accounts[2]?.state, "key");
 	assert.equal(anthropic.accounts[2]?.key, "5df0b499", "the fingerprint rides along, never the key");
 	assert.equal(anthropic.accounts[2]?.expiresAt, undefined);
-	// A provider with nothing stored is a successfully-read empty family: no login row, and no error.
+	// A provider with nothing stored still shows the login row, which says pi is not signed in to it.
 	const empty = answer.families.find((family) => family.provider === "radius")!;
 	assert.equal(empty.error, undefined, "an empty store is not a refused provider");
-	assert.deepEqual(empty.accounts, []);
+	assert.deepEqual(empty.accounts.map((account) => [account.name, account.kind, account.active, account.signedIn]), [["default", "builtin", true, false]], "the only row is the login, and it is what answers");
 	console.log("ok: the list is read per provider, with the active account and the token state");
 }
 
@@ -170,4 +178,24 @@ const ops = (run: CliRunner) => operationsFor(run);
 	assert.deepEqual([...PROVIDERS].sort(), [...SUPPORTED_PROVIDER_IDS, "google-antigravity"].sort(), "every provider the CLI knows is listed");
 	for (const provider of PROVIDERS) assert.ok(asked.includes(provider), `${provider} is asked`);
 	console.log("ok: every supported provider is listed");
+}
+
+// The page polls this fingerprint and re-reads only when it moves; both files it reflects count.
+{
+	const dir = mkdtempSync(join(tmpdir(), "pma-rev-"));
+	const ops = operationsFor(cli({}).run, dir);
+	assert.deepEqual(await ops["accounts.revision"]!({}, { signal }), { at: "none|none" }, "nothing stored");
+	const store = join(dir, "pi-accounts.json");
+	writeFileSync(store, "{}");
+	const first = (await ops["accounts.revision"]!({}, { signal })) as { at: string };
+	assert.match(first.at, /^\d+(\.\d+)?:\d+\|none$/, "the store is fingerprinted");
+	writeFileSync(store, "{ }");
+	const second = (await ops["accounts.revision"]!({}, { signal })) as { at: string };
+	assert.notEqual(second.at, first.at, "a write moves the fingerprint");
+	// pi's own logins change the login row's status, so that file moves it too.
+	writeFileSync(join(dir, "auth.json"), "{}");
+	const third = (await ops["accounts.revision"]!({}, { signal })) as { at: string };
+	assert.notEqual(third.at, second.at, "a sign-in moves it as well");
+	assert.match(third.at, /\|\d+(\.\d+)?:\d+$/, "the auth file is part of it");
+	console.log("ok: the revision fingerprint answers and moves with either file");
 }

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.8
+
+- The command line no longer needs Pi's peer packages: `bin` runs a bundled CLI, so an install with peer resolution skipped (or a machine where Pi's own packages are elsewhere) still lists and changes accounts. `prepare` builds it, so a fresh clone and a publish carry it.
+- The login row is there for every provider and says whether Pi holds a credential for it ("not signed in" when not), so an empty provider is no longer a bare heading and never claims to be signed in.
+- Removing an account asks first on the host's own dialog, then leaves a `removed <name>` line; cancelling keeps it.
+- An account added or removed elsewhere — the `/accounts` command, another device — appears or disappears on an open page within a second or two: the page polls a cheap fingerprint of the store and pi's auth file and re-reads only when it moved. The tick stops when the page is disposed.
+- The empty page says where an account comes from; a filled one explains what the page does.
+- Docs: the standalone command carries the Pi client libraries itself and needs no peers.
+
 ## 1.7.7
 
 Everything in 1.7.6 never reached npm (its tag carried the previous version), so this is the first release of both rounds.

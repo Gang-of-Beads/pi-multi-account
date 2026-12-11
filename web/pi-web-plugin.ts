@@ -39,6 +39,7 @@ function familiesOf(answer: unknown): ProviderRows[] {
 						active: Reflect.get(account, "active") === true,
 						...(typeof expiresAt === "number" ? { expiresAt } : {}),
 						...(typeof key === "string" ? { key } : {}),
+						...(Reflect.get(account, "signedIn") === true ? { signedIn: true } : {}),
 					}];
 				})
 				: [],
@@ -78,6 +79,9 @@ interface PageState {
 	at: number;
 	reading: boolean;
 	failed: boolean;
+	/** The store fingerprint the page last saw, and the tick that watches for a change elsewhere. */
+	seen: string;
+	ticking?: ReturnType<typeof setInterval>;
 }
 
 function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | undefined, context: GlobalPanelContext, state: PageState) {
@@ -101,6 +105,14 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 			redraw();
 		}
 	};
+	const askRemove = async (provider: string, name: string): Promise<void> => {
+		// The host's own dialog; a host from before it forgets the account on the press alone.
+		if (ui?.confirm !== undefined && !(await ui.confirm({ title: `Remove ${name}?`, message: "It is forgotten on this machine; an account needs a sign-in to come back.", confirmLabel: "Remove", tone: "danger" }))) return;
+		const key = `${provider}/${name}`;
+		state.notes.delete(key);
+		state.open.delete(key);
+		await act(key, () => call(CHANNELS.remove, { provider, name }), () => { state.notes.set("page", `removed ${name}`); });
+	};
 	const read = async (): Promise<void> => {
 		try {
 			state.families = familiesOf(await call(CHANNELS.list));
@@ -119,10 +131,9 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 			state.notes.delete(`${provider}/${name}`);
 			void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
 		},
+		// Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
 		remove: (provider: string, name: string): void => {
-			state.notes.delete(`${provider}/${name}`);
-			state.open.delete(`${provider}/${name}`);
-			void act(`${provider}/${name}`, () => call(CHANNELS.remove, { provider, name }));
+			void askRemove(provider, name);
 		},
 		usage: (provider: string, name: string): void => {
 			const key = `${provider}/${name}`;
@@ -140,6 +151,30 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 			${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
 		</div>`,
 	};
+	/**
+	 * An account added or removed on another device must show here without a reload, so the page asks
+	 * for the store's fingerprint every two seconds and reads the list only when it moved: one small
+	 * stat per tick instead of a CLI run per provider.
+	 */
+	const watchStore = (): void => {
+		if (state.ticking !== undefined) return;
+		const tick: ReturnType<typeof setInterval> = setInterval(() => {
+			void call(CHANNELS.revision)
+				.then((answer) => {
+					const at = typeof answer === "object" && answer !== null ? Reflect.get(answer, "at") : undefined;
+					if (typeof at !== "string" || at === state.seen) return;
+					// Seeded on the first tick; afterwards only a real move re-reads.
+					const seeded = state.seen !== "";
+					state.seen = at;
+					if (seeded) void read().then(redraw);
+				})
+				.catch(() => undefined);
+		}, 2000);
+		state.ticking = tick;
+		// `unref` where the host is Node, so a test process is not kept alive by the tick.
+		(tick as unknown as { unref?: () => void }).unref?.();
+	};
+	watchStore();
 	if (state.at === 0) {
 		// shortcut: no timer retry, the reader presses Try again; upgrade if failures turn out transient-common
 		if (!state.reading && !state.failed) {
@@ -158,8 +193,13 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state: PageState = { families: [], notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false };
+		const state: PageState = { families: [], notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
 		return {
+			// A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
+			dispose: (): void => {
+				if (state.ticking !== undefined) clearInterval(state.ticking);
+				state.ticking = undefined;
+			},
 			contributions: {
 				globalPanels: [{
 					id: "accounts",

@@ -1,5 +1,12 @@
 // web/accountsList.ts
-var CHANNELS = { list: "accounts.list", activate: "accounts.activate", remove: "accounts.remove", usage: "accounts.usage" };
+var CHANNELS = {
+  list: "accounts.list",
+  activate: "accounts.activate",
+  remove: "accounts.remove",
+  usage: "accounts.usage",
+  /** A fingerprint of the store, so an open page notices a change made elsewhere. */
+  revision: "accounts.revision"
+};
 function viaWords(now, state, expiresAt) {
   if (state === "key" || state === "builtin") return void 0;
   if (expiresAt === void 0) return state === "unknown" ? "expiry unknown" : void 0;
@@ -18,7 +25,7 @@ function statusFromNote(note) {
   return void 0;
 }
 function statusOf(account) {
-  if (account.kind === "builtin") return { label: "pi login", tone: "neutral" };
+  if (account.kind === "builtin") return account.signedIn === true ? { label: "pi login", tone: "neutral" } : { label: "not signed in", tone: "attention" };
   if (account.kind === "api_key") return { label: "API key", tone: "neutral" };
   if (account.state === "expired") return { label: "token expired", tone: "attention" };
   if (account.state === "expiring") return { label: "expiring", tone: "attention" };
@@ -69,12 +76,12 @@ function accountsListModel(families, now, controls) {
       rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls))
     };
   });
-  const empty = groups.every((group) => group.rows.length === 0);
   return {
     read: "ready",
     words: { empty: "", reading: "", failed: "", stale: "" },
     groups,
-    notes: empty ? ["No accounts on this machine yet. Sign one in from a session's /accounts, then reload this page."] : ["Sign-in and re-sign-in happen in a session's /accounts; this page lists, switches and removes what exists."]
+    // Only the login rows exist on a fresh machine; the page says where a real account comes from.
+    notes: [families.some((family) => family.accounts.some((account) => account.kind !== "builtin")) ? "Sign-in and re-sign-in happen in a session's /accounts; this page lists, switches and removes what exists." : "No accounts on this machine yet. Sign one in from a session's /accounts."]
   };
 }
 
@@ -107,7 +114,8 @@ function familiesOf(answer) {
           state: typeof state === "string" ? state : "unknown",
           active: Reflect.get(account, "active") === true,
           ...typeof expiresAt === "number" ? { expiresAt } : {},
-          ...typeof key === "string" ? { key } : {}
+          ...typeof key === "string" ? { key } : {},
+          ...Reflect.get(account, "signedIn") === true ? { signedIn: true } : {}
         }];
       }) : []
     }];
@@ -153,6 +161,15 @@ function page(html, call, ui, context, state) {
       redraw();
     }
   };
+  const askRemove = async (provider, name) => {
+    if (ui?.confirm !== void 0 && !await ui.confirm({ title: `Remove ${name}?`, message: "It is forgotten on this machine; an account needs a sign-in to come back.", confirmLabel: "Remove", tone: "danger" })) return;
+    const key = `${provider}/${name}`;
+    state.notes.delete(key);
+    state.open.delete(key);
+    await act(key, () => call(CHANNELS.remove, { provider, name }), () => {
+      state.notes.set("page", `removed ${name}`);
+    });
+  };
   const read = async () => {
     try {
       state.families = familiesOf(await call(CHANNELS.list));
@@ -170,10 +187,9 @@ function page(html, call, ui, context, state) {
       state.notes.delete(`${provider}/${name}`);
       void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
     },
+    // Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
     remove: (provider, name) => {
-      state.notes.delete(`${provider}/${name}`);
-      state.open.delete(`${provider}/${name}`);
-      void act(`${provider}/${name}`, () => call(CHANNELS.remove, { provider, name }));
+      void askRemove(provider, name);
     },
     usage: (provider, name) => {
       const key = `${provider}/${name}`;
@@ -193,6 +209,21 @@ function page(html, call, ui, context, state) {
 			${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
 		</div>`
   };
+  const watchStore = () => {
+    if (state.ticking !== void 0) return;
+    const tick = setInterval(() => {
+      void call(CHANNELS.revision).then((answer) => {
+        const at = typeof answer === "object" && answer !== null ? Reflect.get(answer, "at") : void 0;
+        if (typeof at !== "string" || at === state.seen) return;
+        const seeded = state.seen !== "";
+        state.seen = at;
+        if (seeded) void read().then(redraw);
+      }).catch(() => void 0);
+    }, 2e3);
+    state.ticking = tick;
+    tick.unref?.();
+  };
+  watchStore();
   if (state.at === 0) {
     if (!state.reading && !state.failed) {
       state.reading = true;
@@ -213,8 +244,13 @@ var plugin = {
   name: "Accounts",
   activate: (context) => {
     const call = context.callOperation === void 0 ? void 0 : (operation, input) => context.callOperation(operation, input);
-    const state = { families: [], notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false };
+    const state = { families: [], notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "" };
     return {
+      // A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
+      dispose: () => {
+        if (state.ticking !== void 0) clearInterval(state.ticking);
+        state.ticking = void 0;
+      },
       contributions: {
         globalPanels: [{
           id: "accounts",

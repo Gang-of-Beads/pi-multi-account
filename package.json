@@ -1,6 +1,6 @@
 {
 	"name": "@gang-of-beads/pi-multi-account",
-	"version": "1.7.7",
+	"version": "1.7.8",
 	"description": "Shared multi-account model runtime, Pi extension and optional subscription API gateway",
 	"bin": {
 		"pi-multi-account": "bin/pi-multi-account.mjs"
@@ -16,7 +16,8 @@
 		"check": "tsc --noEmit",
 		"test:gateway": "jiti test/gateway.test.ts",
 		"serve": "node bin/pi-multi-account.mjs serve",
-		"build:web": "node build.mjs"
+		"build:web": "node build.mjs",
+		"prepare": "node build.mjs"
 	},
 	"type": "module",
 	"keywords": [
@@ -49,7 +50,8 @@
 		"dist/web",
 		"docs",
 		"src",
-		"test"
+		"test",
+		"dist/cli.js"
 	],
 	"pi": {
 		"extensions": [

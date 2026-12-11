@@ -14,7 +14,7 @@ See the [gateway and v1 architecture guide](docs/gateway.md) for standalone oper
 
 ## Accounts page in PI WEB
 
-`/accounts` works in a terminal, and the same store is a **Go to** page in PI WEB while this package is installed there: every account per provider, with its kind, how long its credential lasts, the active one marked, and one press to switch or forget it. A subscription account also offers **Usage**, which reads its remaining allowance.
+`/accounts` works in a terminal, and the same store is a **Go to** page in PI WEB while this package is installed there: every account per provider, with its kind, how long its credential lasts and the active one marked. Opening a row shows its own actions — switch to it, read its remaining allowance (subscription accounts), or forget it after a confirmation. pi's own login is the first row of every provider and says whether pi holds a credential for it; where no account exists it is the way back. Changes made elsewhere, by the `/accounts` command or another device, appear on an open page within a couple of seconds; nothing here needs a restart.
 
 Sign-in and re-sign-in stay in a session's `/accounts` (that is where the browser flow lives); the page lists, switches, removes and reports.
 
@@ -109,7 +109,7 @@ Imported credentials are read-only: this package never writes into Claude Code's
 
 The optional gateway serves Messages, Chat Completions and Responses using the same core as the extension. `/gateway start` starts a session-owned loopback listener; `pi-multi-account serve` runs independently. Neither starts an agent loop or executes client tools. Caller keys are mandatory, hashed at rest and can be scoped to routes/models.
 
-Independently means an independent **process** (`node bin/pi-multi-account.mjs serve`), not an independent install: it needs this package's Pi peer dependencies (`@earendil-works/pi-ai`, and the agent directory holding `auth.json` and the account store), and it still does not start Pi, its session daemon or an agent session. Nothing in it speaks the extension API, so extension-only providers of *other* packages do not exist there.
+Independently means an independent **process** (`node bin/pi-multi-account.mjs serve`), not an independent install: it carries the Pi client libraries itself (`@earendil-works/pi-ai`, and the agent directory holding `auth.json` and the account store), and it still does not start Pi, its session daemon or an agent session. Nothing in it speaks the extension API, so extension-only providers of *other* packages do not exist there.
 
 Use `/routes add daily codex/gpt-6.2-sol xai/grok-4.7`, then select `pma/daily` in Pi or send `"model":"daily"` over HTTP. Advanced routes support ordered, rotating, weighted and observed-usage scheduling, explicit accounts and account groups.
 
