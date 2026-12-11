@@ -1,6 +1,8 @@
 import type { JsonValue, PiWebServerPlugin, ServerPluginActivationContext } from "@gang-of-beads/pi-web-plugin-api/server-plugin-api";
 import { readFileSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
+import { historyOf } from "./history.js";
 import { join } from "node:path";
 
 /**
@@ -72,8 +74,11 @@ function nameOf(input: unknown): string {
 }
 
 export interface CliRunner {
-	(args: string[], signal: AbortSignal): Promise<{ stdout: string; stderr: string; code: number }>;
+	(args: string[], signal: AbortSignal, timeoutMs?: number): Promise<{ stdout: string; stderr: string; code: number }>;
 }
+
+/** A usage read may renew tokens (up to 30 s each, in parallel) before asking the vendors. */
+export const USAGE_TIMEOUT_MS = 75_000;
 
 /** The CLI's answer for one provider, or its complaint. */
 async function accountsOf(run: CliRunner, provider: string, signal: AbortSignal): Promise<{ active?: string; accounts: Account[] }> {
@@ -84,14 +89,67 @@ async function accountsOf(run: CliRunner, provider: string, signal: AbortSignal)
 	return { ...(typeof answer.active === "string" ? { active: answer.active } : {}), accounts };
 }
 
+function readJsonFile(path: string): unknown {
+	try {
+		return JSON.parse(readFileSync(path, "utf8")) as unknown;
+	} catch {
+		return undefined; // missing, or mid-write: no routing to show this time
+	}
+}
+
+/**
+ * How requests are routed, as the runtime will do it. Pools are Anthropic's aggregates: `all` is
+ * every stored account with the active one first, a list is its own order minus names no longer
+ * stored (the runtime's `expandPoolAccounts`). Routes are `pma/<id>` and their targets in order.
+ */
+export function routingOf(agentDir: string, anthropic: { active?: string; accounts: readonly Account[] } | undefined): { pools: { name: string; provider: string; order: string[] }[]; routes: { id: string; mode: string; targets: string[] }[] } {
+	const stored = (anthropic?.accounts ?? []).map((account) => account.name);
+	const pools: { name: string; provider: string; order: string[] }[] = [];
+	const poolsFile = readJsonFile(process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join(agentDir, "pi-multi-account-pools.json"));
+	const poolList: unknown = typeof poolsFile === "object" && poolsFile !== null ? Reflect.get(poolsFile, "pools") : undefined;
+	if (Array.isArray(poolList))
+		for (const pool of poolList as unknown[]) {
+			const name = stringField(pool, "name");
+			const accounts: unknown = typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : undefined;
+			if (name === undefined) continue;
+			const active = anthropic?.active;
+			const order = accounts === "all"
+				? active !== undefined && stored.includes(active) ? [active, ...stored.filter((n) => n !== active)] : [...stored]
+				: Array.isArray(accounts) ? accounts.filter((n): n is string => typeof n === "string" && stored.includes(n)) : [];
+			pools.push({ name, provider: "anthropic", order });
+		}
+	const routesFile = readJsonFile(join(agentDir, "pi-multi-account-routes.json"));
+	const routeList: unknown = typeof routesFile === "object" && routesFile !== null ? Reflect.get(routesFile, "routes") : undefined;
+	const routes = Array.isArray(routeList)
+		? (routeList as unknown[]).flatMap((route) => {
+				const id = stringField(route, "id");
+				const targets: unknown = typeof route === "object" && route !== null ? Reflect.get(route, "targets") : undefined;
+				if (id === undefined || !Array.isArray(targets)) return [];
+				return [{
+					id,
+					mode: stringField(route, "mode") ?? "order",
+					targets: (targets as unknown[]).flatMap((target) => {
+						const provider = stringField(target, "provider");
+						const model = stringField(target, "model");
+						const account = stringField(target, "account");
+						return provider === undefined || model === undefined ? [] : [`${provider}${account === undefined ? "" : `@${account}`}/${model}`];
+					}),
+				}];
+			})
+		: [];
+	return { pools, routes };
+}
+
 /** What the page draws, one entry per provider: the accounts, never the key itself, only its fingerprint. */
-async function list(run: CliRunner, agentDir: string, signal: AbortSignal): Promise<{ families: Record<string, unknown>[]; at: number }> {
+async function list(run: CliRunner, agentDir: string, signal: AbortSignal): Promise<{ families: Record<string, unknown>[]; routing: ReturnType<typeof routingOf>; at: number }> {
 	const now = Date.now();
 	const signedIn = piLogins(agentDir);
+	const states = new Map<string, { active?: string; accounts: Account[] }>();
 	const families = await Promise.all(
 		PROVIDERS.map(async (provider) => {
 			try {
 				const state = await accountsOf(run, provider, signal);
+				states.set(provider, state);
 				return {
 					provider,
 					label: LABELS[provider] ?? provider,
@@ -116,7 +174,7 @@ async function list(run: CliRunner, agentDir: string, signal: AbortSignal): Prom
 			}
 		}),
 	);
-	return { families: families as unknown as Record<string, unknown>[], at: now };
+	return { families: families as unknown as Record<string, unknown>[], routing: routingOf(agentDir, states.get("anthropic")), at: now };
 }
 
 /**
@@ -136,13 +194,13 @@ function cliPath(context: ServerPluginActivationContext): string {
 }
 
 function runnerFor(context: ServerPluginActivationContext): CliRunner {
-	return async (args, signal) => {
+	return async (args, signal, timeoutMs = 20_000) => {
 		const answer = await context.execFile({
 			// The daemon runs Node itself; `process.execPath` is that same binary, so no PATH is assumed.
 			file: process.execPath,
 			args: [cliPath(context), ...args, "--agent-dir", agentDirOf(process.env)],
 			signal,
-			timeoutMs: 20_000,
+			timeoutMs,
 		});
 		if (answer.exitCode === null) throw new Error(answer.signal === null ? "the CLI ended without an exit code" : `the CLI was killed by ${answer.signal}`);
 		return { stdout: answer.stdout, stderr: answer.stderr, code: answer.exitCode ?? 0 };
@@ -170,22 +228,74 @@ export function operationsFor(run: CliRunner, agentDir: string = agentDirOf({}))
 			};
 			return { at: `${stamp("pi-accounts.json")}|${stamp("auth.json")}` };
 		},
+		// The charts: hourly and daily spend per account, and the allowance over the last week.
+		"accounts.history": async (): Promise<JsonValue> => {
+			// Only the last 8 MB of each log: the charts look back 7 days, and the gateway's ledger is
+			// never rotated. The activity and quota logs rotate to `.1`, read first so a rotation inside
+			// the window does not empty the chart.
+			const tail = async (path: string): Promise<string> => {
+				try {
+					const handle = await open(path, "r");
+					try {
+						const { size } = await handle.stat();
+						const length = Math.min(size, 8 * 1024 * 1024);
+						const buffer = Buffer.alloc(length);
+						await handle.read(buffer, 0, length, size - length);
+						const text = buffer.toString("utf8");
+						// A cut in the middle of a line would parse as junk; drop up to the first newline.
+						return length < size ? text.slice(text.indexOf("\n") + 1) : text;
+					} finally {
+						await handle.close();
+					}
+				} catch {
+					return "";
+				}
+			};
+			const both = async (file: string): Promise<string> => `${await tail(join(agentDir, `${file}.1`))}\n${await tail(join(agentDir, file))}`;
+			return historyOf(
+				{ activity: await both("pi-multi-account-activity.jsonl"), gateway: await tail(join(agentDir, "pi-multi-account-usage.jsonl")), quota: await both("pi-multi-account-quota.jsonl") },
+				Date.now(),
+			) as unknown as JsonValue;
+		},
 		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
 		"accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
+		// Every subscription at once (no provider), one provider's, or one account's.
 		"accounts.usage": async (input, { signal }): Promise<JsonValue> => {
-			const provider = providerOf(input);
-			const name = nameOf(input);
-			const { stdout, stderr, code } = await run(["usage", provider, name, "--json"], signal);
+			const provider = stringField(input, "provider") === undefined ? undefined : providerOf(input);
+			const name = provider === undefined || stringField(input, "name") === undefined ? undefined : nameOf(input);
+			const { stdout, stderr, code } = await run(["usage", ...(provider === undefined ? [] : [provider]), ...(name === undefined ? [] : [name]), "--json"], signal, USAGE_TIMEOUT_MS);
+			// Nothing to ask is an empty answer, not a failure: a key-only provider has no allowance.
+			if (code !== 0 && /no OAuth account/.test(stderr)) return [];
 			if (code !== 0) throw new Error(stderr.trim() || "usage could not be read");
 			return JSON.parse(stdout) as JsonValue;
 		},
 	};
 }
 
+/** How often the allowance is sampled while PI WEB runs, so the quota curve has points with the page closed. */
+export const SAMPLE_EVERY_MS = 15 * 60_000;
+let sampler: ReturnType<typeof setInterval> | undefined;
+
+/** One sampler per process: a re-activation replaces it instead of adding a second. */
+function startQuotaSampler(run: CliRunner): void {
+	if (sampler !== undefined) clearInterval(sampler);
+	sampler = setInterval(() => {
+		const controller = new AbortController();
+		// The CLI records each read itself. Unattended, it never renews a token: a rotation nobody asked
+		// for could revoke another install's, and a timed-out renewal could lose a rotated one.
+		void run(["usage", "--json", "--no-renew"], controller.signal, USAGE_TIMEOUT_MS).catch(() => undefined);
+	}, SAMPLE_EVERY_MS);
+	sampler.unref?.();
+}
+
 const plugin: PiWebServerPlugin = {
 	apiVersion: 1,
 	name: "Account manager",
-	activate: (context) => ({ operations: operationsFor(runnerFor(context), agentDirOf(process.env)) }),
+	activate: (context) => {
+		const run = runnerFor(context);
+		startQuotaSampler(run);
+		return { operations: operationsFor(run, agentDirOf(process.env)) };
+	},
 };
 
 export default plugin;

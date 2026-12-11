@@ -71,6 +71,7 @@ import {
 	markRunStarted,
 } from "./refresh.ts";
 import { createPoolRuntime, drainPoolNotices, isPoolProvider, lastPoolAccount } from "./pool.ts";
+import { activityLine, recordActivity, resolveAccount } from "./activity.ts";
 import { registerPoolCommands } from "./pool-commands.ts";
 import { activeAnthropicToken, isAnthropicProvider, stripRefusedBoundsInTools } from "./provider-schema.ts";import { readPools } from "./pools-store.ts";
 import { drainForeignChanges, formatForeignChange, storeObserver, summarizeForeignChanges } from "./store-watch.ts";
@@ -239,6 +240,33 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			if (notice.level === "info") continue;
 			ctx.ui.notify(notice.message, notice.level);
 		}
+	});
+
+	// One line per answered turn, attributed to the account that served it, for the Accounts page's charts.
+	pi.on("message_end", (event, ctx) => {
+		// The session's model names the alias or pool that was picked (`anthropic-work`); the message
+		// itself carries the canonical provider the alias delegated to, which loses the account.
+		const providerId = ctx.model?.provider ?? (event.message as { provider?: string }).provider;
+		if (!providerId || (event.message as { role?: string }).role !== "assistant") return;
+		// Read now, before any await: the pool's "last account" moves with the next request.
+		const servedBy = isPoolProvider(providerId) ? lastPoolAccount(providerId) : undefined;
+		void (async () => {
+			try {
+				const all = await store.readAsync();
+				const resolved = resolveAccount(providerId, {
+					accounts: (canonical) => {
+						const state = all.providers[canonical as keyof typeof all.providers];
+						return { names: Object.keys(state?.accounts ?? {}), active: state?.active };
+					},
+					poolAccount: () => servedBy,
+					isPool: (id) => isPoolProvider(id),
+				});
+				const line = activityLine(event.message, resolved);
+				if (line) await recordActivity(line);
+			} catch (error) {
+				logError("activity.record_failed", { detail: errorMessage(error) });
+			}
+		})();
 	});
 
 	pi.on("agent_end", (_event, ctx) => {

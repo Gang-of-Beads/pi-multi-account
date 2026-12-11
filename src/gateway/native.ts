@@ -23,6 +23,8 @@ export interface MeasuredUsage {
 	output: number;
 	tokens: number;
 	known: boolean;
+	/** The part of `input` read from cache; recorded apart so charts can leave it out. */
+	cacheRead?: number;
 	inputKnown?: boolean;
 	outputKnown?: boolean;
 }
@@ -36,7 +38,7 @@ export function measure(value: unknown): MeasuredUsage {
 	const valid = (v: unknown): boolean => typeof v === "number" && Number.isFinite(v) && v >= 0;
 	const inputKnown = valid(u.input_tokens ?? u.prompt_tokens);
 	const outputKnown = valid(u.output_tokens ?? u.completion_tokens);
-	return { input, output, tokens: n(u.total_tokens) || input + output, known: inputKnown && outputKnown, inputKnown, outputKnown };
+	return { input, output, tokens: n(u.total_tokens) || input + output, known: inputKnown && outputKnown, cacheRead: n(u.cache_read_input_tokens), inputKnown, outputKnown };
 }
 
 /** Inspect SSE without rewriting its bytes; a native protocol must keep opaque fields intact. */

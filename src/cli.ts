@@ -11,7 +11,9 @@ import { defineOwn, defineOwnMap, getOwnCredential } from "@narumitw/pi-accounts
 import { isDefaultPiLoginName } from "./names.ts";
 import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
 import { addProviderDef, readProviderDefs, removeProviderDef } from "./core/provider-defs.ts";
-import { readAccountUsage, USAGE_PROVIDERS, usageLines } from "./core/usage.ts";
+import { readAccountUsage, recordQuotaSamples, USAGE_PROVIDERS, usageLines } from "./core/usage.ts";
+import { patchedProviders } from "./adapters.ts";
+import { backgroundRefreshEnabled, refreshAccountCredential } from "./refresh.ts";
 import { readJson } from "./core/storage.ts";
 import { createCallerKey, revokeCallerKey, keysPath } from "./gateway/access.ts";
 import { startGateway } from "./gateway/server.ts";
@@ -42,11 +44,39 @@ const HELP = `pi-multi-account
   account activate <provider> <name>         Make one account active, or "default" for pi's own login
   account list [provider]                    List accounts; key profiles are marked
   account remove <provider> <name>           Forget one account
-  usage [provider] [account] [--json]        Remaining allowance of subscription accounts
+  usage [provider] [account] [--json] [--no-renew]  Remaining allowance of subscription accounts
 
 Shared data directory: Pi's agent dir, or --agent-dir <path>.
 The gateway never executes tools or starts an agent session.
 `;
+/**
+ * The token a usage read may send. A lapsed one is renewed first, under the per-account refresh lock
+ * the runtime also takes, so a machine nobody used for a day reads its allowance instead of answering
+ * "HTTP 401" for an account whose refresh token is fine. A failed renewal is reported as such and the
+ * dead token is not sent. Nothing is renewed when the caller says not to (`--no-renew`, the unattended
+ * sampler) or when this install opted out of refreshing (`PI_MULTI_ACCOUNT_BACKGROUND_REFRESH=0`):
+ * Anthropic rotates refresh tokens, and a second install renewing would revoke the first one's.
+ */
+export async function liveToken(
+	store: AccountStore,
+	provider: string,
+	name: string,
+	credential: { access: string; expires?: number; type: "oauth" },
+	renew: boolean,
+	adapter = patchedProviders().find((candidate) => candidate.id === provider),
+): Promise<{ token: string; renewal?: string }> {
+	if (!renew || !backgroundRefreshEnabled() || credential.expires === undefined || credential.expires > Date.now() + 60_000) return { token: credential.access };
+	if (adapter === undefined) return { token: credential.access };
+	try {
+		return { token: (await refreshAccountCredential(store, adapter, name, credential as never)).access };
+	} catch (error) {
+		// What the vendor says to a dead token varies (401, or 429 from Anthropic); the failed renewal
+		// is the fact that matters, so it is reported instead.
+		const detail = error instanceof Error ? error.message : String(error);
+		return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(detail) ? " (invalid_grant)" : ""}` };
+	}
+}
+
 export async function main(argv: string[]): Promise<void> {
 	const { values, positionals } = parseArgs({
 		args: argv,
@@ -57,6 +87,7 @@ export async function main(argv: string[]): Promise<void> {
 			"agent-dir": { type: "string" },
 			admin: { type: "boolean" },
 			json: { type: "boolean" },
+			"no-renew": { type: "boolean" },
 			help: { type: "boolean" },
 		},
 	});
@@ -69,19 +100,27 @@ export async function main(argv: string[]): Promise<void> {
 	}
 	if (command === "usage") {
 		const [only, account] = positionals.slice(1);
-		const state = readJson<{ providers: Record<string, { active?: string; accounts: Record<string, { type?: string; access?: string }> }> }>(
+		const state = readJson<{ providers: Record<string, { active?: string; accounts: Record<string, { type?: string; access?: string; expires?: number }> }> }>(
 			`${dir}/pi-accounts.json`,
 			{ providers: {} },
 		);
-		const targets: { provider: string; account: string; token: string }[] = [];
+		const store: AccountStore = new LocklessReadAccountStore();
+		const wanted: { provider: string; account: string; credential: never }[] = [];
 		for (const provider of only === undefined ? [...USAGE_PROVIDERS] : [only]) {
 			const accounts = state.providers[provider]?.accounts ?? {};
 			for (const [name, credential] of Object.entries(accounts))
 				if (credential.type === "oauth" && credential.access && (account === undefined || name === account))
-					targets.push({ provider, account: name, token: credential.access });
+					wanted.push({ provider, account: name, credential: credential as never });
 		}
+		// In parallel: renewals one after another could outlast the caller's patience and be killed mid-rotation.
+		const targets = await Promise.all(
+			wanted.map(async (target) => ({ provider: target.provider, account: target.account, ...(await liveToken(store, target.provider, target.account, target.credential, values["no-renew"] !== true)) })),
+		);
 		if (targets.length === 0) throw new Error(`no OAuth account to ask${only ? ` for ${only}` : ""}`);
-		const usages = await Promise.all(targets.map((t) => readAccountUsage(t.provider, t.account, t.token)));
+		const usages = await Promise.all(
+			targets.map(async (t) => (t.renewal === undefined ? readAccountUsage(t.provider, t.account, t.token) : { provider: t.provider, account: t.account, windows: [], error: t.renewal })),
+		);
+		await recordQuotaSamples(dir, usages);
 		if (values.json) process.stdout.write(`${JSON.stringify(usages, null, 2)}\n`);
 		else process.stdout.write(`${usageLines(usages).join("\n")}\n`);
 		return;

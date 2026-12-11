@@ -14,7 +14,13 @@ See the [gateway and v1 architecture guide](docs/gateway.md) for standalone oper
 
 ## Accounts page in PI WEB
 
-`/accounts` works in a terminal, and the same store is a **Go to** page in PI WEB while this package is installed there: every account per provider, with its kind, how long its credential lasts and the active one marked. Opening a row shows its own actions — switch to it, read its remaining allowance (subscription accounts), or forget it after a confirmation. pi's own login is the first row of every provider and says whether pi holds a credential for it; where no account exists it is the way back. Changes made elsewhere, by the `/accounts` command or another device, appear on an open page within a couple of seconds; nothing here needs a restart.
+`/accounts` works in a terminal, and the same store is a **Go to** page in PI WEB while this package is installed there. From top to bottom:
+
+- **Overview** — one line with the last 24 hours' tokens, turns and cost. Opened, it charts tokens per hour (or per day over 7 days) and breaks them down by account, model or provider. Turns are counted from 1.8.0 on: every answered turn in a pi session is logged with the account that actually served it (`pi-multi-account-activity.jsonl`), and gateway requests come from the gateway's own log.
+- **How requests are served** — each aggregate (an Anthropic pool) with its fallback order and which members can answer right now (`personal → work (limit reached)`, "1 of 2 usable"), each provider that only uses its active account, and each saved `pma/<route>`.
+- **Accounts per provider** — every stored account with its remaining allowance (read for all subscription accounts when the page opens, and on **Refresh usage**), its place in the fallback, and its health; an account on a spent window says whether overage still serves it. Opening a row shows a bar per quota window, the remaining share over the last 7 days, its own hourly use, and **Use** / **Remove** (removal asks first). pi's own login appears where it is a real way back; providers with nothing set up are named in one line.
+
+The allowance is sampled every 15 minutes while PI WEB runs (`pi-multi-account-quota.jsonl`), so the 7-day line has points with the page closed. Reading it renews a lapsed token first, so an idle machine shows its allowance rather than a false "needs sign-in"; a renewal that fails is reported as such. Changes made elsewhere — `/accounts`, another device — appear on an open page within a couple of seconds; nothing here needs a restart.
 
 Sign-in and re-sign-in stay in a session's `/accounts` (that is where the browser flow lives); the page lists, switches, removes and reports.
 

@@ -381,6 +381,7 @@ export async function startGateway(
 							output: final.usage.output,
 							tokens: final.usage.totalTokens,
 							known: Number.isFinite(final.usage.totalTokens) && final.usage.totalTokens > 0,
+							cacheRead: final.usage.cacheRead,
 						};
 						if (body.stream !== true) {
 							commit(false);
@@ -494,6 +495,7 @@ export async function startGateway(
 				input: measured.known ? measured.input : reservation,
 				output: measured.known ? measured.output : 0,
 				tokens: measured.known ? measured.tokens : reservation,
+				...(measured.known && measured.cacheRead !== undefined ? { cacheRead: measured.cacheRead } : {}),
 				estimated: !measured.known,
 				ms: Date.now() - started,
 			});

@@ -1,33 +1,51 @@
 import assert from "node:assert/strict";
 import { mock } from "node:test";
-import { accountsListModel, statusOf, viaWords, type AccountRow, type ProviderRows } from "../web/accountsList.ts";
-import plugin, { usageLine } from "../web/pi-web-plugin.ts";
+import {
+	accountsListModel,
+	statusFromUsage,
+	statusOf,
+	windowKind,
+	usageWords,
+	viaWords,
+	windowLabel,
+	type AccountRow,
+	type ListControls,
+	type ProviderRows,
+	type Routing,
+	type UsageView,
+} from "../web/accountsList.ts";
+import plugin, { usageViews } from "../web/pi-web-plugin.ts";
 
-/** The controls a page hands the model, with their calls recorded. */
-function controls() {
+type Button = { label: string; run: () => void; disabled?: boolean; tone?: string };
+
+/** The controls a page hands the model, with their calls recorded and the usage they report settable. */
+function controls(usage: Record<string, UsageView> = {}) {
 	const calls: string[] = [];
 	const busy = new Set<string>();
 	const open = new Set<string>();
-	return {
-		calls,
-		busy,
-		open,
-		value: {
-			activate: (provider: string, name: string) => calls.push(`activate ${provider} ${name}`),
-			remove: (provider: string, name: string) => calls.push(`remove ${provider} ${name}`),
-			usage: (provider: string, name: string) => calls.push(`usage ${provider} ${name}`),
-			note: (provider: string, name: string) => (provider === "anthropic" && name === "work" ? "seven_day: 40% left" : undefined),
-			busy: (key: string) => busy.has(key),
-			expanded: (key: string) => open.has(key),
-			toggle: (key: string) => { if (open.has(key)) open.delete(key); else open.add(key); },
-			// The host draws buttons; here they are just recorded so a test can press them.
-			buttons: (_key: string, items: readonly { label: string; run: () => void; disabled?: boolean }[]) => items,
-		},
+	const notes = new Map<string, string>();
+	const value: ListControls = {
+		activate: (provider, name) => { calls.push(`activate ${provider} ${name}`); },
+		remove: (provider, name) => { calls.push(`remove ${provider} ${name}`); },
+		refreshUsage: (provider) => { calls.push(`usage ${provider}`); },
+		usage: (provider, name) => usage[`${provider}/${name}`],
+		note: (provider, name) => notes.get(`${provider}/${name}`),
+		busy: (key) => busy.has(key),
+		expanded: (key) => open.has(key),
+		toggle: (key) => { if (open.has(key)) open.delete(key); else open.add(key); },
+		// The panel's buttons are what a test presses; the charts are drawn by the page, not the model.
+		body: (_key, _provider, _name, items) => items,
+		spendChart: () => "[chart]",
+		spendSummary: () => ({ window: "24 h", line: "2.1M tok · 142 turns · $14" }),
 	};
+	return { calls, busy, open, notes, value };
 }
 
 const account = (name: string, patch: Partial<AccountRow> = {}): AccountRow => ({ name, kind: "oauth", active: false, state: "ok", ...patch });
+const login = (patch: Partial<AccountRow> = {}): AccountRow => ({ name: "default", kind: "builtin", active: false, state: "builtin", ...patch });
 const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider: "anthropic", label: "Anthropic", active: null, accounts: [], ...patch });
+const buttonsOf = (row: { expansion?: { body: () => unknown } } | undefined): Button[] => (row?.expansion?.body() ?? []) as Button[];
+const group = (model: ReturnType<typeof accountsListModel>, id: string) => model.groups.find((candidate) => candidate.id === id);
 
 // Expiry is said in the reader's words, and never claims precision a token does not have.
 {
@@ -41,353 +59,506 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	console.log("ok: expiry wording follows the time left");
 }
 
-// The status colour is what the row leads with: problem before attention before good.
+// A vendor's window id becomes a few letters, by its length when the vendor gives one.
 {
-	const now = Date.now();
-	assert.deepEqual(statusOf(account("a", { state: "expired" })), { label: "token expired", tone: "attention" }, "a lapsed timestamp alone is not a sign-in");
-	assert.deepEqual(statusOf(account("a", { state: "expiring" })), { label: "expiring", tone: "attention" });
-	assert.deepEqual(statusOf(account("a")), { label: "ready", tone: "good" });
-	assert.equal(statusOf(account("a", { kind: "api_key", state: "key" })).tone, "neutral");
-	console.log("ok: the status tone follows the state");
+	assert.equal(windowLabel("five_hour"), "5h");
+	assert.equal(windowLabel("seven_day"), "7d");
+	assert.equal(windowLabel("seven_day_opus"), "7d opus");
+	assert.equal(windowLabel("weekly"), "week");
+	assert.equal(windowLabel("five_hour_or_week (168h)", 604_800), "week", "the length wins over an odd id");
+	assert.equal(windowLabel("mystery_window"), "mystery window");
+	console.log("ok: window ids read as short labels");
 }
 
-// Rows carry the actions in the order that matters: use an inactive account, read usage of an active one.
+// The allowance reads as shares left; a spent window says when it comes back.
+{
+	const now = Date.UTC(2026, 11, 10, 12, 0);
+	assert.equal(usageWords(now, undefined), undefined);
+	assert.equal(usageWords(now, { kind: "loading" }), "reading usage…");
+	assert.equal(usageWords(now, { kind: "failed", error: "HTTP 401" }), "usage: HTTP 401");
+	assert.equal(usageWords(now, { kind: "read", windows: [] }), "no allowance reported");
+	assert.equal(usageWords(now, { kind: "read", windows: [{ label: "5h", leftPercent: 60 }, { label: "7d", leftPercent: 12 }] }), "5h 60% left · 7d 12% left");
+	assert.equal(usageWords(now, { kind: "read", windows: [{ label: "week", leftPercent: 0, resetAt: now / 1000 + 3 * 86_400 }] }), "week 0% left, resets in 3 d");
+	console.log("ok: usage reads as shares left, with the reset of a spent window");
+}
+
+// The vendor's answer outranks the clock: a dead token, a rate limit, a spent window.
+{
+	assert.deepEqual(statusFromUsage({ kind: "failed", error: "HTTP 401" }), { label: "needs sign-in", tone: "problem" });
+	assert.deepEqual(statusFromUsage({ kind: "failed", error: "token renewal failed (invalid_grant)" }), { label: "needs sign-in", tone: "problem" });
+	assert.deepEqual(statusFromUsage({ kind: "failed", error: "HTTP 429" }), { label: "rate limited", tone: "attention" });
+	assert.equal(statusFromUsage({ kind: "failed", error: "network down" }), undefined, "an unexplained failure leaves the row's own status");
+	assert.deepEqual(statusFromUsage({ kind: "read", windows: [{ label: "week", leftPercent: 0 }] }), { label: "limit reached", tone: "attention" });
+	assert.equal(statusFromUsage({ kind: "read", windows: [{ label: "week", leftPercent: 3 }] }), undefined);
+	// Overage (Anthropic's extra usage, xAI's on-demand) and per-model caps are decided by the window's id.
+	const window = (id: string, leftPercent: number) => ({ label: windowLabel(id), leftPercent, kind: windowKind(id) });
+	assert.deepEqual(statusFromUsage({ kind: "read", windows: [window("weekly", 0), window("on_demand", 60)] }), { label: "on extra usage", tone: "attention" }, "xAI past its plan on on-demand still answers");
+	assert.equal(statusFromUsage({ kind: "read", windows: [window("weekly", 40), window("on_demand", 0)] }), undefined, "a spent on-demand cap alone does not stop the account");
+	assert.deepEqual(statusFromUsage({ kind: "read", windows: [window("seven_day", 0), window("extra_usage", 0)] }), { label: "limit reached", tone: "attention" });
+	assert.equal(statusFromUsage({ kind: "read", windows: [window("seven_day", 40), window("seven_day_opus", 0)] }), undefined, "a spent per-model cap leaves the account answering other models");
+	assert.deepEqual([windowKind("extra_usage"), windowKind("on_demand"), windowKind("seven_day_sonnet"), windowKind("five_hour")], ["overage", "overage", "model", "account"]);
+	assert.equal(statusFromUsage({ kind: "loading" }), undefined);
+	assert.deepEqual(statusOf(account("a", { state: "expired" })), { label: "token expired", tone: "attention" }, "a lapsed timestamp alone is not a sign-in");
+	assert.deepEqual(statusOf(account("a")), { label: "ready", tone: "good" });
+	assert.deepEqual(statusOf(account("k", { kind: "api_key", state: "key" })), { label: "API key", tone: "neutral" });
+	assert.deepEqual(statusOf(login({ signedIn: true })), { label: "pi login", tone: "neutral" });
+	assert.deepEqual(statusOf(login()), { label: "not signed in", tone: "attention" });
+	console.log("ok: what the vendor answered decides the status, else the record");
+}
+
+// How requests are served: the provider's own aggregate first, its order, and what it can fall back to.
+{
+	const routing: Routing = {
+		pools: [
+			{ name: "chain", provider: "anthropic", order: ["work", "personal"] },
+			{ name: "anthropic", provider: "anthropic", order: ["personal", "work", "personal-api"] },
+			{ name: "solo", provider: "anthropic", order: ["work"] },
+			{ name: "empty", provider: "anthropic", order: [] },
+		],
+		routes: [{ id: "daily", mode: "order", targets: ["anthropic@personal/claude", "openai-codex/gpt"] }],
+	};
+	const families = [
+		family({ active: "personal", accounts: [account("personal", { active: true }), account("work"), account("personal-api", { kind: "api_key", state: "key" })] }),
+		family({ provider: "openai-codex", label: "ChatGPT / Codex", active: "work", accounts: [account("work", { active: true })] }),
+		family({ provider: "xai", label: "xAI", active: null, accounts: [login({ active: true }), account("work")] }),
+	];
+	const rows = group(accountsListModel(families, Date.now(), controls().value, undefined, routing), "routing")!.rows;
+	assert.deepEqual(rows.map((row) => row.id), ["pool:anthropic", "pool:chain", "pool:solo", "pool:empty", "active:openai-codex", "active:xai", "route:daily"], "the provider's own aggregate leads");
+	assert.equal(rows[0]!.title, "anthropic/*");
+	assert.equal(rows[0]!.detail, "aggregate: personal → work → personal-api", "the fallback order, as the runtime tries it");
+	assert.deepEqual(rows[0]!.status, { label: "3 accounts, fails over", tone: "good" });
+	assert.deepEqual(rows[2]!.status, { label: "1 account, no fallback", tone: "attention" });
+	assert.deepEqual(rows[3]!.status, { label: "empty", tone: "problem" });
+	assert.match(rows[4]!.detail!, /^work only/, "without an aggregate the active account alone answers");
+	assert.match(rows[5]!.detail!, /^pi login \(not signed in\) only/, "and with none active, pi's own login does, saying it has no credential");
+	assert.equal(rows[6]!.title, "pma/daily");
+	assert.equal(rows[6]!.detail, "route, order: anthropic@personal/claude → openai-codex/gpt");
+	console.log("ok: routing shows each aggregate's fallback order, single-account providers and routes");
+}
+
+// The chain says which members can answer now: a spent window, a dead token, or overage still serving.
+{
+	const control = controls({
+		"anthropic/personal": { kind: "read", windows: [{ label: "7d", leftPercent: 45 }] },
+		"anthropic/work": { kind: "read", windows: [{ label: "7d", leftPercent: 0 }] },
+		"anthropic/spare": { kind: "read", windows: [{ label: "7d", leftPercent: 0 }, { label: "extra usage", leftPercent: 80, kind: "overage" }] },
+		"anthropic/dead": { kind: "failed", error: "HTTP 401" },
+		"openai-codex/work": { kind: "read", windows: [{ label: "week", leftPercent: 0 }] },
+	});
+	const families = [
+		family({ accounts: ["personal", "work", "spare", "dead"].map((name) => account(name, { active: name === "personal" })) }),
+		family({ provider: "openai-codex", label: "ChatGPT / Codex", accounts: [account("work", { active: true })] }),
+	];
+	const pools = (order: string[]): Routing => ({ pools: [{ name: "anthropic", provider: "anthropic", order }], routes: [] });
+	const chainOf = (order: string[]) => group(accountsListModel(families, Date.now(), control.value, undefined, pools(order)), "routing")!.rows[0]!;
+	const mixed = chainOf(["personal", "work", "spare", "dead"]);
+	assert.equal(mixed.detail, "aggregate: personal → work (limit reached) → spare (on extra usage) → dead (needs sign-in)");
+	assert.deepEqual(mixed.status, { label: "2 of 4 usable", tone: "attention" }, "overage still answers; a spent window and a dead token do not");
+	assert.deepEqual(chainOf(["work", "dead"]).status, { label: "none usable", tone: "problem" });
+	assert.deepEqual(chainOf(["personal", "spare"]).status, { label: "2 accounts, fails over", tone: "good" });
+	const codex = group(accountsListModel(families, Date.now(), control.value, undefined, pools(["personal"])), "routing")!.rows.find((row) => row.id === "active:openai-codex")!;
+	assert.match(codex.detail!, /^work \(limit reached\) only/, "a single-account provider says its one account is out");
+	assert.deepEqual(group(accountsListModel(families, Date.now(), control.value), "anthropic")!.rows.find((row) => row.title === "spare")!.status, { label: "on extra usage", tone: "attention" }, "the row and the chain say the same");
+	console.log("ok: the chain shows which members can answer now");
+}
+
+// A pool whose accounts could not be read is unknown, not broken; an unsigned pi login says so in its chain.
+{
+	const routing: Routing = { pools: [{ name: "anthropic", provider: "anthropic", order: [] }], routes: [] };
+	const failed = group(accountsListModel([family({ error: "account list anthropic failed" })], Date.now(), controls().value, undefined, routing), "routing")!.rows[0]!;
+	assert.deepEqual(failed.status, { label: "unknown", tone: "neutral" });
+	assert.equal(failed.detail, "aggregate: accounts could not be read (account list anthropic failed)");
+	const families = (signedIn: boolean) => [family({ provider: "xai", label: "xAI", accounts: [login({ active: true, signedIn }), account("work")] })];
+	const xai = (signedIn: boolean) => group(accountsListModel(families(signedIn), Date.now(), controls().value), "routing")!.rows[0]!.detail;
+	assert.match(xai(false)!, /^pi login \(not signed in\) only/, "the chain and the row agree the login is missing");
+	assert.match(xai(true)!, /^pi login only/);
+	console.log("ok: an unreadable pool is unknown; an unsigned login is named in its chain");
+}
+
+// An account row leads with what it has left, keeps its place in the fallback, and its own actions.
 {
 	const now = Date.now();
+	const control = controls({
+		"anthropic/personal": { kind: "read", windows: [{ label: "7d", leftPercent: 47 }] },
+		"anthropic/work": { kind: "failed", error: "token renewal failed (invalid_grant)" },
+	});
+	const routing: Routing = { pools: [{ name: "anthropic", provider: "anthropic", order: ["work", "personal", "personal-api"] }], routes: [] };
+	const model = accountsListModel(
+		[family({ active: "personal", accounts: [login(), account("personal", { active: true, expiresAt: now + 3_600_000 }), account("work", { state: "expired", expiresAt: now - 1000 }), account("personal-api", { kind: "api_key", state: "key", key: "5df0b499" })] })],
+		now,
+		control.value,
+		undefined,
+		routing,
+	);
+	const rows = group(model, "anthropic")!.rows;
+	assert.deepEqual(rows.map((row) => row.title), ["work", "personal (active)", "personal-api"], "rows follow the fallback order; an unsigned, inactive login has no row");
+	assert.equal(rows[1]!.detail, "2nd in fallback · 7d 47% left", "allowance first; a healthy token's clock adds nothing");
+	assert.deepEqual(rows[0]!.status, { label: "needs sign-in", tone: "problem" });
+	assert.equal(rows[0]!.detail, "1st in fallback · usage: token renewal failed (invalid_grant)", "a refused credential does not also say its clock lapsed");
+	assert.equal(rows[2]!.detail, "3rd in fallback · key 5df0b499");
+	// Use and Remove on every stored account; the active one's Use says so and is off.
+	assert.deepEqual(buttonsOf(rows[1]).map((b) => [b.label, b.disabled === true]), [["In use", true], ["Remove", false]]);
+	assert.deepEqual(buttonsOf(rows[0]).map((b) => [b.label, b.disabled === true]), [["Use", false], ["Remove", false]]);
+	buttonsOf(rows[0])[0]!.run();
+	buttonsOf(rows[2])[1]!.run();
+	assert.deepEqual(control.calls, ["activate anthropic work", "remove anthropic personal-api"]);
+	// The panel opens per row.
+	assert.equal(rows[0]!.expansion!.expanded, false);
+	rows[0]!.expansion!.onToggle();
+	assert.equal(control.open.has("anthropic/work"), true);
+	console.log("ok: an account row shows its allowance, fallback place and its own Use / Remove");
+}
+
+// The clock only speaks where nothing better is known; a busy row cannot be pressed twice.
+{
+	const now = Date.now();
+	const control = controls();
+	control.busy.add("anthropic/work");
+	const rows = group(accountsListModel([family({ accounts: [account("work", { state: "expiring", expiresAt: now + 5 * 60_000 }), account("spare", { expiresAt: now + 3 * 3_600_000 })] })], now, control.value), "anthropic")!.rows;
+	assert.deepEqual(rows[0]!.status, { label: "working…", tone: "neutral" });
+	assert.ok(buttonsOf(rows[0]).every((b) => b.disabled === true), "every button of a busy row is off");
+	assert.ok(buttonsOf(rows[0]).length > 0);
+	assert.equal(rows[1]!.detail, "token 3 h left", "no usage read yet: the token's clock is what is known");
+	assert.equal(rows.some((row) => /fallback/.test(row.detail ?? "")), false, "no aggregate, no fallback places");
+	console.log("ok: a busy row is off, and the clock fills in only without an allowance");
+}
+
+// pi's own login: a row where it is a real way back or in use, never a removal, a line where it is all there is.
+{
 	const control = controls();
 	const model = accountsListModel(
-		[family({ active: "work", accounts: [account("work", { active: true, expiresAt: now + 3_600_000 }), account("spare")] })],
-		now,
+		[
+			family({ accounts: [login({ signedIn: true }), account("work", { active: true })] }),
+			family({ provider: "xai", label: "xAI", accounts: [login({ active: true }), account("work")] }),
+			family({ provider: "github-copilot", label: "GitHub Copilot", accounts: [login({ signedIn: true, active: true })] }),
+			family({ provider: "meta", label: "Meta", accounts: [login({ active: true })] }),
+			family({ provider: "google-antigravity", label: "Google Antigravity (retired)", accounts: [login({ active: true })] }),
+		],
+		Date.now(),
 		control.value,
 	);
-	const rows = model.groups[0]!.rows;
-	assert.deepEqual(rows.map((row) => row.title), ["work (active)", "spare"]);
-	// Each row's own panel carries both, so neither has to be "won" by the other.
-	const buttonsOf = (index: number) => (rows[index]!.expansion!.body() as { label: string; disabled?: boolean; run: () => void }[]);
-	assert.deepEqual(buttonsOf(0).map((b) => b.label), ["Use", "Usage", "Remove"]);
-	assert.equal(buttonsOf(0)[0]!.disabled, true, "the active row cannot be used again");
-	assert.equal(buttonsOf(1)[0]!.disabled, undefined, "an inactive row can");
-	// Usage is read from an inactive account too: using it and reading it are independent.
-	buttonsOf(1)[1]!.run();
-	buttonsOf(1)[0]!.run();
-	buttonsOf(0)[1]!.run();
-	assert.deepEqual(control.calls, ["usage anthropic spare", "activate anthropic spare", "usage anthropic work"]);
-	// A key profile has no OAuth credential to ask, so no usage at all; only the builtin row lacks removal too.
-	const keyRow = accountsListModel([family({ accounts: [account("k", { kind: "api_key", state: "key" })] })], now, control.value);
-	assert.deepEqual((keyRow.groups[0]!.rows[0]!.expansion!.body() as { label: string }[]).map((b) => b.label), ["Use", "Remove"], "a key is used and removed, never asked for usage");
-	const builtin = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin" })] })], now, control.value);
-	assert.deepEqual((builtin.groups[0]!.rows[0]!.expansion!.body() as { label: string }[]).map((b) => b.label), ["Use"], "nothing to read or remove for the login");
-	// The panel really opens, and only for that row.
-	assert.equal(rows[0]!.expansion!.expanded, false, "a panel starts closed");
-	rows[0]!.expansion!.onToggle();
-	assert.equal(control.open.has("anthropic/work"), true, "the toggle opens that row");
-	const reopened = accountsListModel(
-		[family({ active: "work", accounts: [account("work", { active: true, expiresAt: now + 3_600_000 }), account("spare")] })],
-		now,
+	const anthropic = group(model, "anthropic")!.rows;
+	assert.equal(anthropic.at(-1)!.title, "pi login", "a signed-in login is a way back");
+	assert.deepEqual(buttonsOf(anthropic.at(-1)).map((b) => b.label), ["Use"], "nothing to remove for it");
+	buttonsOf(anthropic.at(-1))[0]!.run();
+	assert.deepEqual(control.calls, ["activate anthropic default"]);
+	const xai = group(model, "xai")!.rows;
+	assert.equal(xai.at(-1)!.title, "pi login (active)", "an unsigned login in use is shown, so the problem is visible");
+	assert.deepEqual(xai.at(-1)!.status, { label: "not signed in", tone: "attention" });
+	assert.deepEqual(group(model, "logins")!.rows.map((row) => row.title), ["GitHub Copilot"], "a provider with only pi's login is one line");
+	assert.equal(group(model, "meta"), undefined, "a provider with nothing has no group");
+	assert.deepEqual(model.notes![0], "Not set up: Meta.", "and is named once; a retired one is not");
+	console.log("ok: pi's login shows where it matters, the rest collapse to a line");
+}
+
+// A stored account that happens to be named "default" is not the login: it keeps its removal.
+{
+	const rows = group(accountsListModel([family({ accounts: [account("default"), login({ signedIn: true })] })], Date.now(), controls().value), "anthropic")!.rows;
+	assert.deepEqual(rows.map((row) => [row.title, buttonsOf(row).map((b) => b.label).join("+")]), [["default", "Use+Remove"], ["pi login", "Use"]]);
+	console.log("ok: the login is told apart by its kind, not its name");
+}
+
+// A group's heading refreshes its usage, and says so while it reads; a key-only provider has none.
+{
+	const control = controls({ "anthropic/work": { kind: "loading" } });
+	const model = accountsListModel(
+		[
+			family({ accounts: [account("work")] }),
+			family({ provider: "openai-codex", label: "ChatGPT / Codex", accounts: [account("work")] }),
+			family({ provider: "openrouter", label: "OpenRouter", accounts: [account("k", { kind: "api_key", state: "key" })] }),
+		],
+		Date.now(),
 		control.value,
 	);
-	assert.equal(reopened.groups[0]!.rows[0]!.expansion!.expanded, true, "the open state is read back");
-	assert.equal(reopened.groups[0]!.rows[1]!.expansion!.expanded, false, "another row stays closed");
-	console.log("ok: every row opens a panel with its own independent actions");
+	assert.deepEqual(group(model, "anthropic")!.headingAction, { ...group(model, "anthropic")!.headingAction!, label: "Reading…", disabled: true });
+	group(model, "openai-codex")!.headingAction!.run();
+	assert.deepEqual(control.calls, ["usage openai-codex"]);
+	assert.equal(group(model, "openrouter")!.headingAction, undefined);
+	console.log("ok: Refresh usage per provider, off while it reads");
 }
 
-// A busy row says so and cannot be pressed twice.
+// Usage is one closed overview line at the top; the chart and its breakdowns are a press away.
 {
-	const now = Date.now();
 	const control = controls();
-	control.busy.add("anthropic/spare");
-	const model = accountsListModel([family({ accounts: [account("spare")] })], now, control.value);
-	const row = model.groups[0]!.rows[0]!;
-	assert.deepEqual(row.status, { label: "working…", tone: "neutral" });
-	assert.equal((row.expansion!.body() as { disabled?: boolean }[]).every((b) => b.disabled === true), true);
-	console.log("ok: a busy account reads as working and is not pressable");
-}
-
-// The group's removal names the active account, and the kept note is shown on its row.
-{
-	const now = Date.now();
-	const control = controls();
-	const model = accountsListModel([family({ active: "work", accounts: [account("work", { active: true }), account("other")] })], now, control.value);
-	const labelsOf = (index: number) => (model.groups[0]!.rows[index]!.expansion!.body() as { label: string; run: () => void }[]).map((b) => b.label);
-	assert.deepEqual(labelsOf(0), ["Use", "Usage", "Remove"], "the active row has its own removal too");
-	assert.deepEqual(labelsOf(1), ["Use", "Usage", "Remove"]);
-	(model.groups[0]!.rows[1]!.expansion!.body() as { label: string; run: () => void }[])[2]!.run();
-	assert.deepEqual(control.calls, ["remove anthropic other"]);
-	assert.match(model.groups[0]!.rows[0]!.detail ?? "", /seven_day: 40% left/, "a kept usage answer stays on the row");
-	console.log("ok: every account has a removal and a kept usage note stays on its row");
+	const model = accountsListModel([family({ accounts: [account("work")] })], Date.now(), control.value, undefined, { pools: [{ name: "anthropic", provider: "anthropic", order: ["work"] }], routes: [] });
+	assert.deepEqual(model.groups.map((g) => g.id), ["usage", "routing", "anthropic"], "overview, then how requests are served, then the accounts");
+	const usage = model.groups[0]!.rows[0]!;
+	assert.equal(usage.title, "Usage · 24 h");
+	assert.equal(usage.value, "2.1M tok · 142 turns · $14");
+	assert.equal(usage.expansion!.expanded, false, "closed until asked for");
+	assert.equal(usage.expansion!.body(), "[chart]");
+	const reading = accountsListModel([family({ accounts: [account("work")] })], Date.now(), { ...control.value, spendSummary: () => undefined });
+	assert.deepEqual([reading.groups[0]!.rows[0]!.title, reading.groups[0]!.rows[0]!.value], ["Usage", "reading…"]);
+	assert.equal(accountsListModel([family({ accounts: [login()] })], Date.now(), control.value).groups.find((g) => g.id === "usage"), undefined, "nothing stored, nothing to chart");
+	console.log("ok: usage is a closed overview line that opens to its chart");
 }
 
 // A provider the daemon could not read keeps its name, says why, and does not stop the others.
 {
-	const model = accountsListModel([family({ error: "store unreadable" }), { provider: "xai", label: "xAI", active: null, accounts: [account("p")] }], Date.now(), controls().value);
-	assert.match(model.groups[0]!.heading ?? "", /store unreadable/);
-	assert.equal(model.groups[1]!.rows.length, 1);
+	const model = accountsListModel([family({ error: "account list anthropic failed" }), family({ provider: "xai", label: "xAI", accounts: [account("work")] })], Date.now(), controls().value);
+	assert.equal(group(model, "anthropic")!.heading, "Anthropic (account list anthropic failed)");
+	assert.equal(group(model, "xai")!.rows.length, 1);
 	console.log("ok: a refused provider is said in its heading");
 }
 
-// With nothing stored the page says where accounts come from.
+// The read state is the host's own words: reading, failed, or the way out of an empty page.
 {
-	// Only the login row: the page says where a real account comes from.
-	const empty = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin" })] })], Date.now(), controls().value);
-	assert.match(empty.notes![0]!, /No accounts on this machine yet.*\/accounts/);
-	// A stored account: the page explains what it can do instead.
-	const filled = accountsListModel([family({ accounts: [account("work")] })], Date.now(), controls().value);
-	assert.match(filled.notes![0]!, /lists, switches and removes/);
-	console.log("ok: an empty page points at /accounts, a filled one explains the page");
+	const empty = accountsListModel([family({ accounts: [login()] })], Date.now(), controls().value);
+	assert.equal(empty.read, "ready");
+	assert.match(empty.notes!.at(-1)!, /No accounts on this machine yet.*\/accounts/);
+	assert.match(accountsListModel([family({ accounts: [account("w")] })], Date.now(), controls().value).notes!.at(-1)!, /Open a row/);
+	assert.equal(accountsListModel([], Date.now(), controls().value, { reading: true, failed: false }).read, "reading");
+	assert.equal(accountsListModel([], Date.now(), controls().value, { reading: false, failed: true }).read, "failed");
+	console.log("ok: reading, failed and empty are told apart");
 }
 
-// The usage answer the daemon hands over is the CLI's own array; the line reads its first record's
-// windows, so the two halves agree on one shape.
+// The CLI's usage records become the page's views, keyed by account.
 {
-	const line = usageLine([{ provider: "anthropic", account: "personal", windows: [{ id: "seven_day", usedPercent: 10, resetAt: 1796922000 }] }]);
-	assert.match(line, /^seven_day: 90% left, resets /);
-	assert.equal(usageLine([]), "no allowance reported");
-	assert.equal(usageLine([{ provider: "x", account: "y", windows: [] }]), "no allowance reported");
-	assert.equal(usageLine([{ provider: "x", account: "y", windows: [], error: "HTTP 401" }]), "usage failed: HTTP 401");
-	console.log("ok: a usage answer becomes one line per window");
+	const views = usageViews([
+		{ provider: "anthropic", account: "work", plan: "max", windows: [{ id: "seven_day", usedPercent: 53.4, resetAt: 1_800_000_000 }, { id: "bad" }] },
+		{ provider: "openai-codex", account: "work", windows: [{ id: "five_hour_or_week (168h)", usedPercent: 100, windowSeconds: 604_800 }] },
+		{ provider: "anthropic", account: "dead", windows: [], error: "HTTP 401" },
+		{ account: "nameless" },
+	]);
+	assert.deepEqual(views.get("anthropic/work"), { kind: "read", plan: "max", windows: [{ label: "7d", leftPercent: 47, resetAt: 1_800_000_000, kind: "account" }] });
+	assert.deepEqual(views.get("openai-codex/work"), { kind: "read", windows: [{ label: "week", leftPercent: 0, kind: "account" }] });
+	assert.deepEqual(views.get("anthropic/dead"), { kind: "failed", error: "HTTP 401" });
+	assert.equal(views.size, 3);
+	assert.equal(usageViews("nope").size, 0);
+	console.log("ok: usage records become per-account views");
 }
 
-// A first list that fails says why and is read once, not on every draw; only Try again reads again.
-{
-	const calls: string[] = [];
-	let clickable: unknown[] = [];
+/** A page wired to a fake daemon; `render` returns the flat text a test can read. */
+function harness(daemon: (operation: string, input?: unknown) => Promise<unknown>, ui: Record<string, unknown> = {}) {
+	const clickable: unknown[] = [];
+	const ops: [string, unknown][] = [];
+	let renders = 0;
 	const tag = (strings: TemplateStringsArray, ...values: unknown[]): string =>
-		strings.reduce((out, part, index) => `${out}${part}${index < values.length ? String(values[index]) : ""}`, "");
-	const page = plugin
-		.activate({
-			html: (strings: TemplateStringsArray, ...values: unknown[]) => {
-				clickable.push(...values);
-				return tag(strings, ...values);
+		strings.reduce((out, part, index) => `${out}${part}${index < values.length ? (Array.isArray(values[index]) ? (values[index] as unknown[]).join("") : String(values[index])) : ""}`, "");
+	const activated = plugin.activate({
+		html: (strings: TemplateStringsArray, ...values: unknown[]) => {
+			clickable.push(...values);
+			return tag(strings, ...values);
+		},
+		svg: tag,
+		callOperation: async (operation: string, input?: unknown) => {
+			ops.push([operation, input]);
+			return daemon(operation, input);
+		},
+		ui: {
+			renderList: (model: { read: string; words: Record<string, string>; groups: { headingAction?: unknown; rows: { title: string; status?: { label: string }; value?: string; detail?: string; expansion?: { body: () => unknown } }[] }[] }): string => {
+				const rows = model.groups.flatMap((g) => g.rows);
+				clickable.push(...model.groups.flatMap((g) => (g.headingAction === undefined ? [] : [g.headingAction])));
+				clickable.push(...rows);
+				// The host draws a panel only when its row is open; every body is built so press() can find its buttons.
+				const bodies = rows.map((row) => row.expansion?.body());
+				return `${model.words[model.read] ?? ""}${rows.map((row, index) => `${row.title} ${row.status?.label ?? row.value ?? ""}${row.detail === undefined ? "" : ` ${row.detail}`}${(row.expansion as { expanded?: boolean } | undefined)?.expanded === true ? ` {${String(bodies[index])}}` : ""}`).join(" | ")}`;
 			},
-			svg: tag,
-			callOperation: async (): Promise<never> => {
-				calls.push("list");
-				throw new Error("connection refused");
+			renderButton: (button: { label: string; run: () => void }): string => {
+				clickable.push(button);
+				return `[${button.label}]`;
 			},
-			ui: {
-				// The read state is drawn as its word, so the test reads what the host would show.
-				renderList: (model: { read: "reading" | "ready" | "failed"; words: Record<string, string> }): string => `${model.words[model.read] ?? ""}[list]`,
-				renderButton: (): string => "[button]",
-			},
-			host: { requestRender: (): void => {} },
-		} as never)
-		.contributions.globalPanels[0] as unknown as { render: (context: unknown) => string };
-	const context = { host: { requestRender: (): void => {} } };
-	const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
-	assert.match(page.render(context), /Reading the accounts…/);
-	await settled();
-	assert.equal(calls.length, 1, "a failed list is read once, not on every draw");
-	const failed = page.render(context);
-	assert.match(failed, /The accounts could not be read/, "the failure is drawn by the host's own word");
-	assert.match(failed, /connection refused/, "the reason a failed list is shown");
-	assert.match(failed, /Try again/);
-	(clickable.filter((value) => typeof value === "function").at(-1) as () => void)();
-	assert.match(page.render(context), /Reading the accounts…/, "the press reads the list again");
-	await settled();
-	assert.equal(calls.length, 2, "only the press reads the list again");
-	assert.match(page.render(context), /connection refused/);
-	console.log("ok: a failed first list is said once and the press reads again");
-	// A host that can list but not draw a row button would show the rows and no controls at all.
-	const oldHost = plugin
-		// eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-		.activate as unknown as (input: unknown) => { contributions: { globalPanels: { render: (context: unknown) => string }[] } };
-	const old = oldHost({ html: tag, svg: tag, callOperation: async (): Promise<never> => { throw new Error("x"); }, ui: { renderList: (): string => "[list]" }, host: { requestRender: (): void => {} } });
-	assert.match(old.contributions.globalPanels[0]!.render(context), /needs a newer PI WEB/);
-}
-
-// A usage answer describes one credential; switching away makes it stale, so it must not survive.
-{
-	let clickable: unknown[] = [];
-	const ops: string[] = [];
-	let failing = false;
-	let active = "a";
-	const tag = (strings: TemplateStringsArray, ...values: unknown[]): string =>
-		strings.reduce((out, part, index) => `${out}${part}${index < values.length ? String(values[index]) : ""}`, "");
-	// w is listed first and is not the one in use, so the first matching "Use" is its row.
-	const list = () => ({ families: [{ provider: "anthropic", label: "Anthropic", active, accounts: [
-		{ name: "w", kind: "oauth", state: "ready", expiresAt: Date.now() + 3_600_000, active: active === "w" },
-		{ name: "a", kind: "oauth", state: "ready", expiresAt: Date.now() + 3_600_000, active: active === "a" },
-	] }] });
-	const page = plugin
-		.activate({
-			html: (strings: TemplateStringsArray, ...values: unknown[]) => {
-				clickable.push(...values);
-				return tag(strings, ...values);
-			},
-			svg: tag,
-			callOperation: async (operation: string, input?: unknown): Promise<unknown> => {
-				ops.push(operation);
-				if (operation === "accounts.list") return list();
-				if (operation === "accounts.usage") return [{ provider: "anthropic", account: "w", windows: [], error: "HTTP 401" }];
-				if (operation === "accounts.activate") {
-					if (failing) throw new Error("switch refused");
-					active = (input as { name: string }).name;
-				}
-				return "";
-			},
-			ui: {
-				renderList: (model: { groups: { rows: { title: string; status?: { label: string }; detail?: string; expansion?: { body: () => unknown } }[] }[] }): string => {
-					const rows = model.groups.flatMap((group) => group.rows);
-					clickable.push(...rows);
-					// The host draws the panel only when a row is open; here they all are, so press() sees them.
-					for (const row of rows) row.expansion?.body();
-					// The model is drawn flat here, so the assertions can read the row's words back.
-					return rows.map((row) => `${row.title} ${row.status?.label ?? ""}${row.detail === undefined ? "" : ` ${row.detail}`}`).join(" | ");
-				},
-				renderButton: (button: { label: string; run: () => void }): string => {
-					clickable.push(button);
-					return `[${button.label}]`;
-				},
-			},
-			host: { requestRender: (): void => {} },
-		} as never)
-		.contributions.globalPanels[0] as unknown as { render: (context: unknown) => string };
-	const context = { host: { requestRender: (): void => {} } };
-	const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
-	const press = (label: string): void => {
-		const button = clickable.filter((value): value is { label: string; run: () => void } => typeof value === "object" && value !== null && "label" in value).find((value) => value.label === label);
-		if (button === undefined) throw new Error(`no ${label} button`);
-		button.run();
+			...ui,
+		},
+		host: { requestRender: (): void => { renders++; } },
+	} as never) as unknown as { contributions: { globalPanels: { render: (context: unknown) => string }[] }; dispose?: () => void };
+	const page = activated.contributions.globalPanels[0]!;
+	const context = { host: { requestRender: (): void => { renders++; } } };
+	return {
+		ops,
+		renders: () => renders,
+		render: () => page.render(context),
+		dispose: () => activated.dispose?.(),
+		press: (label: string, nth = 0): void => {
+			const matches = clickable.filter((value): value is { label: string; run: () => void } => typeof value === "object" && value !== null && "label" in value && (value as { label: unknown }).label === label);
+			const button = matches.at(nth === -1 ? -1 : nth);
+			if (button === undefined) throw new Error(`no ${label} button`);
+			button.run();
+		},
+		openRow: (title: string): void => {
+			const row = clickable.find((value): value is { title: string; expansion: { onToggle: () => void } } => typeof value === "object" && value !== null && (value as { title?: unknown }).title === title);
+			if (row === undefined) throw new Error(`no ${title} row`);
+			row.expansion.onToggle();
+		},
+		clickFunction: (): void => { (clickable.filter((value) => typeof value === "function").at(-1) as () => void)(); },
 	};
-	page.render(context);
+}
+const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
+
+// A first list that fails says why and is read once; Try again reads again. An old host says it is old.
+{
+	let lists = 0;
+	const page = harness(async () => { lists++; throw new Error("connection refused"); });
+	assert.match(page.render(), /Reading the accounts…/);
 	await settled();
-	const ready = page.render(context);
-	assert.match(ready, /a \(active\)/, "w is the one that is not in use");
-	press("Usage");
+	assert.equal(lists, 1, "a failed list is read once, not on every draw");
+	const failed = page.render();
+	assert.match(failed, /The accounts could not be read/);
+	assert.match(failed, /connection refused/);
+	assert.match(failed, /Try again/);
+	page.clickFunction();
 	await settled();
-	assert.match(page.render(context), /w needs sign-in/, "the answer shows on the row it describes");
-	// A refused switch is said on the row; the answer is gone either way, so it cannot outrank the row.
-	// w is not active yet, so its Use is a real press; a failure leaves the row where it was.
-	failing = true;
-	press("Use");
-	await settled();
-	const refused = page.render(context);
-	assert.equal(ops.filter((op) => op === "accounts.activate").length, 1, "the press really asked for the switch");
-	assert.match(refused, /w ready[^|]*switch refused/, "the refusal is said on that row, not on the page");
-	assert.match(refused, /a \(active\)/, "the refused switch leaves the active account alone");
-	assert.doesNotMatch(refused, /needs sign-in/, "the answer is gone even though the switch failed");
-	failing = false;
-	// w is still not active, so the same press works the second time.
-	press("Use");
-	await settled();
-	const after = page.render(context);
-	assert.equal(ops.filter((op) => op === "accounts.activate").length, 2, "the second press really asked for the switch");
-	assert.match(after, /w \(active\)/, "the switch landed");
-	assert.match(after, /a ready/, "the other account is no longer the active one");
-	assert.doesNotMatch(after, /needs sign-in/, "the old answer is gone");
-	assert.doesNotMatch(after, /switch refused/, "and the refusal does not outlive the switch that succeeded");
-	console.log("ok: a stale usage answer does not outlive the credential it described");
+	assert.equal(lists, 2, "only the press reads again");
+	page.dispose();
+	const old = harness(async () => ({}), { renderButton: undefined });
+	assert.match(old.render(), /needs a newer PI WEB/);
+	console.log("ok: a failed first list is said once and Try again reads again; an old host is told");
 }
 
-// The page watches the store's fingerprint: a change elsewhere re-reads once, no change does not.
+// Once the accounts are in, every allowance is read in one call and the history once; each row shows its own.
+{
+	const page = harness(async (operation) => {
+		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", active: "w", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }, { name: "x", kind: "oauth", state: "ok" }] }], routing: { pools: [{ name: "anthropic", provider: "anthropic", order: ["w", "x"] }], routes: [] } };
+		if (operation === "accounts.usage") return [{ provider: "anthropic", account: "w", windows: [{ id: "seven_day", usedPercent: 25 }] }];
+		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], quota: {} };
+		return {};
+	});
+	page.render();
+	await settled();
+	await settled();
+	const text = page.render();
+	assert.deepEqual(page.ops.map(([operation]) => operation).filter((operation) => operation !== "accounts.revision").slice(0, 3).sort(), ["accounts.history", "accounts.list", "accounts.usage"]);
+	assert.deepEqual(page.ops.find(([operation]) => operation === "accounts.usage")![1], {}, "one call for every account");
+	assert.match(text, /anthropic\/\* 2 accounts, fails over aggregate: w → x/);
+	assert.match(text, /Usage · 24 h/, "the overview line is there once the history is read");
+	assert.match(text, /w \(active\) ready 1st in fallback · 7d 75% left/);
+	assert.match(text, /x ready 2nd in fallback · usage: not reported/, "an account the answer skipped says so");
+	page.press("Refresh usage");
+	await settled();
+	assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], { provider: "anthropic" });
+	page.dispose();
+	console.log("ok: allowances are read once for all, then per provider on Refresh usage");
+}
+
+// A failed usage read lands on every row it was for, not on the page.
+{
+	const page = harness(async (operation) => {
+		if (operation === "accounts.list") return { families: [{ provider: "xai", label: "xAI", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }] };
+		if (operation === "accounts.usage") throw new Error("the CLI was killed by SIGTERM");
+		return { now: Date.now(), hours: [], days: [], quota: {} };
+	});
+	page.render();
+	await settled();
+	await settled();
+	assert.match(page.render(), /w \(active\) ready usage: the CLI was killed by SIGTERM/);
+	page.dispose();
+	console.log("ok: a failed usage read is said on its rows");
+}
+
+// A refused switch is said on that row and leaves the active account alone; a removal asks first.
+{
+	let active = "a";
+	let failing = true;
+	const removed: string[] = [];
+	let confirmAnswer = false;
+	const page = harness(
+		async (operation, input) => {
+			if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", active, accounts: ["w", "a"].map((name) => ({ name, kind: "api_key", state: "key", active: active === name })) }] };
+			if (operation === "accounts.activate") {
+				if (failing) throw new Error("switch refused");
+				active = (input as { name: string }).name;
+			}
+			if (operation === "accounts.remove") removed.push((input as { name: string }).name);
+			return [];
+		},
+		{ confirm: async () => confirmAnswer },
+	);
+	page.render();
+	await settled();
+	page.render();
+	page.press("Use");
+	await settled();
+	const refused = page.render();
+	assert.match(refused, /w API key[^|]*switch refused/, "the refusal is on the row it was for");
+	assert.match(refused, /a \(active\)/);
+	failing = false;
+	page.press("Use");
+	await settled();
+	const after = page.render();
+	assert.match(after, /w \(active\)/, "the switch landed");
+	assert.doesNotMatch(after, /switch refused/, "and the refusal is gone");
+	page.press("Remove", -1);
+	await settled();
+	assert.deepEqual(removed, [], "a cancelled confirmation removes nothing");
+	confirmAnswer = true;
+	page.press("Remove", -1);
+	await settled();
+	assert.equal(removed.length, 1, "a confirmed one removes");
+	assert.match(page.render(), /removed /);
+	page.dispose();
+	console.log("ok: a refused switch stays on its row; removal asks first");
+}
+
+// The store watch seeds, re-reads on a move, refreshes the charts each minute, and stops when disposed.
 {
 	mock.timers.enable({ apis: ["setInterval"] });
 	try {
 		let revision = "1";
-		let reads = 0;
-		let renders = 0;
-		const tag = (strings: TemplateStringsArray, ...values: unknown[]): string =>
-			strings.reduce((out, part, index) => `${out}${part}${index < values.length ? String(values[index]) : ""}`, "");
-		const activated = plugin.activate({
-				html: (strings: TemplateStringsArray, ...values: unknown[]) => tag(strings, ...values),
-				svg: tag,
-				callOperation: async (operation: string): Promise<unknown> => {
-					if (operation === "accounts.list") { reads++; return { families: [] }; }
-					if (operation === "accounts.revision") return { at: revision };
-					return "";
-				},
-				ui: { renderList: (): string => "[list]", renderButton: (): string => "[button]" },
-				host: { requestRender: (): void => { renders++; } },
-			} as never) as { contributions: { globalPanels: { render: (context: unknown) => string }[] }; dispose?: () => void };
-		const page = activated.contributions.globalPanels[0]!;
-		const context = { host: { requestRender: (): void => { renders++; } } };
-		page.render(context);
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		const afterFirst = reads;
-		page.render(context);
-		mock.timers.tick(2000); // seeds: the first known fingerprint alone reads nothing more
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		assert.equal(reads, afterFirst, "the first tick only seeds");
-		page.render(context);
-		mock.timers.tick(2000); // unchanged
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		assert.equal(reads, afterFirst, "no move, no read");
-		revision = "2";
-		const rendersBefore = renders;
-		page.render(context);
-		mock.timers.tick(2000); // moved
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		assert.equal(reads, afterFirst + 1, "a move re-reads exactly once");
-		assert.ok(renders > rendersBefore, "and redraws");
-		activated.dispose?.();
-		revision = "3";
+		const page = harness(async (operation) => {
+			if (operation === "accounts.revision") return { at: revision };
+			if (operation === "accounts.list") return { families: [] };
+			if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], quota: {} };
+			return [];
+		});
+		const count = (operation: string): number => page.ops.filter(([op]) => op === operation).length;
+		page.render();
+		await settled();
+		const lists = count("accounts.list");
 		mock.timers.tick(2000);
-		await new Promise((resolve) => setTimeout(resolve, 5));
-		assert.equal(reads, afterFirst + 1, "a disposed page stops asking");
-		console.log("ok: the store watch seeds, re-reads on a move, and stops when disposed");
+		await settled();
+		assert.equal(count("accounts.list"), lists, "the first tick only seeds");
+		mock.timers.tick(2000);
+		await settled();
+		assert.equal(count("accounts.list"), lists, "no move, no read");
+		revision = "2";
+		mock.timers.tick(2000);
+		await settled();
+		assert.equal(count("accounts.list"), lists + 1, "a move re-reads exactly once");
+		const histories = count("accounts.history");
+		mock.timers.tick(2000 * 27);
+		await settled();
+		assert.equal(count("accounts.history"), histories + 1, "the charts re-read once a minute");
+		page.dispose();
+		revision = "3";
+		mock.timers.tick(2000 * 30);
+		await settled();
+		assert.equal(count("accounts.list"), lists + 1, "a disposed page stops asking");
+		console.log("ok: the store watch seeds, re-reads on a move, refreshes charts, and stops when disposed");
 	} finally {
 		mock.timers.reset();
 	}
 }
 
-// pi's own login is a row: the way back from an account, with no removal of its own.
+// The overview opens to a chart and a table; its switches change the window and the breakdown.
 {
 	const now = Date.now();
-	const control = controls();
-	const model = accountsListModel([family({ active: "work", accounts: [account("default", { kind: "builtin", state: "builtin" }), account("work", { active: true })] })], now, control.value);
-	const [builtinRow] = model.groups[0]!.rows;
-	// The status says whether pi holds a credential; the row and its Use are there either way.
-	assert.deepEqual(builtinRow!.status, { label: "not signed in", tone: "attention" });
-	const signedControl = controls();
-	const signedIn = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin", signedIn: true })] })], now, signedControl.value);
-	const signedRow = signedIn.groups[0]!.rows[0]!;
-	assert.equal(signedIn.groups[0]!.rows.length, 1, "the signed-in login is still one row");
-	assert.deepEqual(signedRow.status, { label: "pi login", tone: "neutral" });
-	const signedButtons = signedRow.expansion!.body() as { label: string; run: () => void }[];
-	assert.deepEqual(signedButtons.map((b) => b.label), ["Use"], "a signed-in login is a usable way back");
-	signedButtons[0]!.run();
-	assert.deepEqual(signedControl.calls, ["activate anthropic default"]);
-	const builtinButtons = builtinRow!.expansion!.body() as { label: string; run: () => void }[];
-	assert.deepEqual(builtinButtons.map((b) => b.label), ["Use"], "nothing to read or remove for the login");
-	builtinButtons[0]!.run();
-	assert.deepEqual(control.calls, ["activate anthropic default"]);
-	// Active as the default: the button is there but disabled, and the row stays.
-	const activeDefault = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin", active: true })] })], now, control.value);
-	assert.equal((activeDefault.groups[0]!.rows[0]!.expansion!.body() as { disabled?: boolean }[])[0]!.disabled, true);
-	assert.equal(activeDefault.groups[0]!.rows.length, 1, "the row stays");
-	console.log("ok: pi's own login is a row that can be switched back to");
-}
-
-// A stored account that happens to be called "default" is not the builtin row: it still needs a
-// removal, so the filter must key off the kind, not the name.
-{
-	const now = Date.now();
-	const model = accountsListModel(
-		[family({ accounts: [account("default", { kind: "builtin", state: "builtin" }), account("default-2"), account("Default")] })],
-		now,
-		controls().value,
-	);
-	const removals = (group: typeof model.groups[number]) => group.rows.map((row) => (row.expansion!.body() as { label: string }[]).map((b) => b.label));
-	assert.deepEqual(removals(model.groups[0]!), [["Use"], ["Use", "Usage", "Remove"], ["Use", "Usage", "Remove"]], "the builtin row is told apart by its kind");
-	// Even a row that is merely named "default" keeps its removal.
-	const named = accountsListModel([family({ accounts: [account("default", { kind: "oauth" })] })], now, controls().value);
-	assert.deepEqual(removals(named.groups[0]!), [["Use", "Usage", "Remove"]]);
-	console.log("ok: a stored account called default keeps its removal");
-}
-
-// What the credential answered beats the clock: a rate-limited account is not a sign-in, a 401 is.
-{
-	const now = Date.now();
-	const control = controls();
-	const limited = accountsListModel([family({ accounts: [account("w", { state: "expired" })] })], now, { ...control.value, note: () => "usage failed: HTTP 429" });
-	assert.deepEqual(limited.groups[0]!.rows[0]!.status, { label: "rate limited", tone: "attention" });
-	assert.equal(limited.groups[0]!.rows[0]!.detail, "HTTP 429", "the detail cites the code, not the whole sentence");
-	const refused = accountsListModel([family({ accounts: [account("w")] })], now, { ...control.value, note: () => "usage failed: HTTP 401" });
-	assert.deepEqual(refused.groups[0]!.rows[0]!.status, { label: "needs sign-in", tone: "problem" });
-	assert.equal(refused.groups[0]!.rows[0]!.detail, "HTTP 401");
-	const revoked = accountsListModel([family({ accounts: [account("w")] })], now, { ...control.value, note: () => 'usage failed: {"error":"invalid_grant"}' });
-	assert.equal(revoked.groups[0]!.rows[0]!.detail, "invalid_grant");
-	assert.deepEqual(revoked.groups[0]!.rows[0]!.status, { label: "needs sign-in", tone: "problem" });
-	assert.deepEqual(revoked.groups[0]!.rows[0]!.status, { label: "needs sign-in", tone: "problem" });
-	console.log("ok: a 429 reads as rate limited, a 401 as a sign-in, both over the clock");
+	const spend = (tokens: number) => ({ tokens, cacheRead: 0, cost: 0.5, turns: 1 });
+	const hours = Array.from({ length: 24 }, (_, index) => ({ start: now - (23 - index) * 3_600_000, accounts: index === 23 ? { "anthropic/w": spend(300) } : {}, models: index === 23 ? { "claude-x": spend(300) } : {}, providers: index === 23 ? { anthropic: spend(300) } : {} }));
+	const days = Array.from({ length: 7 }, (_, index) => ({ start: now - (6 - index) * 86_400_000, accounts: index === 6 ? { "anthropic/w": spend(300), "xai/w": spend(100) } : {}, models: index === 6 ? { "claude-x": spend(300), grok: spend(100) } : {}, providers: index === 6 ? { anthropic: spend(300), xai: spend(100) } : {} }));
+	const page = harness(async (operation) => {
+		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "w", kind: "api_key", state: "key", active: true }] }] };
+		if (operation === "accounts.history") return { now, hours, days, quota: {} };
+		return [];
+	});
+	page.render();
+	await settled();
+	await settled();
+	const closed = page.render();
+	assert.match(closed, /Usage · 24 h 300 tok · 1 turns · \$0\.50/, "the closed line has the headline numbers");
+	assert.match(closed, /anthropic\/\* no fallback w only/, "the chain names the account the rows mark active");
+	assert.doesNotMatch(closed, /tokens per hour/, "the chart waits until asked for");
+	page.openRow("Usage · 24 h");
+	const opened = page.render();
+	assert.match(opened, /tokens per hour/);
+	assert.match(opened, />account</, "by account first");
+	assert.match(opened, /Anthropic · w/, "an account is named by its provider's label");
+	page.press("7 d");
+	page.press("By model");
+	const switched = page.render();
+	assert.match(switched, /Usage · 7 d 400 tok · 2 turns · \$1\.00/, "the line follows the window");
+	assert.match(switched, /tokens per day/);
+	assert.match(switched, />model</);
+	assert.match(switched, /claude-x[^]*300[^]*75%[^]*grok[^]*100[^]*25%/, "the table is the breakdown, biggest first, with shares");
+	page.dispose();
+	console.log("ok: the overview opens, and switches window and breakdown");
 }

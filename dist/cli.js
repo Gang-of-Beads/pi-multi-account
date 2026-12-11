@@ -72,15 +72,15 @@ var require_windows = __commonJS({
       }
       return false;
     }
-    function checkStat(stat6, path17, options) {
-      if (!stat6.isSymbolicLink() && !stat6.isFile()) {
+    function checkStat(stat7, path17, options) {
+      if (!stat7.isSymbolicLink() && !stat7.isFile()) {
         return false;
       }
       return checkPathExt(path17, options);
     }
     function isexe(path17, options, cb) {
-      fs15.stat(path17, function(er, stat6) {
-        cb(er, er ? false : checkStat(stat6, path17, options));
+      fs15.stat(path17, function(er, stat7) {
+        cb(er, er ? false : checkStat(stat7, path17, options));
       });
     }
     function sync(path17, options) {
@@ -96,20 +96,20 @@ var require_mode = __commonJS({
     isexe.sync = sync;
     var fs15 = __require("fs");
     function isexe(path17, options, cb) {
-      fs15.stat(path17, function(er, stat6) {
-        cb(er, er ? false : checkStat(stat6, options));
+      fs15.stat(path17, function(er, stat7) {
+        cb(er, er ? false : checkStat(stat7, options));
       });
     }
     function sync(path17, options) {
       return checkStat(fs15.statSync(path17), options);
     }
-    function checkStat(stat6, options) {
-      return stat6.isFile() && checkMode(stat6, options);
+    function checkStat(stat7, options) {
+      return stat7.isFile() && checkMode(stat7, options);
     }
-    function checkMode(stat6, options) {
-      var mod = stat6.mode;
-      var uid = stat6.uid;
-      var gid = stat6.gid;
+    function checkMode(stat7, options) {
+      var mod = stat7.mode;
+      var uid = stat7.uid;
+      var gid = stat7.gid;
       var myUid = options.uid !== void 0 ? options.uid : process.getuid && process.getuid();
       var myGid = options.gid !== void 0 ? options.gid : process.getgid && process.getgid();
       var u = parseInt("100", 8);
@@ -779,7 +779,7 @@ var require_polyfills = __commonJS({
       }
       if (platform2 === "win32") {
         fs15.rename = typeof fs15.rename !== "function" ? fs15.rename : (function(fs$rename) {
-          function rename2(from, to, cb) {
+          function rename3(from, to, cb) {
             var start = Date.now();
             var backoff3 = 0;
             fs$rename(from, to, function CB(er) {
@@ -799,8 +799,8 @@ var require_polyfills = __commonJS({
               if (cb) cb(er);
             });
           }
-          if (Object.setPrototypeOf) Object.setPrototypeOf(rename2, fs$rename);
-          return rename2;
+          if (Object.setPrototypeOf) Object.setPrototypeOf(rename3, fs$rename);
+          return rename3;
         })(fs15.rename);
       }
       fs15.read = typeof fs15.read !== "function" ? fs15.read : (function(fs$read) {
@@ -1239,8 +1239,8 @@ var require_graceful_fs = __commonJS({
       }
       var fs$appendFile = fs16.appendFile;
       if (fs$appendFile)
-        fs16.appendFile = appendFile;
-      function appendFile(path17, data, options, cb) {
+        fs16.appendFile = appendFile2;
+      function appendFile2(path17, data, options, cb) {
         if (typeof options === "function")
           cb = options, options = null;
         return go$appendFile(path17, data, options, cb);
@@ -1381,7 +1381,7 @@ var require_graceful_fs = __commonJS({
       }
       function ReadStream$open() {
         var that = this;
-        open5(that.path, that.flags, that.mode, function(err, fd) {
+        open6(that.path, that.flags, that.mode, function(err, fd) {
           if (err) {
             if (that.autoClose)
               that.destroy();
@@ -1401,7 +1401,7 @@ var require_graceful_fs = __commonJS({
       }
       function WriteStream$open() {
         var that = this;
-        open5(that.path, that.flags, that.mode, function(err, fd) {
+        open6(that.path, that.flags, that.mode, function(err, fd) {
           if (err) {
             that.destroy();
             that.emit("error", err);
@@ -1418,8 +1418,8 @@ var require_graceful_fs = __commonJS({
         return new fs16.WriteStream(path17, options);
       }
       var fs$open = fs16.open;
-      fs16.open = open5;
-      function open5(path17, flags, mode, cb) {
+      fs16.open = open6;
+      function open6(path17, flags, mode, cb) {
         if (typeof mode === "function")
           cb = mode, mode = null;
         return go$open(path17, flags, mode, cb);
@@ -1917,11 +1917,11 @@ var require_mtime_precision = __commonJS({
     function probe(file, fs15, callback) {
       const cachedPrecision = fs15[cacheSymbol];
       if (cachedPrecision) {
-        return fs15.stat(file, (err, stat6) => {
+        return fs15.stat(file, (err, stat7) => {
           if (err) {
             return callback(err);
           }
-          callback(null, stat6.mtime, cachedPrecision);
+          callback(null, stat7.mtime, cachedPrecision);
         });
       }
       const mtime = new Date(Math.ceil(Date.now() / 1e3) * 1e3 + 5);
@@ -1929,13 +1929,13 @@ var require_mtime_precision = __commonJS({
         if (err) {
           return callback(err);
         }
-        fs15.stat(file, (err2, stat6) => {
+        fs15.stat(file, (err2, stat7) => {
           if (err2) {
             return callback(err2);
           }
-          const precision = stat6.mtime.getTime() % 1e3 === 0 ? "s" : "ms";
+          const precision = stat7.mtime.getTime() % 1e3 === 0 ? "s" : "ms";
           Object.defineProperty(fs15, cacheSymbol, { value: precision });
-          callback(null, stat6.mtime, precision);
+          callback(null, stat7.mtime, precision);
         });
       });
     }
@@ -1989,14 +1989,14 @@ var require_lockfile = __commonJS({
         if (options.stale <= 0) {
           return callback(Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED", file }));
         }
-        options.fs.stat(lockfilePath, (err2, stat6) => {
+        options.fs.stat(lockfilePath, (err2, stat7) => {
           if (err2) {
             if (err2.code === "ENOENT") {
               return acquireLock(file, { ...options, stale: 0 }, callback);
             }
             return callback(err2);
           }
-          if (!isLockStale(stat6, options)) {
+          if (!isLockStale(stat7, options)) {
             return callback(Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED", file }));
           }
           removeLock(file, options, (err3) => {
@@ -2008,8 +2008,8 @@ var require_lockfile = __commonJS({
         });
       });
     }
-    function isLockStale(stat6, options) {
-      return stat6.mtime.getTime() < Date.now() - options.stale;
+    function isLockStale(stat7, options) {
+      return stat7.mtime.getTime() < Date.now() - options.stale;
     }
     function removeLock(file, options, callback) {
       options.fs.rmdir(getLockFile(file, options), (err) => {
@@ -2027,7 +2027,7 @@ var require_lockfile = __commonJS({
       lock2.updateDelay = lock2.updateDelay || options.update;
       lock2.updateTimeout = setTimeout(() => {
         lock2.updateTimeout = null;
-        options.fs.stat(lock2.lockfilePath, (err, stat6) => {
+        options.fs.stat(lock2.lockfilePath, (err, stat7) => {
           const isOverThreshold = lock2.lastUpdate + options.stale < Date.now();
           if (err) {
             if (err.code === "ENOENT" || isOverThreshold) {
@@ -2036,7 +2036,7 @@ var require_lockfile = __commonJS({
             lock2.updateDelay = 1e3;
             return updateLock(file, options);
           }
-          const isMtimeOurs = lock2.mtime.getTime() === stat6.mtime.getTime();
+          const isMtimeOurs = lock2.mtime.getTime() === stat7.mtime.getTime();
           if (!isMtimeOurs) {
             return setLockAsCompromised(
               file,
@@ -2161,11 +2161,11 @@ var require_lockfile = __commonJS({
         if (err) {
           return callback(err);
         }
-        options.fs.stat(getLockFile(file2, options), (err2, stat6) => {
+        options.fs.stat(getLockFile(file2, options), (err2, stat7) => {
           if (err2) {
             return err2.code === "ENOENT" ? callback(null, false) : callback(err2);
           }
-          return callback(null, !isLockStale(stat6, options));
+          return callback(null, !isLockStale(stat7, options));
         });
       });
     }
@@ -36231,9 +36231,9 @@ var init_streaming_json = __esm({
           this.#string.change = void 0;
         let index3 = 0;
         while (index3 < text2.length && !this.#done) {
-          const open5 = this.#string;
-          if (open5 !== void 0)
-            index3 = this.#readString(open5, text2, index3);
+          const open6 = this.#string;
+          if (open6 !== void 0)
+            index3 = this.#readString(open6, text2, index3);
           else if (this.#scalar !== "")
             index3 = this.#readScalar(text2, index3);
           else
@@ -36259,12 +36259,12 @@ var init_streaming_json = __esm({
         return this.#snapshot;
       }
       /** Read string characters from `start` until the string ends or the text does; returns the next index. */
-      #readString(open5, text2, start) {
+      #readString(open6, text2, start) {
         let runStart = start;
         for (let index3 = start; index3 < text2.length; index3++) {
           const code = text2.charCodeAt(index3);
-          if (open5.escape !== "") {
-            if (this.#continueEscape(open5, text2[index3])) {
+          if (open6.escape !== "") {
+            if (this.#continueEscape(open6, text2[index3])) {
               runStart = index3 + 1;
               continue;
             }
@@ -36272,19 +36272,19 @@ var init_streaming_json = __esm({
           }
           if (code === QUOTE) {
             if (index3 > runStart)
-              this.#appendString(open5, text2.slice(runStart, index3));
-            this.#endString(open5);
+              this.#appendString(open6, text2.slice(runStart, index3));
+            this.#endString(open6);
             return index3 + 1;
           }
           if (code === BACKSLASH) {
             if (index3 > runStart)
-              this.#appendString(open5, text2.slice(runStart, index3));
-            open5.escape = "\\";
+              this.#appendString(open6, text2.slice(runStart, index3));
+            open6.escape = "\\";
             runStart = index3 + 1;
           }
         }
         if (text2.length > runStart)
-          this.#appendString(open5, text2.slice(runStart));
+          this.#appendString(open6, text2.slice(runStart));
         return text2.length;
       }
       /** Read number or literal characters from `start` up to the next delimiter; returns the delimiter's index. */
@@ -36380,44 +36380,44 @@ var init_streaming_json = __esm({
         return change;
       }
       /** Continue an escape with `char`; returns false when `char` is not part of it and must be read normally. */
-      #continueEscape(open5, char) {
-        if (open5.escape === "\\") {
+      #continueEscape(open6, char) {
+        if (open6.escape === "\\") {
           const decoded = SIMPLE_ESCAPES[char];
           if (decoded !== void 0) {
-            open5.escape = "";
-            this.#appendString(open5, decoded);
+            open6.escape = "";
+            this.#appendString(open6, decoded);
             return true;
           }
           if (char === "u") {
-            open5.escape = "\\u";
+            open6.escape = "\\u";
             return true;
           }
-          open5.escape = "";
-          this.#appendString(open5, "\\");
+          open6.escape = "";
+          this.#appendString(open6, "\\");
           return false;
         }
         if (isHexDigit(char)) {
-          open5.escape += char;
-          if (open5.escape.length < 6)
+          open6.escape += char;
+          if (open6.escape.length < 6)
             return true;
-          const decoded = String.fromCharCode(Number.parseInt(open5.escape.slice(2), 16));
-          open5.escape = "";
-          this.#appendString(open5, decoded);
+          const decoded = String.fromCharCode(Number.parseInt(open6.escape.slice(2), 16));
+          open6.escape = "";
+          this.#appendString(open6, decoded);
           return true;
         }
-        const literal2 = open5.escape;
-        open5.escape = "";
-        this.#appendString(open5, literal2);
+        const literal2 = open6.escape;
+        open6.escape = "";
+        this.#appendString(open6, literal2);
         return false;
       }
-      #appendString(open5, text2) {
-        open5.text += text2;
-        if (open5.target !== "value")
+      #appendString(open6, text2) {
+        open6.text += text2;
+        if (open6.target !== "value")
           return;
-        this.#place(open5.slot, open5.text);
-        if (open5.path === void 0)
+        this.#place(open6.slot, open6.text);
+        if (open6.path === void 0)
           return;
-        const change = open5.change;
+        const change = open6.change;
         if (change !== void 0 && this.#changes.at(-1) === change) {
           if (change.kind === "set")
             change.value = change.value + text2;
@@ -36425,15 +36425,15 @@ var init_streaming_json = __esm({
             change.text += text2;
           return;
         }
-        open5.change = this.#report({ kind: "append", path: open5.path, text: text2 });
+        open6.change = this.#report({ kind: "append", path: open6.path, text: text2 });
       }
-      #endString(open5) {
+      #endString(open6) {
         this.#string = void 0;
         const frame2 = this.#stack.at(-1);
-        if (open5.target === "key") {
+        if (open6.target === "key") {
           if (frame2 === void 0)
             return;
-          frame2.key = open5.text;
+          frame2.key = open6.text;
           frame2.phase = "colon";
           return;
         }
@@ -36719,7 +36719,7 @@ function opt(schema) {
   return new Optional(schema);
 }
 function obj(properties, options = {}) {
-  const { open: open5, ...annotations } = options;
+  const { open: open6, ...annotations } = options;
   const props = {};
   const required = [];
   for (const [name, property] of Object.entries(properties)) {
@@ -36734,7 +36734,7 @@ function obj(properties, options = {}) {
     type: "object",
     properties: props,
     ...required.length > 0 ? { required } : {},
-    ...open5 === true ? {} : { additionalProperties: false },
+    ...open6 === true ? {} : { additionalProperties: false },
     ...annotations
   };
 }
@@ -44523,8 +44523,8 @@ async function runWalkGrep(pattern, root, signal) {
     hits.push(line);
     return true;
   };
-  const stat6 = await fs4.stat(root).catch(() => null);
-  if (stat6?.isFile()) {
+  const stat7 = await fs4.stat(root).catch(() => null);
+  if (stat7?.isFile()) {
     await grepFile(root, re, push);
   } else {
     await walk2(root, "", (rel) => grepFile(path3.join(root, rel), re, push), signal);
@@ -46592,17 +46592,17 @@ var init_parser = __esm({
       return tokens;
     };
     strip = (tokens) => {
-      let open5 = [];
+      let open6 = [];
       for (const token of tokens) {
         if (token.type === "brace" || token.type === "paren") {
           if (token.value === "{" || token.value === "[") {
-            open5.push(token.value);
+            open6.push(token.value);
           } else {
-            open5.pop();
+            open6.pop();
           }
         }
       }
-      let innermostOpenBracket = open5[open5.length - 1];
+      let innermostOpenBracket = open6[open6.length - 1];
       let length = tokens.length;
       let JSON_NUMBER = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?$/;
       while (length > 0) {
@@ -56071,8 +56071,8 @@ var init_anthropic_messages = __esm({
           stream12.push({ type: "start", partial: output });
           const openBlocks = /* @__PURE__ */ new Map();
           const openBlock = (anthropicIndex) => {
-            const open5 = openBlocks.get(anthropicIndex);
-            return open5 === void 0 ? void 0 : { ...open5, block: output.content[open5.contentIndex] };
+            const open6 = openBlocks.get(anthropicIndex);
+            return open6 === void 0 ? void 0 : { ...open6, block: output.content[open6.contentIndex] };
           };
           for await (const event of iterateAnthropicEvents(response, options?.signal)) {
             await options?.onProviderStreamEvent?.(event, model2);
@@ -56135,48 +56135,48 @@ var init_anthropic_messages = __esm({
                 stream12.push({ type: "toolcall_start", contentIndex: output.content.length - 1, partial: output });
               }
             } else if (event.type === "content_block_delta") {
-              const open5 = openBlock(event.index);
+              const open6 = openBlock(event.index);
               if (event.delta.type === "text_delta") {
-                if (open5?.block.type === "text") {
-                  open5.block.text += event.delta.text;
+                if (open6?.block.type === "text") {
+                  open6.block.text += event.delta.text;
                   stream12.push({
                     type: "text_delta",
-                    contentIndex: open5.contentIndex,
+                    contentIndex: open6.contentIndex,
                     delta: event.delta.text,
                     partial: output
                   });
                 }
               } else if (event.delta.type === "thinking_delta") {
-                if (open5?.block.type === "thinking") {
-                  open5.block.thinking += event.delta.thinking;
+                if (open6?.block.type === "thinking") {
+                  open6.block.thinking += event.delta.thinking;
                   stream12.push({
                     type: "thinking_delta",
-                    contentIndex: open5.contentIndex,
+                    contentIndex: open6.contentIndex,
                     delta: event.delta.thinking,
                     partial: output
                   });
                 }
               } else if (event.delta.type === "input_json_delta") {
-                if (open5?.block.type === "toolCall" && open5.arguments !== void 0) {
-                  open5.block.arguments = open5.arguments.append(event.delta.partial_json);
+                if (open6?.block.type === "toolCall" && open6.arguments !== void 0) {
+                  open6.block.arguments = open6.arguments.append(event.delta.partial_json);
                   stream12.push({
                     type: "toolcall_delta",
-                    contentIndex: open5.contentIndex,
+                    contentIndex: open6.contentIndex,
                     delta: event.delta.partial_json,
                     partial: output
                   });
                 }
               } else if (event.delta.type === "signature_delta") {
-                if (open5?.block.type === "thinking") {
-                  open5.block.thinkingSignature = open5.block.thinkingSignature || "";
-                  open5.block.thinkingSignature += event.delta.signature;
+                if (open6?.block.type === "thinking") {
+                  open6.block.thinkingSignature = open6.block.thinkingSignature || "";
+                  open6.block.thinkingSignature += event.delta.signature;
                 }
               }
             } else if (event.type === "content_block_stop") {
-              const open5 = openBlock(event.index);
+              const open6 = openBlock(event.index);
               openBlocks.delete(event.index);
-              if (open5) {
-                const { block, contentIndex: index3 } = open5;
+              if (open6) {
+                const { block, contentIndex: index3 } = open6;
                 if (block.type === "text") {
                   stream12.push({
                     type: "text_end",
@@ -56191,8 +56191,8 @@ var init_anthropic_messages = __esm({
                     content: block.thinking,
                     partial: output
                   });
-                } else if (block.type === "toolCall" && open5.arguments !== void 0) {
-                  Object.assign(block, open5.arguments.finish());
+                } else if (block.type === "toolCall" && open6.arguments !== void 0) {
+                  Object.assign(block, open6.arguments.finish());
                   stream12.push({
                     type: "toolcall_end",
                     contentIndex: index3,
@@ -90400,21 +90400,21 @@ var init_from = __esm({
     init_fetch_blob();
     ({ stat: stat2 } = fs5);
     blobFromSync = (path17, type) => fromBlob(statSync2(path17), path17, type);
-    blobFrom = (path17, type) => stat2(path17).then((stat6) => fromBlob(stat6, path17, type));
-    fileFrom = (path17, type) => stat2(path17).then((stat6) => fromFile(stat6, path17, type));
+    blobFrom = (path17, type) => stat2(path17).then((stat7) => fromBlob(stat7, path17, type));
+    fileFrom = (path17, type) => stat2(path17).then((stat7) => fromFile(stat7, path17, type));
     fileFromSync = (path17, type) => fromFile(statSync2(path17), path17, type);
-    fromBlob = (stat6, path17, type = "") => new fetch_blob_default([new BlobDataItem({
+    fromBlob = (stat7, path17, type = "") => new fetch_blob_default([new BlobDataItem({
       path: path17,
-      size: stat6.size,
-      lastModified: stat6.mtimeMs,
+      size: stat7.size,
+      lastModified: stat7.mtimeMs,
       start: 0
     })], { type });
-    fromFile = (stat6, path17, type = "") => new file_default([new BlobDataItem({
+    fromFile = (stat7, path17, type = "") => new file_default([new BlobDataItem({
       path: path17,
-      size: stat6.size,
-      lastModified: stat6.mtimeMs,
+      size: stat7.size,
+      lastModified: stat7.mtimeMs,
       start: 0
-    })], basename3(path17), { type, lastModified: stat6.mtimeMs });
+    })], basename3(path17), { type, lastModified: stat7.mtimeMs });
     BlobDataItem = class _BlobDataItem {
       #path;
       #start;
@@ -105535,7 +105535,7 @@ var require_stream = __commonJS({
       };
       duplex._final = function(callback) {
         if (ws.readyState === ws.CONNECTING) {
-          ws.once("open", function open5() {
+          ws.once("open", function open6() {
             duplex._final(callback);
           });
           return;
@@ -105556,7 +105556,7 @@ var require_stream = __commonJS({
       };
       duplex._write = function(chunk, encoding, callback) {
         if (ws.readyState === ws.CONNECTING) {
-          ws.once("open", function open5() {
+          ws.once("open", function open6() {
             duplex._write(chunk, encoding, callback);
           });
           return;
@@ -134447,30 +134447,30 @@ async function consumeChatStream(model2, output, stream12, mistralStream, onProv
       }
       const callId = toolCall.id && toolCall.id !== "null" ? toolCall.id : deriveMistralToolCallId(`toolcall:${toolCall.index ?? 0}`, 0);
       const key = toolCall.index ?? callId;
-      let open5 = toolCallsByKey.get(key);
-      if (!open5) {
+      let open6 = toolCallsByKey.get(key);
+      if (!open6) {
         output.content.push({ type: "toolCall", id: callId, name: toolCall.function.name, arguments: {} });
-        open5 = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream() };
-        toolCallsByKey.set(key, open5);
-        stream12.push({ type: "toolcall_start", contentIndex: open5.contentIndex, partial: output });
+        open6 = { contentIndex: output.content.length - 1, arguments: new ToolCallArgumentsStream() };
+        toolCallsByKey.set(key, open6);
+        stream12.push({ type: "toolcall_start", contentIndex: open6.contentIndex, partial: output });
       }
       const argsDelta = typeof toolCall.function.arguments === "string" ? toolCall.function.arguments : JSON.stringify(toolCall.function.arguments || {});
-      output.content[open5.contentIndex].arguments = open5.arguments.append(argsDelta);
+      output.content[open6.contentIndex].arguments = open6.arguments.append(argsDelta);
       stream12.push({
         type: "toolcall_delta",
-        contentIndex: open5.contentIndex,
+        contentIndex: open6.contentIndex,
         delta: argsDelta,
         partial: output
       });
     }
   }
   finishCurrentBlock(currentBlock);
-  for (const open5 of toolCallsByKey.values()) {
-    const block = output.content[open5.contentIndex];
-    Object.assign(block, open5.arguments.finish());
+  for (const open6 of toolCallsByKey.values()) {
+    const block = output.content[open6.contentIndex];
+    Object.assign(block, open6.arguments.finish());
     stream12.push({
       type: "toolcall_end",
-      contentIndex: open5.contentIndex,
+      contentIndex: open6.contentIndex,
       toolCall: block,
       partial: output
     });
@@ -151468,7 +151468,7 @@ var require_core = __commonJS({
       return match3 && match3.index === 0;
     }
     var BACKREF_RE = /\[(?:[^\\\]]|\\.)*\]|\(\??|\\([1-9][0-9]*)|\\./;
-    function join48(regexps, separator = "|") {
+    function join49(regexps, separator = "|") {
       let numCaptures = 0;
       return regexps.map((regex) => {
         numCaptures += 1;
@@ -151772,7 +151772,7 @@ var require_core = __commonJS({
             this.exec = () => null;
           }
           const terminators = this.regexes.map((el) => el[1]);
-          this.matcherRe = langRe(join48(terminators), true);
+          this.matcherRe = langRe(join49(terminators), true);
           this.lastIndex = 0;
         }
         /** @param {string} s */
@@ -152058,7 +152058,7 @@ var require_core = __commonJS({
         }
         return highlighted[0].event === "start" ? original : highlighted;
       }
-      function open5(node) {
+      function open6(node) {
         function attributeString(attr) {
           return " " + attr.nodeName + '="' + escapeHTML(attr.value) + '"';
         }
@@ -152068,7 +152068,7 @@ var require_core = __commonJS({
         result += "</" + tag(node) + ">";
       }
       function render(event) {
-        (event.event === "start" ? open5 : close)(event.node);
+        (event.event === "start" ? open6 : close)(event.node);
       }
       while (original.length || highlighted.length) {
         let stream12 = selectStream();
@@ -152080,7 +152080,7 @@ var require_core = __commonJS({
             render(stream12.splice(0, 1)[0]);
             stream12 = selectStream();
           } while (stream12 === original && stream12.length && stream12[0].offset === processed);
-          nodeStack.reverse().forEach(open5);
+          nodeStack.reverse().forEach(open6);
         } else {
           if (stream12[0].event === "start") {
             nodeStack.push(stream12[0].node);
@@ -155821,11 +155821,11 @@ var require_perl = __commonJS({
         /#/
         // valid but infrequent and weird
       ];
-      const PAIRED_DOUBLE_RE = (prefix, open5, close = "\\1") => {
-        const middle = close === "\\1" ? close : concat(close, open5);
+      const PAIRED_DOUBLE_RE = (prefix, open6, close = "\\1") => {
+        const middle = close === "\\1" ? close : concat(close, open6);
         return concat(
           concat("(?:", prefix, ")"),
-          open5,
+          open6,
           /(?:\\.|[^\\\/])*?/,
           middle,
           /(?:\\.|[^\\\/])*?/,
@@ -155833,10 +155833,10 @@ var require_perl = __commonJS({
           REGEX_MODIFIERS
         );
       };
-      const PAIRED_RE = (prefix, open5, close) => {
+      const PAIRED_RE = (prefix, open6, close) => {
         return concat(
           concat("(?:", prefix, ")"),
-          open5,
+          open6,
           /(?:\\.|[^\\\/])*?/,
           close,
           REGEX_MODIFIERS
@@ -200411,6 +200411,87 @@ var init_account_store = __esm({
   }
 });
 
+// src/activity.ts
+var activity_exports = {};
+__export(activity_exports, {
+  activityLine: () => activityLine,
+  activityPath: () => activityPath,
+  appendRotating: () => appendRotating,
+  recordActivity: () => recordActivity,
+  resolveAccount: () => resolveAccount
+});
+import { appendFile, open as open5, rename as rename2, stat as stat6, unlink as unlink2 } from "node:fs/promises";
+import { join as join46 } from "node:path";
+function resolveAccount(providerId, lookup) {
+  if (lookup.isPool(providerId)) return { provider: "anthropic", account: lookup.poolAccount(providerId) ?? lookup.accounts("anthropic").active };
+  const native = NATIVE[providerId];
+  if (native !== void 0) return { provider: native, account: lookup.accounts(native).active };
+  for (const [prefix, canonical] of Object.entries(PREFIXES)) {
+    if (!providerId.startsWith(`${prefix}-`)) continue;
+    const name = providerId.slice(prefix.length + 1);
+    if (lookup.accounts(canonical).names.includes(name)) return { provider: canonical, account: name };
+  }
+  return { provider: providerId };
+}
+function activityLine(message, resolved, now = Date.now()) {
+  if (typeof message !== "object" || message === null || Reflect.get(message, "role") !== "assistant") return void 0;
+  const usage = Reflect.get(message, "usage");
+  if (typeof usage !== "object" || usage === null) return void 0;
+  const n = (key) => {
+    const value = Reflect.get(usage, key);
+    return typeof value === "number" && Number.isFinite(value) ? value : 0;
+  };
+  const cost = Reflect.get(usage, "cost");
+  const total = typeof cost === "object" && cost !== null ? Reflect.get(cost, "total") : void 0;
+  const line = {
+    at: typeof Reflect.get(message, "timestamp") === "number" ? Reflect.get(message, "timestamp") : now,
+    provider: resolved.provider,
+    ...resolved.account === void 0 ? {} : { account: resolved.account },
+    model: String(Reflect.get(message, "model") ?? ""),
+    input: n("input"),
+    output: n("output"),
+    cacheRead: n("cacheRead"),
+    cacheWrite: n("cacheWrite"),
+    cost: typeof total === "number" && Number.isFinite(total) ? total : 0
+  };
+  return line.input + line.output + line.cacheRead + line.cacheWrite === 0 ? void 0 : line;
+}
+async function appendRotating(path17, text2, max = MAX_BYTES) {
+  try {
+    if (await stat6(path17).then((s2) => s2.size, () => 0) > max) {
+      const lock = `${path17}.rotating`;
+      const age = await stat6(lock).then((s2) => Date.now() - s2.mtimeMs, () => void 0);
+      if (age !== void 0 && age > 6e4) await unlink2(lock).catch(() => void 0);
+      const handle = await open5(lock, "wx").catch(() => void 0);
+      if (handle !== void 0) {
+        try {
+          if (await stat6(path17).then((s2) => s2.size, () => 0) > max) await rename2(path17, `${path17}.1`);
+        } finally {
+          await handle.close();
+          await unlink2(lock).catch(() => void 0);
+        }
+      }
+    }
+    await appendFile(path17, text2, "utf8");
+  } catch {
+  }
+}
+async function recordActivity(line, path17 = activityPath()) {
+  await appendRotating(path17, `${JSON.stringify(line)}
+`);
+}
+var PREFIXES, NATIVE, MAX_BYTES, activityPath;
+var init_activity = __esm({
+  "src/activity.ts"() {
+    "use strict";
+    init_dist11();
+    PREFIXES = { anthropic: "anthropic", codex: "openai-codex", xai: "xai", copilot: "github-copilot" };
+    NATIVE = { anthropic: "anthropic", "openai-codex": "openai-codex", codex: "openai-codex", xai: "xai", "github-copilot": "github-copilot", copilot: "github-copilot" };
+    MAX_BYTES = 8 * 1024 * 1024;
+    activityPath = (dir = getAgentDir()) => join46(dir, "pi-multi-account-activity.jsonl");
+  }
+});
+
 // src/cli.ts
 init_dist11();
 import { readFileSync as readFileSync23 } from "node:fs";
@@ -200722,17 +200803,17 @@ function removeParagraph(text2, anchor2) {
   return text2.slice(0, paraStart) + (paraEnd === -1 ? "" : text2.slice(paraEnd));
 }
 function dropSection(text2, name, anchor2) {
-  const open5 = `
+  const open6 = `
 
 <${name}>
 `;
-  const at2 = text2.indexOf(open5);
+  const at2 = text2.indexOf(open6);
   if (at2 === -1) return text2;
   const close = text2.indexOf(`
-</${name}>`, at2 + open5.length);
+</${name}>`, at2 + open6.length);
   if (close === -1) return text2;
   const bodyEnd = close;
-  if (!text2.slice(at2 + open5.length, bodyEnd).includes(anchor2)) return text2;
+  if (!text2.slice(at2 + open6.length, bodyEnd).includes(anchor2)) return text2;
   return text2.slice(0, at2) + text2.slice(bodyEnd + `
 </${name}>`.length);
 }
@@ -200793,17 +200874,17 @@ function stripTranscribedThinking(text2) {
   let removed = 0;
   for (; ; ) {
     let start = -1;
-    let open5 = "";
+    let open6 = "";
     let close = "";
     for (const [candidateOpen, candidateClose] of ENVELOPES) {
       const at2 = text2.indexOf(candidateOpen, cursor);
       if (at2 === -1 || start !== -1 && at2 >= start) continue;
       start = at2;
-      open5 = candidateOpen;
+      open6 = candidateOpen;
       close = candidateClose;
     }
     if (start === -1) break;
-    const bodyStart = start + open5.length;
+    const bodyStart = start + open6.length;
     const bodyEnd = text2.indexOf(close, bodyStart);
     if (bodyEnd === -1) break;
     const segments = splitSegments(text2.slice(bodyStart, bodyEnd));
@@ -201629,6 +201710,9 @@ var StoreObserver = class {
 // src/refresh.ts
 var REFRESH_SKEW_MS2 = 5 * 60 * 1e3;
 var BACKGROUND_REFRESH_POLL_MS = 60 * 1e3;
+function backgroundRefreshEnabled() {
+  return process.env["PI_MULTI_ACCOUNT_BACKGROUND_REFRESH"] !== "0";
+}
 var inFlightRunCount = 0;
 function markRunStarted() {
   inFlightRunCount += 1;
@@ -202741,6 +202825,14 @@ function codexHeaders(token) {
     accept: "application/json"
   };
 }
+var quotaPath = (dir) => `${dir}/pi-multi-account-quota.jsonl`;
+async function recordQuotaSamples(dir, usages, now = Date.now()) {
+  const { appendRotating: appendRotating2 } = await Promise.resolve().then(() => (init_activity(), activity_exports));
+  const lines = usages.filter((usage) => usage.error === void 0 && usage.windows.length > 0).map((usage) => JSON.stringify({ at: now, provider: usage.provider, account: usage.account, windows: usage.windows.map((w) => ({ id: w.id, used: w.usedPercent, ...w.windowSeconds === void 0 ? {} : { seconds: w.windowSeconds }, ...w.resetAt === void 0 ? {} : { resetAt: w.resetAt } })) }));
+  if (lines.length === 0) return;
+  await appendRotating2(quotaPath(dir), `${lines.join("\n")}
+`);
+}
 var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
 async function readAccountUsage(provider2, account, token, options = {}) {
   const base = { provider: provider2, account, windows: [] };
@@ -202795,7 +202887,7 @@ async function accountUsages(engine, signal) {
 // src/gateway/access.ts
 import { createHash as createHash11, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
 import { appendFileSync as appendFileSync5, mkdirSync as mkdirSync16, openSync as openSync4, closeSync as closeSync4, fstatSync as fstatSync4, fchmodSync as fchmodSync3, readSync, constants as constants11 } from "node:fs";
-import { join as join46 } from "node:path";
+import { join as join47 } from "node:path";
 var GatewayError = class extends Error {
   constructor(status, message, code = "gateway_error") {
     super(message);
@@ -202805,7 +202897,7 @@ var GatewayError = class extends Error {
   status;
   code;
 };
-var keysPath = (dir) => join46(dir, "pi-multi-account-gateway.json");
+var keysPath = (dir) => join47(dir, "pi-multi-account-gateway.json");
 function validateKeys(raw) {
   if (!record(raw) || raw.version !== 1 || !Array.isArray(raw.keys)) throw new Error("Invalid gateway keys file");
   const ids = /* @__PURE__ */ new Set();
@@ -202865,7 +202957,7 @@ var GatewayUsage = class {
   path;
   constructor(dir) {
     mkdirSync16(dir, { recursive: true, mode: 448 });
-    this.path = join46(dir, "pi-multi-account-usage.jsonl");
+    this.path = join47(dir, "pi-multi-account-usage.jsonl");
     this.fd = openSync4(this.path, constants11.O_RDWR | constants11.O_APPEND | constants11.O_CREAT | (constants11.O_NOFOLLOW ?? 0), 384);
     try {
       if (!fstatSync4(this.fd).isFile()) throw new Error("Usage ledger must be a regular file");
@@ -202977,7 +203069,7 @@ import { createServer as createServer2 } from "node:http";
 import { hostname as hostname2 } from "node:os";
 import { isIP as isIP2 } from "node:net";
 import { randomUUID as randomUUID10, createHash as createHash12 } from "node:crypto";
-import { join as join47 } from "node:path";
+import { join as join48 } from "node:path";
 
 // src/gateway/protocols.ts
 import { randomUUID as randomUUID9 } from "node:crypto";
@@ -203610,7 +203702,7 @@ function measure(value) {
   const valid3 = (v2) => typeof v2 === "number" && Number.isFinite(v2) && v2 >= 0;
   const inputKnown = valid3(u.input_tokens ?? u.prompt_tokens);
   const outputKnown = valid3(u.output_tokens ?? u.completion_tokens);
-  return { input, output, tokens: n(u.total_tokens) || input + output, known: inputKnown && outputKnown, inputKnown, outputKnown };
+  return { input, output, tokens: n(u.total_tokens) || input + output, known: inputKnown && outputKnown, cacheRead: n(u.cache_read_input_tokens), inputKnown, outputKnown };
 }
 var SseInspector = class {
   decoder = new TextDecoder();
@@ -203868,7 +203960,7 @@ function alive(pid) {
   }
 }
 async function claim(dir) {
-  const path17 = join47(dir, "pi-multi-account-gateway-owner.json");
+  const path17 = join48(dir, "pi-multi-account-gateway-owner.json");
   const mine = { pid: process.pid, host: hostname2(), nonce: randomUUID10() };
   await updateJson(path17, null, async (owner) => {
     if (owner !== null && (!record(owner) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || owner.host !== mine.host || alive(owner.pid)))
@@ -204179,7 +204271,8 @@ async function startGateway(engine, options = {}, router = new RouteRouter(engin
               input: final.usage.input + final.usage.cacheRead + final.usage.cacheWrite,
               output: final.usage.output,
               tokens: final.usage.totalTokens,
-              known: Number.isFinite(final.usage.totalTokens) && final.usage.totalTokens > 0
+              known: Number.isFinite(final.usage.totalTokens) && final.usage.totalTokens > 0,
+              cacheRead: final.usage.cacheRead
             };
             if (body.stream !== true) {
               commit(false);
@@ -204270,6 +204363,7 @@ async function startGateway(engine, options = {}, router = new RouteRouter(engin
         input: measured.known ? measured.input : reservation,
         output: measured.known ? measured.output : 0,
         tokens: measured.known ? measured.tokens : reservation,
+        ...measured.known && measured.cacheRead !== void 0 ? { cacheRead: measured.cacheRead } : {},
         estimated: !measured.known,
         ms: Date.now() - started
       });
@@ -204350,11 +204444,21 @@ var HELP = `pi-multi-account
   account activate <provider> <name>         Make one account active, or "default" for pi's own login
   account list [provider]                    List accounts; key profiles are marked
   account remove <provider> <name>           Forget one account
-  usage [provider] [account] [--json]        Remaining allowance of subscription accounts
+  usage [provider] [account] [--json] [--no-renew]  Remaining allowance of subscription accounts
 
 Shared data directory: Pi's agent dir, or --agent-dir <path>.
 The gateway never executes tools or starts an agent session.
 `;
+async function liveToken(store, provider2, name, credential, renew, adapter = patchedProviders().find((candidate) => candidate.id === provider2)) {
+  if (!renew || !backgroundRefreshEnabled() || credential.expires === void 0 || credential.expires > Date.now() + 6e4) return { token: credential.access };
+  if (adapter === void 0) return { token: credential.access };
+  try {
+    return { token: (await refreshAccountCredential(store, adapter, name, credential)).access };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(detail) ? " (invalid_grant)" : ""}` };
+  }
+}
 async function main2(argv) {
   const { values, positionals } = parseArgs2({
     args: argv,
@@ -204365,6 +204469,7 @@ async function main2(argv) {
       "agent-dir": { type: "string" },
       admin: { type: "boolean" },
       json: { type: "boolean" },
+      "no-renew": { type: "boolean" },
       help: { type: "boolean" }
     }
   });
@@ -204381,15 +204486,22 @@ async function main2(argv) {
       `${dir}/pi-accounts.json`,
       { providers: {} }
     );
-    const targets = [];
+    const store = new LocklessReadAccountStore();
+    const wanted = [];
     for (const provider2 of only === void 0 ? [...USAGE_PROVIDERS] : [only]) {
       const accounts = state3.providers[provider2]?.accounts ?? {};
       for (const [name, credential] of Object.entries(accounts))
         if (credential.type === "oauth" && credential.access && (account === void 0 || name === account))
-          targets.push({ provider: provider2, account: name, token: credential.access });
+          wanted.push({ provider: provider2, account: name, credential });
     }
+    const targets = await Promise.all(
+      wanted.map(async (target) => ({ provider: target.provider, account: target.account, ...await liveToken(store, target.provider, target.account, target.credential, values["no-renew"] !== true) }))
+    );
     if (targets.length === 0) throw new Error(`no OAuth account to ask${only ? ` for ${only}` : ""}`);
-    const usages = await Promise.all(targets.map((t2) => readAccountUsage(t2.provider, t2.account, t2.token)));
+    const usages = await Promise.all(
+      targets.map(async (t2) => t2.renewal === void 0 ? readAccountUsage(t2.provider, t2.account, t2.token) : { provider: t2.provider, account: t2.account, windows: [], error: t2.renewal })
+    );
+    await recordQuotaSamples(dir, usages);
     if (values.json) process.stdout.write(`${JSON.stringify(usages, null, 2)}
 `);
     else process.stdout.write(`${usageLines(usages).join("\n")}
@@ -204564,6 +204676,7 @@ async function main2(argv) {
   await handle.close();
 }
 export {
+  liveToken,
   main2 as main
 };
 /*! Bundled license information:

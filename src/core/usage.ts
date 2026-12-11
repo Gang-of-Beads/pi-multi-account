@@ -163,6 +163,19 @@ function codexHeaders(token: string): HeadersInit {
 }
 
 /** Which providers have a usage endpoint at all. */
+/** Every usage read leaves its windows here, so the Accounts page can draw the allowance over time. */
+export const quotaPath = (dir: string): string => `${dir}/pi-multi-account-quota.jsonl`;
+
+/** Append one line per account that answered; rotate past 8 MB keeping one older file. Never throws. */
+export async function recordQuotaSamples(dir: string, usages: readonly AccountUsage[], now = Date.now()): Promise<void> {
+	const { appendRotating } = await import("../activity.ts");
+	const lines = usages
+		.filter((usage) => usage.error === undefined && usage.windows.length > 0)
+		.map((usage) => JSON.stringify({ at: now, provider: usage.provider, account: usage.account, windows: usage.windows.map((w) => ({ id: w.id, used: w.usedPercent, ...(w.windowSeconds === undefined ? {} : { seconds: w.windowSeconds }), ...(w.resetAt === undefined ? {} : { resetAt: w.resetAt }) })) }));
+	if (lines.length === 0) return;
+	await appendRotating(quotaPath(dir), `${lines.join("\n")}\n`);
+}
+
 export const USAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "xai"]);
 
 /**

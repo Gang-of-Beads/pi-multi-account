@@ -107,6 +107,8 @@ export interface UsageRecord {
 	input: number;
 	output: number;
 	tokens: number;
+	/** The part of `input` that was a cache read (absent before 1.8.0 and when unknown). */
+	cacheRead?: number;
 	estimated?: boolean;
 	ms: number;
 }

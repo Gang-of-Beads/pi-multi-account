@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.8.0
+
+The Accounts page is rebuilt around what the package is for: several accounts, their fallback order, and what each has left.
+
+- **How requests are served**: every aggregate with its fallback order and which members can answer now (a spent window, a dead token, overage still serving), providers that use only their active account, and saved routes.
+- **Allowance on every row**: all subscription accounts are read when the page opens (one CLI call) and per provider on Refresh usage; a row leads with the share left per window, its place in the fallback, and "limit reached", "on extra usage", "rate limited" or "needs sign-in" when the vendor says so.
+- **Usage overview**: one line (tokens · turns · cost, 24 h) that opens to tokens per hour or per day, broken down by account, model or provider, with a table of shares.
+- **Per-account panel**: a bar per quota window, the remaining share over 7 days, the account's own hourly use, and Use / Remove.
+- **Activity log**: every answered turn in a pi session is appended to `pi-multi-account-activity.jsonl` with the account that served it — the pool's account, an alias's account, or a native provider's active one. Rotates at 8 MB.
+- **Quota samples**: every `usage` read appends its windows to `pi-multi-account-quota.jsonl`; PI WEB samples every 15 minutes.
+- `usage` renews a lapsed OAuth token (under the store lock) before asking, and reports a failed renewal as `token renewal failed` instead of whatever the vendor answers to a dead token (Anthropic answers 429).
+- The browser module's file name now carries the package version, so every release is a new URL (1.7.9's fixed `v2` name did not deliver that).
+- Providers with nothing set up collapse into one line; the retired Antigravity is listed only while leftovers remain.
+
 ## 1.7.9
 
 - The page says what the read is doing instead of drawing a blank box: "Reading the accounts…", "The accounts could not be read." with the reason and Try again, or "No accounts on this machine yet". The host's own read vocabulary is used instead of being left empty.

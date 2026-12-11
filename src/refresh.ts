@@ -32,7 +32,7 @@ const BACKGROUND_REFRESH_POLL_MS = 60 * 1000;
  * Checked at call time rather than at construction so the guard covers every
  * caller of the loop, including the account menu and the import commands.
  */
-function backgroundRefreshEnabled(): boolean {
+export function backgroundRefreshEnabled(): boolean {
 	return process.env["PI_MULTI_ACCOUNT_BACKGROUND_REFRESH"] !== "0";
 }
 

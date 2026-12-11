@@ -1,9 +1,13 @@
 import type { PluginListGroup, PluginListModel, PluginListRow, PluginListStatus } from "@gang-of-beads/pi-web-plugin-api/plugin-api";
 
 /**
- * The Accounts page as the host's list: one group per provider, a row per account showing what it is
- * and whether its credential still works, with the actions a browser can safely run. Everything here
- * is a pure function of the daemon's answer, so the wording is testable without a DOM.
+ * The Accounts page as the host's list. From top to bottom it answers three questions:
+ *  1. How is a request served? Each aggregate (an Anthropic pool) with its fallback order, each
+ *     provider that only uses its active account, and each saved route.
+ *  2. What does each account have left? One group per provider with stored accounts, every row
+ *     showing its remaining allowance next to its health, and its own Use / Remove.
+ *  3. What else is there? pi's own logins, and the providers nothing is set up for, in one line.
+ * Everything here is a pure function of the daemon's answers, so the wording is testable without a DOM.
  */
 
 export const CHANNELS = {
@@ -11,9 +15,17 @@ export const CHANNELS = {
 	activate: "accounts.activate",
 	remove: "accounts.remove",
 	usage: "accounts.usage",
+	/** Hourly and daily spend per account, and the allowance over the last week. */
+	history: "accounts.history",
 	/** A fingerprint of the store, so an open page notices a change made elsewhere. */
 	revision: "accounts.revision",
 } as const;
+
+/** Providers whose subscription allowance the CLI can read. */
+export const USAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "xai"]);
+
+/** Providers this build no longer serves; listed only while leftovers remain. */
+const RETIRED: ReadonlySet<string> = new Set(["google-antigravity"]);
 
 type AccountState = "ok" | "expiring" | "expired" | "unknown" | "key" | "builtin";
 
@@ -36,6 +48,51 @@ export interface ProviderRows {
 	readonly error?: string;
 }
 
+/** One aggregate: the provider id requests name, and the accounts it tries, in order. */
+export interface PoolChain {
+	readonly name: string;
+	readonly provider: string;
+	readonly order: readonly string[];
+}
+
+/** One saved route: `pma/<id>` and its targets, in order. */
+export interface RouteChain {
+	readonly id: string;
+	readonly mode: string;
+	readonly targets: readonly string[];
+}
+
+export interface Routing {
+	readonly pools: readonly PoolChain[];
+	readonly routes: readonly RouteChain[];
+}
+
+/** One window of a subscription allowance, already in the page's terms. */
+export interface UsageWindowView {
+	readonly label: string;
+	readonly leftPercent: number;
+	readonly resetAt?: number;
+	/**
+	 * What spending it out means. `account` (the default): the account stops answering. `overage`: paid
+	 * use past the plan (Anthropic's extra usage, xAI's on-demand). `model`: one model's own cap, the
+	 * account still answers with the others.
+	 */
+	readonly kind?: "account" | "overage" | "model";
+}
+
+/** The kind of a vendor's window, by its id; the label is for reading, not for deciding. */
+export function windowKind(id: string): "account" | "overage" | "model" {
+	if (/^(extra_usage|on_demand)$/.test(id)) return "overage";
+	if (/^seven_day_.+/.test(id)) return "model";
+	return "account";
+}
+
+/** What the page knows of one account's allowance. */
+export type UsageView =
+	| { readonly kind: "loading" }
+	| { readonly kind: "read"; readonly windows: readonly UsageWindowView[]; readonly plan?: string }
+	| { readonly kind: "failed"; readonly error: string };
+
 /** How long a credential lasts, in the reader's words. */
 export function viaWords(now: number, state: AccountState, expiresAt: number | undefined): string | undefined {
 	if (state === "key" || state === "builtin") return undefined;
@@ -48,13 +105,36 @@ export function viaWords(now: number, state: AccountState, expiresAt: number | u
 	return `until ${new Date(expiresAt).toLocaleDateString()}`;
 }
 
-/** What a usage answer proved about the credential, and the evidence it cites: a 429 is rate limiting, a 401 needs a sign-in. */
-function statusFromNote(note: string | undefined): { status: PluginListStatus; evidence: string } | undefined {
-	if (note === undefined) return undefined;
-	const signIn = /(invalid_grant)|usage failed: (HTTP 401)/i.exec(note);
-	if (signIn !== null) return { status: { label: "needs sign-in", tone: "problem" }, evidence: signIn[1] ?? "HTTP 401" };
-	if (/usage failed: HTTP 429/i.test(note)) return { status: { label: "rate limited", tone: "attention" }, evidence: "HTTP 429" };
-	return undefined;
+/** A vendor's window id in a few letters: `seven_day` is "7d", a 604800 s window is "week". */
+export function windowLabel(id: string, windowSeconds?: number): string {
+	if (windowSeconds === 18_000) return "5h";
+	if (windowSeconds === 604_800) return "week";
+	if (windowSeconds === 86_400) return "day";
+	const known: Record<string, string> = { five_hour: "5h", seven_day: "7d", weekly: "week", daily: "day", monthly: "month" };
+	if (known[id] !== undefined) return known[id];
+	const opus = /^seven_day_(.+)$/.exec(id);
+	if (opus !== null) return `7d ${opus[1]!.replace(/_/g, " ")}`;
+	return id.replace(/_/g, " ");
+}
+
+/** "resets in 3 d" from a unix-seconds time. */
+function resetWords(now: number, resetAt: number): string {
+	const minutes = Math.max(0, Math.round((resetAt * 1000 - now) / 60_000));
+	if (minutes < 60) return `resets in ${String(minutes)} min`;
+	const hours = Math.round(minutes / 60);
+	if (hours < 48) return `resets in ${String(hours)} h`;
+	return `resets in ${String(Math.round(hours / 24))} d`;
+}
+
+/** The allowance as one short phrase: every window's share left, and when an exhausted one comes back. */
+export function usageWords(now: number, usage: UsageView | undefined): string | undefined {
+	if (usage === undefined) return undefined;
+	if (usage.kind === "loading") return "reading usage…";
+	if (usage.kind === "failed") return `usage: ${usage.error}`;
+	if (usage.windows.length === 0) return "no allowance reported";
+	return usage.windows
+		.map((window) => `${window.label} ${String(window.leftPercent)}% left${window.leftPercent === 0 && window.resetAt !== undefined ? `, ${resetWords(now, window.resetAt)}` : ""}`)
+		.join(" · ");
 }
 
 /** The status word and its colour: what the row says at a glance, judged by its own record. */
@@ -69,18 +149,41 @@ export function statusOf(account: AccountRow): PluginListStatus {
 	return { label: "ready", tone: "good" };
 }
 
+/** What the vendor's answer proves, which outranks the clock: a refused token, a rate limit, a spent window. */
+export function statusFromUsage(usage: UsageView | undefined): PluginListStatus | undefined {
+	if (usage === undefined || usage.kind === "loading") return undefined;
+	if (usage.kind === "failed") {
+		if (/invalid_grant|renewal failed|HTTP 40[13]/i.test(usage.error)) return { label: "needs sign-in", tone: "problem" };
+		if (/HTTP 429/i.test(usage.error)) return { label: "rate limited", tone: "attention" };
+		return undefined;
+	}
+	// Only an account-wide window stops the account; a spent model cap or overage budget does not.
+	if (usage.windows.some((window) => (window.kind ?? "account") === "account" && window.leftPercent === 0))
+		// Overage budget left means the account still answers, billed per use.
+		return usage.windows.some((window) => window.kind === "overage" && window.leftPercent > 0)
+			? { label: "on extra usage", tone: "attention" }
+			: { label: "limit reached", tone: "attention" };
+	return undefined;
+}
+
 export interface ListControls {
 	readonly activate: (provider: string, name: string) => void;
 	readonly remove: (provider: string, name: string) => void;
-	readonly usage: (provider: string, name: string) => void;
-	/** Lines the page keeps between reads (a usage answer, a refusal), keyed by provider and name. */
+	/** Read the allowance again for one provider's accounts. */
+	readonly refreshUsage: (provider: string) => void;
+	/** What the page knows of an account's allowance. */
+	readonly usage: (provider: string, name: string) => UsageView | undefined;
+	/** A line a failed press left on the row (a refused switch, a refused removal). */
 	readonly note: (provider: string, name: string) => string | undefined;
 	readonly busy: (key: string) => boolean;
 	/** Whether a row's management panel is open, and the toggle for it. */
 	readonly expanded: (key: string) => boolean;
 	readonly toggle: (key: string) => void;
-	/** The buttons of a management panel, drawn by the host (each acts on its own). */
-	readonly buttons: (key: string, items: readonly ManageButton[]) => unknown;
+	/** A row's opened panel: the account's charts (when it has any) above its own buttons. */
+	readonly body: (key: string, provider: string, name: string, items: readonly ManageButton[]) => unknown;
+	/** The usage overview: its one line (tokens · turns · cost in the shown window), and its opened panel. */
+	readonly spendSummary: () => { readonly window: string; readonly line: string } | undefined;
+	readonly spendChart: () => unknown;
 }
 
 export interface ManageButton {
@@ -92,42 +195,117 @@ export interface ManageButton {
 	readonly run: () => void;
 }
 
-function accountRow(provider: string, account: AccountRow, now: number, controls: ListControls): PluginListRow {
+/** "1st" in the fallback order. */
+function ordinal(n: number): string {
+	const tail = n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th";
+	return `${String(n)}${tail}`;
+}
+
+function accountRow(provider: string, account: AccountRow, now: number, controls: ListControls, place: number | undefined): PluginListRow {
 	const key = `${provider}/${account.name}`;
+	const usage = account.kind === "oauth" ? controls.usage(provider, account.name) : undefined;
 	const note = controls.note(provider, account.name);
-	// What the credential answered beats the clock; the note then shrinks to its evidence below.
-	const proved = statusFromNote(note);
-	const status = proved?.status ?? statusOf(account);
-	const notePart = proved?.evidence ?? note;
-	const detail = [viaWords(now, account.state, account.expiresAt), account.key === undefined ? undefined : `key ${account.key}`, notePart]
+	const status = accountStatus(provider, account, controls) ?? statusOf(account);
+	// Allowance first: it is what decides which account to use. The token's own clock only matters
+	// where nothing better is known, or when it says something is wrong.
+	const allowance = usageWords(now, usage);
+	// A vendor's refusal already says the credential is bad; its lapsed clock would only repeat it.
+	const clock = account.kind === "oauth" && usage?.kind !== "failed" && (allowance === undefined || account.state !== "ok") ? viaWords(now, account.state, account.expiresAt) : undefined;
+	const detail = [
+		place === undefined ? undefined : `${ordinal(place)} in fallback`,
+		allowance,
+		clock === undefined ? undefined : `token ${clock}`,
+		account.key === undefined ? undefined : `key ${account.key}`,
+		note,
+	]
 		.filter((part): part is string => part !== undefined && part !== "")
 		.join(" · ");
 	const busy = controls.busy(key);
-	// Every action lives in the row's own panel, so "use" and "usage" never share a place: using an
-	// account and reading what it has left are independent, and removal belongs to the same row.
 	const buttons: ManageButton[] = [
-		{ id: "use", label: "Use", primary: !account.active, ...(account.active || busy ? { disabled: true } : {}), run: () => { controls.activate(provider, account.name); } },
-		...(account.kind === "builtin"
-			? []
-			: [
-					// The CLI's usage asks an OAuth credential; a key row has none to ask.
-					...(account.kind === "oauth"
-						? [{ id: "usage", label: "Usage", ...(busy ? { disabled: true } : {}), run: () => { controls.usage(provider, account.name); } }]
-						: []),
-					{ id: "remove", label: "Remove", tone: "danger" as const, ...(busy ? { disabled: true } : {}), run: () => { controls.remove(provider, account.name); } },
-				]),
+		{ id: "use", label: account.active ? "In use" : "Use", primary: !account.active, ...(account.active || busy ? { disabled: true } : {}), run: () => { controls.activate(provider, account.name); } },
+		// pi's own login has no stored entry to forget.
+		...(account.kind === "builtin" ? [] : [{ id: "remove", label: "Remove", tone: "danger" as const, ...(busy ? { disabled: true } : {}), run: () => { controls.remove(provider, account.name); } }]),
 	];
 	return {
 		id: key,
-		title: account.active ? `${account.name} (active)` : account.name,
+		title: `${account.kind === "builtin" ? "pi login" : account.name}${account.active ? " (active)" : ""}`,
 		status: busy ? { label: "working…", tone: "neutral" } : status,
 		...(detail === "" ? {} : { detail }),
 		expansion: {
 			expanded: controls.expanded(key),
 			onToggle: () => { controls.toggle(key); },
-			body: () => controls.buttons(key, buttons),
+			body: () => controls.body(key, provider, account.name, buttons),
 		},
 	};
+}
+
+/** The status an account shows on its row; the chain reads the same one so the two never disagree. */
+function accountStatus(provider: string, account: AccountRow | undefined, controls: ListControls): PluginListStatus | undefined {
+	if (account === undefined) return undefined;
+	return statusFromUsage(account.kind === "oauth" ? controls.usage(provider, account.name) : undefined) ?? statusOf(account);
+}
+
+/** Whether an account can take a request now; a spent window without overage or a dead token cannot. */
+const usable = (status: PluginListStatus | undefined): boolean => status !== undefined && status.tone !== "problem" && status.label !== "limit reached";
+
+/** The routing group: how a request to each provider id is answered, and which members can answer now. */
+function routingRows(families: readonly ProviderRows[], routing: Routing, controls: ListControls): PluginListRow[] {
+	const rows: PluginListRow[] = [];
+	// The provider's own id first: `anthropic/*` is what most requests name.
+	const pools = [...routing.pools].sort((a, b) => Number(b.name === b.provider) - Number(a.name === a.provider));
+	for (const pool of pools) {
+		const family = families.find((candidate) => candidate.provider === pool.provider);
+		// Its accounts could not be read: the aggregate may be fine, the page just cannot tell.
+		if (family?.error !== undefined) {
+			rows.push({ id: `pool:${pool.name}`, title: `${pool.name}/*`, detail: `aggregate: accounts could not be read (${family.error})`, status: { label: "unknown", tone: "neutral" } });
+			continue;
+		}
+		const members = pool.order.map((name) => ({ name, status: accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls) }));
+		const ready = members.filter((member) => usable(member.status)).length;
+		// Each member says what keeps it from answering, so the chain is readable without opening rows.
+		// Overage is called out too: it still answers, but it costs money.
+		const chain = members.map((member) => (member.status !== undefined && (!usable(member.status) || member.status.label === "on extra usage") ? `${member.name} (${member.status.label})` : member.name)).join(" → ");
+		rows.push({
+			id: `pool:${pool.name}`,
+			title: `${pool.name}/*`,
+			detail: pool.order.length === 0 ? "aggregate with no account to try" : `aggregate: ${chain}`,
+			status: pool.order.length === 0
+				? { label: "empty", tone: "problem" }
+				: ready === 0
+					? { label: "none usable", tone: "problem" }
+					: ready < pool.order.length
+						? { label: `${String(ready)} of ${String(pool.order.length)} usable`, tone: "attention" }
+						: pool.order.length === 1
+							? { label: "1 account, no fallback", tone: "attention" }
+							: { label: `${String(pool.order.length)} accounts, fails over`, tone: "good" },
+		});
+	}
+	// A provider without an aggregate answers with its active account alone.
+	for (const family of families) {
+		if (family.error !== undefined || routing.pools.some((pool) => pool.name === family.provider)) continue;
+		const stored = family.accounts.filter((account) => account.kind !== "builtin");
+		if (stored.length === 0) continue;
+		rows.push({
+			id: `active:${family.provider}`,
+			title: `${family.provider}/*`,
+			// The rows' own flag, so the chain and the rows can never disagree about who is active.
+			detail: `${(() => {
+				// The stored active account, else pi's own login; either says what keeps it from answering.
+				const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin");
+				const status = accountStatus(family.provider, active, controls);
+				const name = active === undefined ? "pi login" : active.kind === "builtin" ? "pi login" : active.name;
+				return usable(status) && status?.label !== "not signed in" ? name : `${name} (${status?.label ?? "unknown"})`;
+			})()} only · each account is also its own provider`,
+			status: { label: "no fallback", tone: "neutral" },
+		});
+	}
+	for (const route of routing.routes)
+		rows.push({
+			id: `route:${route.id}`,
+			title: `pma/${route.id}`,
+			detail: `route, ${route.mode}: ${route.targets.join(" → ")}`,
+		});
+	return rows;
 }
 
 /** How the read itself is doing, so the host can say "reading", "nothing" and "failed" apart. */
@@ -136,15 +314,72 @@ export interface ReadState {
 	readonly failed: boolean;
 }
 
-/** The page: one group per provider, its accounts, the read state and the page-wide notes. */
-export function accountsListModel(families: readonly ProviderRows[], now: number, controls: ListControls, readState: ReadState = { reading: false, failed: false }): PluginListModel {
-	const groups: PluginListGroup[] = families.map((family) => {
-		return {
+/** The page: routing, one group per provider with accounts, pi's own logins, and the rest in a line. */
+export function accountsListModel(
+	families: readonly ProviderRows[],
+	now: number,
+	controls: ListControls,
+	readState: ReadState = { reading: false, failed: false },
+	routing: Routing = { pools: [], routes: [] },
+): PluginListModel {
+	const groups: PluginListGroup[] = [];
+	const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
+	if (anyStored) {
+		// One line until opened: the page is about accounts and chains; the breakdowns are a press away.
+		const summary = controls.spendSummary();
+		groups.push({
+			id: "usage",
+			heading: "Overview",
+			rows: [{
+				id: "usage:chart",
+				title: summary === undefined ? "Usage" : `Usage · ${summary.window}`,
+				value: summary?.line ?? "reading…",
+				expansion: { expanded: controls.expanded("usage:chart"), onToggle: () => { controls.toggle("usage:chart"); }, body: () => controls.spendChart() },
+			}],
+		});
+	}
+	const routes = routingRows(families, routing, controls);
+	if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
+	const loginsOnly: PluginListRow[] = [];
+	const notSetUp: string[] = [];
+	for (const family of families) {
+		const stored = family.accounts.filter((account) => account.kind !== "builtin");
+		const login = family.accounts.find((account) => account.kind === "builtin");
+		if (family.error !== undefined) {
+			groups.push({ id: family.provider, heading: `${family.label} (${family.error})`, rows: [] });
+			continue;
+		}
+		if (stored.length === 0) {
+			if (login?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" } });
+			// A retired provider is only worth a line while it still holds something to remove.
+			else if (!RETIRED.has(family.provider)) notSetUp.push(family.label);
+			continue;
+		}
+		// The order a request tries them: the aggregate's own, else the active account first.
+		const pool = routing.pools.find((candidate) => candidate.name === family.provider);
+		const order = pool?.order ?? [];
+		const sorted = [...stored].sort((a, b) => {
+			const ia = order.indexOf(a.name);
+			const ib = order.indexOf(b.name);
+			if (ia !== ib) return (ia === -1 ? Infinity : ia) - (ib === -1 ? Infinity : ib);
+			return Number(b.active) - Number(a.active);
+		});
+		// pi's own login only earns a row where it is a real way back, or where it is (wrongly) in use.
+		const rows = [
+			...sorted.map((account) => accountRow(family.provider, account, now, controls, order.length > 1 && order.includes(account.name) ? order.indexOf(account.name) + 1 : undefined)),
+			...(login !== undefined && (login.signedIn === true || login.active) ? [accountRow(family.provider, login, now, controls, undefined)] : []),
+		];
+		const refreshing = stored.some((account) => controls.usage(family.provider, account.name)?.kind === "loading");
+		groups.push({
 			id: family.provider,
-			heading: family.error === undefined ? family.label : `${family.label} (${family.error})`,
-			rows: family.accounts.map((account) => accountRow(family.provider, account, now, controls)),
-		};
-	});
+			heading: family.label,
+			rows,
+			...(USAGE_PROVIDERS.has(family.provider) && stored.some((account) => account.kind === "oauth")
+				? { headingAction: { id: `usage:${family.provider}`, label: refreshing ? "Reading…" : "Refresh usage", disabled: refreshing, run: () => { controls.refreshUsage(family.provider); } } }
+				: {}),
+		});
+	}
+	if (loginsOnly.length > 0) groups.push({ id: "logins", heading: "pi's own logins", rows: loginsOnly });
 	return {
 		// A failed read keeps what it found and says so; an empty one names the way out.
 		read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
@@ -155,9 +390,11 @@ export function accountsListModel(families: readonly ProviderRows[], now: number
 			stale: "The last read failed; what an earlier read found is still shown.",
 		},
 		groups,
-		// Only the login rows exist on a fresh machine; the page says where a real account comes from.
-		notes: [families.some((family) => family.accounts.some((account) => account.kind !== "builtin"))
-			? "Sign-in and re-sign-in happen in a session's /accounts; this page lists, switches and removes what exists."
-			: "No accounts on this machine yet. Sign one in from a session's /accounts."],
+		notes: [
+			...(notSetUp.length > 0 ? [`Not set up: ${notSetUp.join(", ")}.`] : []),
+			anyStored
+				? "Open a row to switch to it or remove it. Sign-in happens in a session's /accounts."
+				: "No accounts on this machine yet. Sign one in from a session's /accounts.",
+		],
 	};
 }

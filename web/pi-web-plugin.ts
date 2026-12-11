@@ -1,5 +1,7 @@
 import type { GlobalPanelContext, HtmlTemplateTag, PluginHostUi, PiWebPlugin } from "@gang-of-beads/pi-web-plugin-api/plugin-api";
-import { accountsListModel, CHANNELS, type ManageButton, type ProviderRows } from "./accountsList.js";
+import { accountsListModel, CHANNELS, type ManageButton, type ProviderRows, type Routing, type UsageView, windowKind, windowLabel } from "./accountsList.js";
+import { overviewLine, renderAccountCharts, renderSpendChart } from "./charts.js";
+import type { Dimension, History } from "./history.js";
 
 /**
  * Accounts: the Go to page for pi-multi-account. It lists every account this machine holds, switches
@@ -47,32 +49,73 @@ function familiesOf(answer: unknown): ProviderRows[] {
 	});
 }
 
-/** The usage answer as one line: what is left of each window. */
-export function usageLine(answer: unknown): string {
-	const record: unknown = Array.isArray(answer) && answer.length > 0 ? answer[0] : undefined;
-	// The CLI reports a failed read on the account's own record; saying "no allowance" then would
-	// read as an empty plan.
-	const failure: unknown = typeof record === "object" && record !== null ? Reflect.get(record, "error") : undefined;
-	if (typeof failure === "string" && failure !== "") return `usage failed: ${failure}`;
-	const windows: unknown = typeof record === "object" && record !== null ? Reflect.get(record, "windows") : undefined;
-	if (!Array.isArray(windows) || windows.length === 0) return "no allowance reported";
-	return windows
-		.flatMap((window: unknown): string[] => {
-			if (typeof window !== "object" || window === null) return [];
-			const id: unknown = Reflect.get(window, "id");
-			const used: unknown = Reflect.get(window, "usedPercent");
-			const resets: unknown = Reflect.get(window, "resetAt");
-			if (typeof id !== "string" || typeof used !== "number") return [];
-			const left = Math.max(0, 100 - used);
-			const when = typeof resets === "number" ? `, resets ${new Date(resets * 1000).toLocaleString()}` : "";
-			return [`${id}: ${String(left)}% left${when}`];
-		})
-		.join(" · ");
+function routingOf(answer: unknown): Routing {
+	const routing: unknown = typeof answer === "object" && answer !== null ? Reflect.get(answer, "routing") : undefined;
+	const list = (key: string): unknown[] => {
+		const value: unknown = typeof routing === "object" && routing !== null ? Reflect.get(routing, key) : undefined;
+		return Array.isArray(value) ? (value as unknown[]) : [];
+	};
+	const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : []);
+	const field = (value: unknown, key: string): unknown => (typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined);
+	return {
+		pools: list("pools").flatMap((pool) => {
+			const name = field(pool, "name");
+			return typeof name === "string" ? [{ name, provider: String(field(pool, "provider") ?? "anthropic"), order: strings(field(pool, "order")) }] : [];
+		}),
+		routes: list("routes").flatMap((route) => {
+			const id = field(route, "id");
+			return typeof id === "string" ? [{ id, mode: String(field(route, "mode") ?? "order"), targets: strings(field(route, "targets")) }] : [];
+		}),
+	};
+}
+
+/** The CLI's usage records, keyed `provider/account`, in the page's terms. */
+export function usageViews(answer: unknown): Map<string, UsageView> {
+	const views = new Map<string, UsageView>();
+	if (!Array.isArray(answer)) return views;
+	for (const record of answer as unknown[]) {
+		if (typeof record !== "object" || record === null) continue;
+		const provider: unknown = Reflect.get(record, "provider");
+		const account: unknown = Reflect.get(record, "account");
+		if (typeof provider !== "string" || typeof account !== "string") continue;
+		const error: unknown = Reflect.get(record, "error");
+		const plan: unknown = Reflect.get(record, "plan");
+		const windows: unknown = Reflect.get(record, "windows");
+		views.set(`${provider}/${account}`, typeof error === "string" && error !== ""
+			? { kind: "failed", error }
+			: {
+					kind: "read",
+					...(typeof plan === "string" ? { plan } : {}),
+					windows: (Array.isArray(windows) ? (windows as unknown[]) : []).flatMap((window) => {
+						if (typeof window !== "object" || window === null) return [];
+						const id: unknown = Reflect.get(window, "id");
+						const used: unknown = Reflect.get(window, "usedPercent");
+						const seconds: unknown = Reflect.get(window, "windowSeconds");
+						const resetAt: unknown = Reflect.get(window, "resetAt");
+						if (typeof id !== "string" || typeof used !== "number") return [];
+						return [{
+							label: windowLabel(id, typeof seconds === "number" ? seconds : undefined),
+							leftPercent: Math.max(0, Math.round(100 - used)),
+							kind: windowKind(id),
+							...(typeof resetAt === "number" ? { resetAt } : {}),
+						}];
+					}),
+				});
+	}
+	return views;
 }
 
 /** What the page keeps between draws: the last list, per-row notes and busy keys, open panels. */
 interface PageState {
 	families: ProviderRows[];
+	routing: Routing;
+	/** Allowances, keyed `provider/account`; read once the list is in, then on Refresh usage. */
+	usage: Map<string, UsageView>;
+	usageStarted: boolean;
+	/** The charts' data, read with the list and refreshed when usage is. */
+	history?: History;
+	scale: "hours" | "days";
+	dimension: Dimension;
 	notes: Map<string, string>;
 	busy: Set<string>;
 	open: Set<string>;
@@ -84,7 +127,7 @@ interface PageState {
 	ticking?: ReturnType<typeof setInterval>;
 }
 
-function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | undefined, context: GlobalPanelContext, state: PageState) {
+function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | undefined, context: GlobalPanelContext, state: PageState) {
 	// Rows carry their actions in an expansion and draw them with renderButton; a host from before
 	// either draws them flat and read-only, so it needs the same sentence as no list at all.
 	if (ui?.renderList === undefined || ui.renderButton === undefined) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
@@ -113,9 +156,50 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 		state.open.delete(key);
 		await act(key, () => call(CHANNELS.remove, { provider, name }), () => { state.notes.set("page", `removed ${name}`); });
 	};
+	/** Read the allowance of every subscription account, or of one provider's; the rows say "reading" meanwhile. */
+	const readUsage = async (provider?: string): Promise<void> => {
+		const targets = state.families
+			.filter((family) => provider === undefined || family.provider === provider)
+			.flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => `${family.provider}/${account.name}`));
+		for (const key of targets) state.usage.set(key, { kind: "loading" });
+		redraw();
+		try {
+			const views = usageViews(await call(CHANNELS.usage, provider === undefined ? {} : { provider }));
+			// The read just left a quota sample; the charts take it in.
+			void readHistory();
+			for (const key of targets) state.usage.set(key, views.get(key) ?? { kind: "failed", error: "not reported" });
+		} catch (error) {
+			const message = error instanceof Error ? error.message.slice(0, 120) : "could not be read";
+			for (const key of targets) state.usage.set(key, { kind: "failed", error: message });
+		}
+		redraw();
+	};
+	const readHistory = async (): Promise<void> => {
+		try {
+			const answer = await call(CHANNELS.history);
+			if (typeof answer === "object" && answer !== null && Array.isArray(Reflect.get(answer, "hours"))) state.history = answer as History;
+		} catch {
+			// no chart this time; the list still works
+		}
+		redraw();
+	};
+	/** `anthropic/work` in the reader's words: the provider's label and the account. */
+	const keyLabel = (key: string): string => {
+		const [provider, account] = key.split("/");
+		const family = state.families.find((candidate) => candidate.provider === provider);
+		return `${family?.label ?? provider ?? key}${account === undefined ? "" : ` · ${account}`}`;
+	};
 	const read = async (): Promise<void> => {
 		try {
-			state.families = familiesOf(await call(CHANNELS.list));
+			const answer = await call(CHANNELS.list);
+			state.families = familiesOf(answer);
+			state.routing = routingOf(answer);
+			// The allowance is network work: once per page, after the accounts it belongs to are known.
+			if (!state.usageStarted) {
+				state.usageStarted = true;
+				void readUsage();
+				void readHistory();
+			}
 			state.at = Date.now();
 			state.failed = false;
 		} catch (error) {
@@ -135,10 +219,8 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 		remove: (provider: string, name: string): void => {
 			void askRemove(provider, name);
 		},
-		usage: (provider: string, name: string): void => {
-			const key = `${provider}/${name}`;
-			void act(key, () => call(CHANNELS.usage, { provider, name }), (answer, note) => { note(usageLine(answer)); });
-		},
+		refreshUsage: (provider: string): void => { void readUsage(provider); },
+		usage: (provider: string, name: string): UsageView | undefined => state.usage.get(`${provider}/${name}`),
 		note: (provider: string, name: string): string | undefined => state.notes.get(`${provider}/${name}`),
 		busy: (key: string): boolean => state.busy.has(key),
 		expanded: (key: string): boolean => state.open.has(key),
@@ -147,9 +229,39 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 			else state.open.add(key);
 			redraw();
 		},
-		buttons: (_key: string, items: readonly ManageButton[]): unknown => html`<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-2,8px);padding:2px 0 6px">
-			${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
-		</div>`,
+		body: (key: string, _provider: string, _name: string, items: readonly ManageButton[]): unknown => {
+			const usage = state.usage.get(key);
+			const windows = usage?.kind === "read"
+				? usage.windows.map((window) => ({
+						id: window.label,
+						label: window.label,
+						left: window.leftPercent,
+						...(window.resetAt === undefined ? {} : { reset: `resets ${new Date(window.resetAt * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` }),
+					}))
+				: [];
+			const history = state.history;
+			const charts = history === undefined || (windows.length === 0 && history.quota[key] === undefined && !history.hours.some((bucket) => bucket.accounts[key] !== undefined))
+				? ""
+				: renderAccountCharts(html, svg, { now: history.now, windows, quota: history.quota[key], hours: history.hours, key });
+			return html`${charts}<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-2,8px);padding:2px 0 6px">
+				${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
+			</div>`;
+		},
+		spendSummary: () => state.history === undefined
+			? undefined
+			: { window: state.scale === "hours" ? "24 h" : "7 d", line: overviewLine(state.scale === "hours" ? state.history.hours : state.history.days) },
+		spendChart: (): unknown => {
+			if (state.history === undefined) return html`<p style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Reading the history…</p>`;
+			// Two small switches: the window, and what the spend is broken down by.
+			const choice = <T extends string>(options: readonly [T, string][], current: T, pick: (value: T) => void) =>
+				// The chosen one is the highlighted one; pressing it again changes nothing.
+				options.map(([value, label]) => host.renderButton({ label, primary: value === current, run: () => { pick(value); redraw(); } }));
+			return html`<div style="display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0 2px">
+					<div style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"]] as const, state.scale, (value) => { state.scale = value; })}</div>
+					<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]] as const, state.dimension, (value) => { state.dimension = value; })}</div>
+				</div>
+				${renderSpendChart(html, svg, state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel)}`;
+		},
 	};
 	/**
 	 * An account added or removed on another device must show here without a reload, so the page asks
@@ -158,7 +270,11 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 	 */
 	const watchStore = (): void => {
 		if (state.ticking !== undefined) return;
+		let ticks = 0;
 		const tick: ReturnType<typeof setInterval> = setInterval(() => {
+			// Turns land in a log the store fingerprint does not cover: the charts re-read once a minute.
+			ticks += 1;
+			if (ticks % 30 === 0) void readHistory();
 			void call(CHANNELS.revision)
 				.then((answer) => {
 					const at = typeof answer === "object" && answer !== null ? Reflect.get(answer, "at") : undefined;
@@ -182,7 +298,7 @@ function page(html: HtmlTemplateTag, call: Call | undefined, ui: PluginHostUi | 
 		void read().then(redraw);
 	}
 	const pageNote = state.notes.get("page");
-	const model = accountsListModel(state.families, state.at, controls, { reading: state.reading, failed: state.failed });
+	const model = accountsListModel(state.families, Date.now(), controls, { reading: state.reading, failed: state.failed }, state.routing);
 	return html`${pageNote === undefined ? "" : html`<p>${pageNote}</p>`}${state.failed ? html`<button type="button" @click=${(): void => { state.notes.delete("page"); state.failed = false; state.reading = true; redraw(); void read().then(redraw); }}>Try again</button>` : ""}${ui.renderList(model)}`;
 }
 
@@ -191,7 +307,7 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state: PageState = { families: [], notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
+		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
 		return {
 			// A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
 			dispose: (): void => {
@@ -204,7 +320,7 @@ const plugin: PiWebPlugin = {
 					title: "Accounts",
 					order: 40,
 					icon: context.svg`<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"></circle><path d="M3.5 19c0-3 2.6-5 5.5-5s5.5 2 5.5 5"></path><path d="M16 8.5h4.5M18.25 6.25v4.5"></path></svg>`,
-					render: (panel: GlobalPanelContext) => page(context.html, call, context.ui, panel, state),
+					render: (panel: GlobalPanelContext) => page(context.html, context.svg, call, context.ui, panel, state),
 				}],
 			},
 		};

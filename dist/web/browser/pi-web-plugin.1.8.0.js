@@ -1,0 +1,652 @@
+// web/accountsList.ts
+var CHANNELS = {
+  list: "accounts.list",
+  activate: "accounts.activate",
+  remove: "accounts.remove",
+  usage: "accounts.usage",
+  /** Hourly and daily spend per account, and the allowance over the last week. */
+  history: "accounts.history",
+  /** A fingerprint of the store, so an open page notices a change made elsewhere. */
+  revision: "accounts.revision"
+};
+var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
+var RETIRED = /* @__PURE__ */ new Set(["google-antigravity"]);
+function windowKind(id) {
+  if (/^(extra_usage|on_demand)$/.test(id)) return "overage";
+  if (/^seven_day_.+/.test(id)) return "model";
+  return "account";
+}
+function viaWords(now, state, expiresAt) {
+  if (state === "key" || state === "builtin") return void 0;
+  if (expiresAt === void 0) return state === "unknown" ? "expiry unknown" : void 0;
+  const minutes = Math.round((expiresAt - now) / 6e4);
+  if (minutes <= 0) return "expired";
+  if (minutes < 60) return `${String(minutes)} min left`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 36) return `${String(hours)} h left`;
+  return `until ${new Date(expiresAt).toLocaleDateString()}`;
+}
+function windowLabel(id, windowSeconds) {
+  if (windowSeconds === 18e3) return "5h";
+  if (windowSeconds === 604800) return "week";
+  if (windowSeconds === 86400) return "day";
+  const known = { five_hour: "5h", seven_day: "7d", weekly: "week", daily: "day", monthly: "month" };
+  if (known[id] !== void 0) return known[id];
+  const opus = /^seven_day_(.+)$/.exec(id);
+  if (opus !== null) return `7d ${opus[1].replace(/_/g, " ")}`;
+  return id.replace(/_/g, " ");
+}
+function resetWords(now, resetAt) {
+  const minutes = Math.max(0, Math.round((resetAt * 1e3 - now) / 6e4));
+  if (minutes < 60) return `resets in ${String(minutes)} min`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 48) return `resets in ${String(hours)} h`;
+  return `resets in ${String(Math.round(hours / 24))} d`;
+}
+function usageWords(now, usage) {
+  if (usage === void 0) return void 0;
+  if (usage.kind === "loading") return "reading usage\u2026";
+  if (usage.kind === "failed") return `usage: ${usage.error}`;
+  if (usage.windows.length === 0) return "no allowance reported";
+  return usage.windows.map((window) => `${window.label} ${String(window.leftPercent)}% left${window.leftPercent === 0 && window.resetAt !== void 0 ? `, ${resetWords(now, window.resetAt)}` : ""}`).join(" \xB7 ");
+}
+function statusOf(account) {
+  if (account.kind === "builtin") return account.signedIn === true ? { label: "pi login", tone: "neutral" } : { label: "not signed in", tone: "attention" };
+  if (account.kind === "api_key") return { label: "API key", tone: "neutral" };
+  if (account.state === "expired") return { label: "token expired", tone: "attention" };
+  if (account.state === "expiring") return { label: "expiring", tone: "attention" };
+  if (account.state === "unknown") return { label: "unknown", tone: "neutral" };
+  return { label: "ready", tone: "good" };
+}
+function statusFromUsage(usage) {
+  if (usage === void 0 || usage.kind === "loading") return void 0;
+  if (usage.kind === "failed") {
+    if (/invalid_grant|renewal failed|HTTP 40[13]/i.test(usage.error)) return { label: "needs sign-in", tone: "problem" };
+    if (/HTTP 429/i.test(usage.error)) return { label: "rate limited", tone: "attention" };
+    return void 0;
+  }
+  if (usage.windows.some((window) => (window.kind ?? "account") === "account" && window.leftPercent === 0))
+    return usage.windows.some((window) => window.kind === "overage" && window.leftPercent > 0) ? { label: "on extra usage", tone: "attention" } : { label: "limit reached", tone: "attention" };
+  return void 0;
+}
+function ordinal(n) {
+  const tail = n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th";
+  return `${String(n)}${tail}`;
+}
+function accountRow(provider, account, now, controls, place) {
+  const key = `${provider}/${account.name}`;
+  const usage = account.kind === "oauth" ? controls.usage(provider, account.name) : void 0;
+  const note = controls.note(provider, account.name);
+  const status = accountStatus(provider, account, controls) ?? statusOf(account);
+  const allowance = usageWords(now, usage);
+  const clock = account.kind === "oauth" && usage?.kind !== "failed" && (allowance === void 0 || account.state !== "ok") ? viaWords(now, account.state, account.expiresAt) : void 0;
+  const detail = [
+    place === void 0 ? void 0 : `${ordinal(place)} in fallback`,
+    allowance,
+    clock === void 0 ? void 0 : `token ${clock}`,
+    account.key === void 0 ? void 0 : `key ${account.key}`,
+    note
+  ].filter((part) => part !== void 0 && part !== "").join(" \xB7 ");
+  const busy = controls.busy(key);
+  const buttons = [
+    { id: "use", label: account.active ? "In use" : "Use", primary: !account.active, ...account.active || busy ? { disabled: true } : {}, run: () => {
+      controls.activate(provider, account.name);
+    } },
+    // pi's own login has no stored entry to forget.
+    ...account.kind === "builtin" ? [] : [{ id: "remove", label: "Remove", tone: "danger", ...busy ? { disabled: true } : {}, run: () => {
+      controls.remove(provider, account.name);
+    } }]
+  ];
+  return {
+    id: key,
+    title: `${account.kind === "builtin" ? "pi login" : account.name}${account.active ? " (active)" : ""}`,
+    status: busy ? { label: "working\u2026", tone: "neutral" } : status,
+    ...detail === "" ? {} : { detail },
+    expansion: {
+      expanded: controls.expanded(key),
+      onToggle: () => {
+        controls.toggle(key);
+      },
+      body: () => controls.body(key, provider, account.name, buttons)
+    }
+  };
+}
+function accountStatus(provider, account, controls) {
+  if (account === void 0) return void 0;
+  return statusFromUsage(account.kind === "oauth" ? controls.usage(provider, account.name) : void 0) ?? statusOf(account);
+}
+var usable = (status) => status !== void 0 && status.tone !== "problem" && status.label !== "limit reached";
+function routingRows(families, routing, controls) {
+  const rows = [];
+  const pools = [...routing.pools].sort((a, b) => Number(b.name === b.provider) - Number(a.name === a.provider));
+  for (const pool of pools) {
+    const family = families.find((candidate) => candidate.provider === pool.provider);
+    if (family?.error !== void 0) {
+      rows.push({ id: `pool:${pool.name}`, title: `${pool.name}/*`, detail: `aggregate: accounts could not be read (${family.error})`, status: { label: "unknown", tone: "neutral" } });
+      continue;
+    }
+    const members = pool.order.map((name) => ({ name, status: accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls) }));
+    const ready = members.filter((member) => usable(member.status)).length;
+    const chain = members.map((member) => member.status !== void 0 && (!usable(member.status) || member.status.label === "on extra usage") ? `${member.name} (${member.status.label})` : member.name).join(" \u2192 ");
+    rows.push({
+      id: `pool:${pool.name}`,
+      title: `${pool.name}/*`,
+      detail: pool.order.length === 0 ? "aggregate with no account to try" : `aggregate: ${chain}`,
+      status: pool.order.length === 0 ? { label: "empty", tone: "problem" } : ready === 0 ? { label: "none usable", tone: "problem" } : ready < pool.order.length ? { label: `${String(ready)} of ${String(pool.order.length)} usable`, tone: "attention" } : pool.order.length === 1 ? { label: "1 account, no fallback", tone: "attention" } : { label: `${String(pool.order.length)} accounts, fails over`, tone: "good" }
+    });
+  }
+  for (const family of families) {
+    if (family.error !== void 0 || routing.pools.some((pool) => pool.name === family.provider)) continue;
+    const stored = family.accounts.filter((account) => account.kind !== "builtin");
+    if (stored.length === 0) continue;
+    rows.push({
+      id: `active:${family.provider}`,
+      title: `${family.provider}/*`,
+      // The rows' own flag, so the chain and the rows can never disagree about who is active.
+      detail: `${(() => {
+        const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin");
+        const status = accountStatus(family.provider, active, controls);
+        const name = active === void 0 ? "pi login" : active.kind === "builtin" ? "pi login" : active.name;
+        return usable(status) && status?.label !== "not signed in" ? name : `${name} (${status?.label ?? "unknown"})`;
+      })()} only \xB7 each account is also its own provider`,
+      status: { label: "no fallback", tone: "neutral" }
+    });
+  }
+  for (const route of routing.routes)
+    rows.push({
+      id: `route:${route.id}`,
+      title: `pma/${route.id}`,
+      detail: `route, ${route.mode}: ${route.targets.join(" \u2192 ")}`
+    });
+  return rows;
+}
+function accountsListModel(families, now, controls, readState = { reading: false, failed: false }, routing = { pools: [], routes: [] }) {
+  const groups = [];
+  const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
+  if (anyStored) {
+    const summary = controls.spendSummary();
+    groups.push({
+      id: "usage",
+      heading: "Overview",
+      rows: [{
+        id: "usage:chart",
+        title: summary === void 0 ? "Usage" : `Usage \xB7 ${summary.window}`,
+        value: summary?.line ?? "reading\u2026",
+        expansion: { expanded: controls.expanded("usage:chart"), onToggle: () => {
+          controls.toggle("usage:chart");
+        }, body: () => controls.spendChart() }
+      }]
+    });
+  }
+  const routes = routingRows(families, routing, controls);
+  if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
+  const loginsOnly = [];
+  const notSetUp = [];
+  for (const family of families) {
+    const stored = family.accounts.filter((account) => account.kind !== "builtin");
+    const login = family.accounts.find((account) => account.kind === "builtin");
+    if (family.error !== void 0) {
+      groups.push({ id: family.provider, heading: `${family.label} (${family.error})`, rows: [] });
+      continue;
+    }
+    if (stored.length === 0) {
+      if (login?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" } });
+      else if (!RETIRED.has(family.provider)) notSetUp.push(family.label);
+      continue;
+    }
+    const pool = routing.pools.find((candidate) => candidate.name === family.provider);
+    const order = pool?.order ?? [];
+    const sorted = [...stored].sort((a, b) => {
+      const ia = order.indexOf(a.name);
+      const ib = order.indexOf(b.name);
+      if (ia !== ib) return (ia === -1 ? Infinity : ia) - (ib === -1 ? Infinity : ib);
+      return Number(b.active) - Number(a.active);
+    });
+    const rows = [
+      ...sorted.map((account) => accountRow(family.provider, account, now, controls, order.length > 1 && order.includes(account.name) ? order.indexOf(account.name) + 1 : void 0)),
+      ...login !== void 0 && (login.signedIn === true || login.active) ? [accountRow(family.provider, login, now, controls, void 0)] : []
+    ];
+    const refreshing = stored.some((account) => controls.usage(family.provider, account.name)?.kind === "loading");
+    groups.push({
+      id: family.provider,
+      heading: family.label,
+      rows,
+      ...USAGE_PROVIDERS.has(family.provider) && stored.some((account) => account.kind === "oauth") ? { headingAction: { id: `usage:${family.provider}`, label: refreshing ? "Reading\u2026" : "Refresh usage", disabled: refreshing, run: () => {
+        controls.refreshUsage(family.provider);
+      } } } : {}
+    });
+  }
+  if (loginsOnly.length > 0) groups.push({ id: "logins", heading: "pi's own logins", rows: loginsOnly });
+  return {
+    // A failed read keeps what it found and says so; an empty one names the way out.
+    read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
+    words: {
+      empty: "No accounts on this machine yet. Sign one in from a session's /accounts.",
+      reading: "Reading the accounts\u2026",
+      failed: "The accounts could not be read.",
+      stale: "The last read failed; what an earlier read found is still shown."
+    },
+    groups,
+    notes: [
+      ...notSetUp.length > 0 ? [`Not set up: ${notSetUp.join(", ")}.`] : [],
+      anyStored ? "Open a row to switch to it or remove it. Sign-in happens in a session's /accounts." : "No accounts on this machine yet. Sign one in from a session's /accounts."
+    ]
+  };
+}
+
+// web/charts.ts
+var by = (dimension) => (bucket) => bucket[dimension] ?? {};
+var PALETTE = ["#5b8def", "#e0a03b", "#4cb782", "#d0587e", "#9b6be0", "#3bb5c4", "#c9864a", "#7f8c9a"];
+var colourOf = (index) => PALETTE[index % PALETTE.length];
+function compact(n) {
+  if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(n >= 1e4 ? 0 : 1)}k`;
+  return String(Math.round(n));
+}
+function money(n) {
+  return n === 0 ? "$0" : n < 0.01 ? "<$0.01" : `$${n.toFixed(n < 10 ? 2 : 0)}`;
+}
+function seriesOf(buckets, pick = by("accounts")) {
+  const totals = /* @__PURE__ */ new Map();
+  for (const bucket of buckets) for (const [key, spend] of Object.entries(pick(bucket))) totals.set(key, (totals.get(key) ?? 0) + spend.tokens);
+  return [...totals].filter(([, tokens]) => tokens > 0).sort((a, b) => b[1] - a[1]).map(([key]) => key);
+}
+function stackedBars(buckets, series, width, height, pick = by("accounts")) {
+  const totals = buckets.map((bucket) => series.reduce((sum, key) => sum + (pick(bucket)[key]?.tokens ?? 0), 0));
+  const max = Math.max(0, ...totals);
+  const slot = buckets.length === 0 ? 0 : width / buckets.length;
+  const gap = Math.min(2, slot * 0.2);
+  const rects = [];
+  if (max === 0) return { rects, max };
+  buckets.forEach((bucket, column) => {
+    let top = height;
+    series.forEach((key, index) => {
+      const tokens = pick(bucket)[key]?.tokens ?? 0;
+      if (tokens <= 0) return;
+      const h = tokens / max * height;
+      top -= h;
+      rects.push({ series: index, x: column * slot + gap / 2, y: Math.max(0, top), width: Math.max(0, slot - gap), height: Math.min(h, top + h) });
+    });
+  });
+  return { rects, max };
+}
+function quotaPath(points, from, to, width, height) {
+  const span = Math.max(1, to - from);
+  return points.filter((point) => point.at >= from && point.at <= to).map((point) => `${((point.at - from) / span * width).toFixed(1)},${(height - point.left / 100 * height).toFixed(1)}`).join(" ");
+}
+var quotaColour = (left) => left >= 50 ? "var(--pi-success, #4cb782)" : left >= 20 ? "var(--pi-warning, #e0a03b)" : "var(--pi-danger, #d0587e)";
+var MUTED = "color:var(--pi-muted);font-size:var(--pi-text-xs,12px)";
+function hourLabel(start) {
+  return new Date(start).toLocaleTimeString([], { hour: "numeric" });
+}
+function dayLabel(start) {
+  return new Date(start).toLocaleDateString([], { weekday: "short" });
+}
+function totalsOf(buckets, pick = by("accounts")) {
+  const all = { tokens: 0, cacheRead: 0, cost: 0, turns: 0 };
+  const per = /* @__PURE__ */ new Map();
+  for (const bucket of buckets)
+    for (const [key, spend] of Object.entries(pick(bucket))) {
+      const into = per.get(key) ?? { tokens: 0, cacheRead: 0, cost: 0, turns: 0 };
+      for (const sum of [into, all]) {
+        sum.tokens += spend.tokens;
+        sum.cacheRead += spend.cacheRead;
+        sum.cost += spend.cost;
+        sum.turns += spend.turns;
+      }
+      per.set(key, into);
+    }
+  return { all, series: [...per].sort((a, b) => b[1].tokens - a[1].tokens) };
+}
+function overviewLine(buckets) {
+  const { all } = totalsOf(buckets);
+  if (all.turns === 0) return "no turns recorded yet";
+  return `${compact(all.tokens)} tok \xB7 ${String(all.turns)} turns${all.cost > 0 ? ` \xB7 ${money(all.cost)}` : ""}`;
+}
+function renderSpendChart(html, svg, buckets, scale, dimension, label) {
+  const pick = by(dimension);
+  const series = seriesOf(buckets, pick);
+  if (series.length === 0)
+    return html`<p style=${MUTED}>No turns recorded in this window yet. Turns are counted from this version on, in pi sessions and through the gateway.</p>`;
+  const W = 480;
+  const H = 120;
+  const { rects, max } = stackedBars(buckets, series, W, H, pick);
+  const { all, series: totals } = totalsOf(buckets, pick);
+  const name = dimension === "accounts" ? label : (key) => key;
+  const ticks = scale === "hours" ? [0, 6, 12, 18, buckets.length - 1] : buckets.map((_, index) => index);
+  return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
+		<div style="display:flex;justify-content:space-between;${MUTED}"><span>tokens per ${scale === "hours" ? "hour" : "day"}</span><span>peak ${compact(max)}</span></div>
+		<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label=${`Tokens per ${scale === "hours" ? "hour" : "day"} by ${dimension.slice(0, -1)}`} style="width:100%;height:120px;display:block;border-bottom:1px solid var(--pi-border)">
+			${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(rect.series)}><title>${name(series[rect.series])}</title></rect>`)}
+		</svg>
+		<div style="position:relative;height:14px;${MUTED}">
+			${ticks.map((index) => html`<span style="position:absolute;left:${(index + 0.5) / buckets.length * 100}%;transform:translateX(${index === 0 ? "-10%" : index === buckets.length - 1 ? "-90%" : "-50%"});white-space:nowrap">${index === buckets.length - 1 ? "now" : scale === "hours" ? hourLabel(buckets[index].start) : dayLabel(buckets[index].start)}</span>`)}
+		</div>
+		<table style="width:100%;border-collapse:collapse;font-size:var(--pi-text-xs,12px)">
+			<thead><tr style="color:var(--pi-muted);text-align:right"><th style="text-align:left;font-weight:normal;padding:2px 0">${dimension === "accounts" ? "account" : dimension === "models" ? "model" : "provider"}</th><th style="font-weight:normal">tokens</th><th style="font-weight:normal">share</th><th style="font-weight:normal">turns</th><th style="font-weight:normal">cost</th></tr></thead>
+			<tbody>
+				${totals.map(([key, spend]) => html`<tr style="text-align:right;border-top:1px solid var(--pi-border-muted, rgba(127,127,127,.2))">
+					<td style="text-align:left;padding:3px 0;max-width:0;width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${colourOf(Math.max(0, series.indexOf(key)))}"></span>${name(key)}</td>
+					<td>${compact(spend.tokens)}</td>
+					<td>${all.tokens === 0 ? "\u2013" : `${String(Math.round(spend.tokens / all.tokens * 100))}%`}</td>
+					<td>${String(spend.turns)}</td>
+					<td>${spend.cost > 0 ? money(spend.cost) : "\u2013"}</td>
+				</tr>`)}
+			</tbody>
+		</table>
+		<div style=${MUTED}>tokens are input + output + cache writes; cache reads (${compact(all.cacheRead)}) are left out</div>
+	</div>`;
+}
+function renderAccountCharts(html, svg, input) {
+  const W = 480;
+  const weekAgo = input.now - 7 * 24 * 36e5;
+  const lines = Object.entries(input.quota ?? {}).filter(([, points]) => points.length > 1);
+  const own = input.hours.map((bucket) => ({ start: bucket.start, accounts: bucket.accounts[input.key] === void 0 ? {} : { [input.key]: bucket.accounts[input.key] } }));
+  const { rects, max } = stackedBars(own, [input.key], W, 48);
+  return html`<div style="display:grid;gap:10px;padding:2px 0 8px">
+		${input.windows.length === 0 ? "" : html`<div style="display:grid;gap:6px">
+			${input.windows.map((window) => html`<div style="display:grid;gap:3px">
+				<div style="display:flex;justify-content:space-between;font-size:var(--pi-text-xs,12px)"><span>${window.label}</span><span style="color:var(--pi-muted)">${String(window.left)}% left${window.reset === void 0 ? "" : ` \xB7 ${window.reset}`}</span></div>
+				<div role="meter" aria-label=${`${window.label} remaining`} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${window.left} style="height:8px;border-radius:4px;background:var(--pi-border-muted, rgba(127,127,127,.2));overflow:hidden">
+					<div style="height:100%;width:${window.left}%;background:${quotaColour(window.left)}"></div>
+				</div>
+			</div>`)}
+		</div>`}
+		${lines.length === 0 ? "" : html`<div style="display:grid;gap:3px">
+			<div style=${MUTED}>remaining over the last 7 days</div>
+			<svg viewBox="0 0 ${W} 60" preserveAspectRatio="none" role="img" aria-label="Remaining allowance over the last 7 days" style="width:100%;height:60px;display:block;border-bottom:1px solid var(--pi-border)">
+				${lines.map(([, points], index) => svg`<polyline fill="none" stroke=${colourOf(index)} stroke-width="2" vector-effect="non-scaling-stroke" points=${quotaPath(points, weekAgo, input.now, W, 60)}></polyline>`)}
+			</svg>
+			${lines.length > 1 ? html`<div style="display:flex;gap:10px;${MUTED}">${lines.map(([id], index) => html`<span><span style="color:${colourOf(index)}">■</span> ${id}</span>`)}</div>` : ""}
+		</div>`}
+		${max === 0 ? html`<div style=${MUTED}>no turns on this account in the last 24 hours</div>` : html`<div style="display:grid;gap:3px">
+			<div style="display:flex;justify-content:space-between;${MUTED}"><span>tokens per hour, last 24 h</span><span>peak ${compact(max)}</span></div>
+			<svg viewBox="0 0 ${W} 48" preserveAspectRatio="none" role="img" aria-label="Tokens per hour on this account" style="width:100%;height:48px;display:block;border-bottom:1px solid var(--pi-border)">
+				${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(0)}></rect>`)}
+			</svg>
+		</div>`}
+	</div>`;
+}
+
+// web/pi-web-plugin.ts
+function familiesOf(answer) {
+  const families = typeof answer === "object" && answer !== null ? Reflect.get(answer, "families") : void 0;
+  if (!Array.isArray(families)) return [];
+  return families.flatMap((entry) => {
+    if (typeof entry !== "object" || entry === null) return [];
+    const provider = Reflect.get(entry, "provider");
+    if (typeof provider !== "string") return [];
+    const accounts = Reflect.get(entry, "accounts");
+    const error = Reflect.get(entry, "error");
+    return [{
+      provider,
+      label: typeof Reflect.get(entry, "label") === "string" ? String(Reflect.get(entry, "label")) : provider,
+      active: typeof Reflect.get(entry, "active") === "string" ? String(Reflect.get(entry, "active")) : null,
+      error: typeof error === "string" ? error : void 0,
+      accounts: Array.isArray(accounts) ? accounts.flatMap((account) => {
+        if (typeof account !== "object" || account === null) return [];
+        const name = Reflect.get(account, "name");
+        const kind = Reflect.get(account, "kind");
+        const state = Reflect.get(account, "state");
+        if (typeof name !== "string" || kind !== "oauth" && kind !== "api_key" && kind !== "builtin") return [];
+        const expiresAt = Reflect.get(account, "expiresAt");
+        const key = Reflect.get(account, "key");
+        return [{
+          name,
+          kind,
+          state: typeof state === "string" ? state : "unknown",
+          active: Reflect.get(account, "active") === true,
+          ...typeof expiresAt === "number" ? { expiresAt } : {},
+          ...typeof key === "string" ? { key } : {},
+          ...Reflect.get(account, "signedIn") === true ? { signedIn: true } : {}
+        }];
+      }) : []
+    }];
+  });
+}
+function routingOf(answer) {
+  const routing = typeof answer === "object" && answer !== null ? Reflect.get(answer, "routing") : void 0;
+  const list = (key) => {
+    const value = typeof routing === "object" && routing !== null ? Reflect.get(routing, key) : void 0;
+    return Array.isArray(value) ? value : [];
+  };
+  const strings = (value) => Array.isArray(value) ? value.filter((item) => typeof item === "string") : [];
+  const field = (value, key) => typeof value === "object" && value !== null ? Reflect.get(value, key) : void 0;
+  return {
+    pools: list("pools").flatMap((pool) => {
+      const name = field(pool, "name");
+      return typeof name === "string" ? [{ name, provider: String(field(pool, "provider") ?? "anthropic"), order: strings(field(pool, "order")) }] : [];
+    }),
+    routes: list("routes").flatMap((route) => {
+      const id = field(route, "id");
+      return typeof id === "string" ? [{ id, mode: String(field(route, "mode") ?? "order"), targets: strings(field(route, "targets")) }] : [];
+    })
+  };
+}
+function usageViews(answer) {
+  const views = /* @__PURE__ */ new Map();
+  if (!Array.isArray(answer)) return views;
+  for (const record of answer) {
+    if (typeof record !== "object" || record === null) continue;
+    const provider = Reflect.get(record, "provider");
+    const account = Reflect.get(record, "account");
+    if (typeof provider !== "string" || typeof account !== "string") continue;
+    const error = Reflect.get(record, "error");
+    const plan = Reflect.get(record, "plan");
+    const windows = Reflect.get(record, "windows");
+    views.set(`${provider}/${account}`, typeof error === "string" && error !== "" ? { kind: "failed", error } : {
+      kind: "read",
+      ...typeof plan === "string" ? { plan } : {},
+      windows: (Array.isArray(windows) ? windows : []).flatMap((window) => {
+        if (typeof window !== "object" || window === null) return [];
+        const id = Reflect.get(window, "id");
+        const used = Reflect.get(window, "usedPercent");
+        const seconds = Reflect.get(window, "windowSeconds");
+        const resetAt = Reflect.get(window, "resetAt");
+        if (typeof id !== "string" || typeof used !== "number") return [];
+        return [{
+          label: windowLabel(id, typeof seconds === "number" ? seconds : void 0),
+          leftPercent: Math.max(0, Math.round(100 - used)),
+          kind: windowKind(id),
+          ...typeof resetAt === "number" ? { resetAt } : {}
+        }];
+      })
+    });
+  }
+  return views;
+}
+function page(html, svg, call, ui, context, state) {
+  if (ui?.renderList === void 0 || ui.renderButton === void 0) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
+  const host = ui;
+  if (call === void 0) return html`<p>This page needs a newer PI WEB to reach the account store.</p>`;
+  const redraw = () => {
+    context.host.requestRender();
+  };
+  const act = async (key, run, after) => {
+    state.busy.add(key);
+    redraw();
+    try {
+      const answer = await run();
+      after?.(answer, (text) => {
+        state.notes.set(key, text);
+      });
+    } catch (error) {
+      state.notes.set(key, error instanceof Error ? error.message.slice(0, 160) : "the change failed");
+    } finally {
+      state.busy.delete(key);
+      await read();
+      redraw();
+    }
+  };
+  const askRemove = async (provider, name) => {
+    if (ui?.confirm !== void 0 && !await ui.confirm({ title: `Remove ${name}?`, message: "It is forgotten on this machine; an account needs a sign-in to come back.", confirmLabel: "Remove", tone: "danger" })) return;
+    const key = `${provider}/${name}`;
+    state.notes.delete(key);
+    state.open.delete(key);
+    await act(key, () => call(CHANNELS.remove, { provider, name }), () => {
+      state.notes.set("page", `removed ${name}`);
+    });
+  };
+  const readUsage = async (provider) => {
+    const targets = state.families.filter((family) => provider === void 0 || family.provider === provider).flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => `${family.provider}/${account.name}`));
+    for (const key of targets) state.usage.set(key, { kind: "loading" });
+    redraw();
+    try {
+      const views = usageViews(await call(CHANNELS.usage, provider === void 0 ? {} : { provider }));
+      void readHistory();
+      for (const key of targets) state.usage.set(key, views.get(key) ?? { kind: "failed", error: "not reported" });
+    } catch (error) {
+      const message = error instanceof Error ? error.message.slice(0, 120) : "could not be read";
+      for (const key of targets) state.usage.set(key, { kind: "failed", error: message });
+    }
+    redraw();
+  };
+  const readHistory = async () => {
+    try {
+      const answer = await call(CHANNELS.history);
+      if (typeof answer === "object" && answer !== null && Array.isArray(Reflect.get(answer, "hours"))) state.history = answer;
+    } catch {
+    }
+    redraw();
+  };
+  const keyLabel = (key) => {
+    const [provider, account] = key.split("/");
+    const family = state.families.find((candidate) => candidate.provider === provider);
+    return `${family?.label ?? provider ?? key}${account === void 0 ? "" : ` \xB7 ${account}`}`;
+  };
+  const read = async () => {
+    try {
+      const answer = await call(CHANNELS.list);
+      state.families = familiesOf(answer);
+      state.routing = routingOf(answer);
+      if (!state.usageStarted) {
+        state.usageStarted = true;
+        void readUsage();
+        void readHistory();
+      }
+      state.at = Date.now();
+      state.failed = false;
+    } catch (error) {
+      state.notes.set("page", error instanceof Error ? error.message : "the account list could not be read");
+      state.failed = true;
+    } finally {
+      state.reading = false;
+    }
+  };
+  const controls = {
+    activate: (provider, name) => {
+      state.notes.delete(`${provider}/${name}`);
+      void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
+    },
+    // Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
+    remove: (provider, name) => {
+      void askRemove(provider, name);
+    },
+    refreshUsage: (provider) => {
+      void readUsage(provider);
+    },
+    usage: (provider, name) => state.usage.get(`${provider}/${name}`),
+    note: (provider, name) => state.notes.get(`${provider}/${name}`),
+    busy: (key) => state.busy.has(key),
+    expanded: (key) => state.open.has(key),
+    toggle: (key) => {
+      if (state.open.has(key)) state.open.delete(key);
+      else state.open.add(key);
+      redraw();
+    },
+    body: (key, _provider, _name, items) => {
+      const usage = state.usage.get(key);
+      const windows = usage?.kind === "read" ? usage.windows.map((window) => ({
+        id: window.label,
+        label: window.label,
+        left: window.leftPercent,
+        ...window.resetAt === void 0 ? {} : { reset: `resets ${new Date(window.resetAt * 1e3).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}` }
+      })) : [];
+      const history = state.history;
+      const charts = history === void 0 || windows.length === 0 && history.quota[key] === void 0 && !history.hours.some((bucket) => bucket.accounts[key] !== void 0) ? "" : renderAccountCharts(html, svg, { now: history.now, windows, quota: history.quota[key], hours: history.hours, key });
+      return html`${charts}<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-2,8px);padding:2px 0 6px">
+				${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
+			</div>`;
+    },
+    spendSummary: () => state.history === void 0 ? void 0 : { window: state.scale === "hours" ? "24 h" : "7 d", line: overviewLine(state.scale === "hours" ? state.history.hours : state.history.days) },
+    spendChart: () => {
+      if (state.history === void 0) return html`<p style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Reading the history…</p>`;
+      const choice = (options, current, pick) => (
+        // The chosen one is the highlighted one; pressing it again changes nothing.
+        options.map(([value, label]) => host.renderButton({ label, primary: value === current, run: () => {
+          pick(value);
+          redraw();
+        } }))
+      );
+      return html`<div style="display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0 2px">
+					<div style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"]], state.scale, (value) => {
+        state.scale = value;
+      })}</div>
+					<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]], state.dimension, (value) => {
+        state.dimension = value;
+      })}</div>
+				</div>
+				${renderSpendChart(html, svg, state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel)}`;
+    }
+  };
+  const watchStore = () => {
+    if (state.ticking !== void 0) return;
+    let ticks = 0;
+    const tick = setInterval(() => {
+      ticks += 1;
+      if (ticks % 30 === 0) void readHistory();
+      void call(CHANNELS.revision).then((answer) => {
+        const at = typeof answer === "object" && answer !== null ? Reflect.get(answer, "at") : void 0;
+        if (typeof at !== "string" || at === state.seen) return;
+        const seeded = state.seen !== "";
+        state.seen = at;
+        if (seeded) void read().then(redraw);
+      }).catch(() => void 0);
+    }, 2e3);
+    state.ticking = tick;
+    tick.unref?.();
+  };
+  watchStore();
+  if (state.at === 0 && !state.reading && !state.failed) {
+    state.reading = true;
+    void read().then(redraw);
+  }
+  const pageNote = state.notes.get("page");
+  const model = accountsListModel(state.families, Date.now(), controls, { reading: state.reading, failed: state.failed }, state.routing);
+  return html`${pageNote === void 0 ? "" : html`<p>${pageNote}</p>`}${state.failed ? html`<button type="button" @click=${() => {
+    state.notes.delete("page");
+    state.failed = false;
+    state.reading = true;
+    redraw();
+    void read().then(redraw);
+  }}>Try again</button>` : ""}${ui.renderList(model)}`;
+}
+var plugin = {
+  apiVersion: 2,
+  name: "Accounts",
+  activate: (context) => {
+    const call = context.callOperation === void 0 ? void 0 : (operation, input) => context.callOperation(operation, input);
+    const state = { families: [], routing: { pools: [], routes: [] }, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "" };
+    return {
+      // A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
+      dispose: () => {
+        if (state.ticking !== void 0) clearInterval(state.ticking);
+        state.ticking = void 0;
+      },
+      contributions: {
+        globalPanels: [{
+          id: "accounts",
+          title: "Accounts",
+          order: 40,
+          icon: context.svg`<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="9" cy="8" r="3.2"></circle><path d="M3.5 19c0-3 2.6-5 5.5-5s5.5 2 5.5 5"></path><path d="M16 8.5h4.5M18.25 6.25v4.5"></path></svg>`,
+          render: (panel) => page(context.html, context.svg, call, context.ui, panel, state)
+        }]
+      }
+    };
+  }
+};
+var pi_web_plugin_default = plugin;
+export {
+  pi_web_plugin_default as default,
+  usageViews
+};

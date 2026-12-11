@@ -1,6 +1,125 @@
 // web/server-plugin.ts
 import { readFileSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { homedir } from "node:os";
+
+// web/accountsList.ts
+function windowLabel(id, windowSeconds) {
+  if (windowSeconds === 18e3) return "5h";
+  if (windowSeconds === 604800) return "week";
+  if (windowSeconds === 86400) return "day";
+  const known = { five_hour: "5h", seven_day: "7d", weekly: "week", daily: "day", monthly: "month" };
+  if (known[id] !== void 0) return known[id];
+  const opus = /^seven_day_(.+)$/.exec(id);
+  if (opus !== null) return `7d ${opus[1].replace(/_/g, " ")}`;
+  return id.replace(/_/g, " ");
+}
+
+// web/history.ts
+var HOUR = 36e5;
+function parseLines(text) {
+  return text.split("\n").flatMap((line) => {
+    if (line.trim() === "") return [];
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+var num = (value) => typeof value === "number" && Number.isFinite(value) ? value : 0;
+var str = (value) => typeof value === "string" && value !== "" ? value : void 0;
+var get = (value, key) => typeof value === "object" && value !== null ? Reflect.get(value, key) : void 0;
+function turnsOf(activity, gateway) {
+  const turns = [];
+  for (const line of parseLines(activity)) {
+    const provider = str(get(line, "provider"));
+    if (provider === void 0) continue;
+    const account = str(get(line, "account"));
+    turns.push({
+      at: num(get(line, "at")),
+      key: account === void 0 ? provider : `${provider}/${account}`,
+      provider,
+      model: str(get(line, "model")) ?? "unknown",
+      tokens: num(get(line, "input")) + num(get(line, "output")) + num(get(line, "cacheWrite")),
+      cacheRead: num(get(line, "cacheRead")),
+      cost: num(get(line, "cost"))
+    });
+  }
+  for (const line of parseLines(gateway)) {
+    const target = str(get(line, "target"));
+    if (target === void 0 || num(get(line, "status")) >= 400) continue;
+    const [provider = "", account = "", ...rest] = target.split("/");
+    if (provider === "") continue;
+    const model = rest.join("/").replace(/:(anthropic-messages|openai-completions|openai-responses)$/, "") || "unknown";
+    const estimated = get(line, "estimated") === true;
+    const cacheRead = num(get(line, "cacheRead"));
+    turns.push({
+      at: num(get(line, "at")),
+      key: account === "" ? provider : `${provider}/${account}`,
+      provider,
+      model,
+      tokens: estimated ? 0 : Math.max(0, num(get(line, "input")) - cacheRead) + num(get(line, "output")),
+      cacheRead: estimated ? 0 : cacheRead,
+      cost: 0
+    });
+  }
+  return turns;
+}
+function buckets(turns, end, count, size) {
+  const first = end - count * size;
+  const out = Array.from({ length: count }, (_, index) => ({ start: first + index * size, accounts: {}, models: {}, providers: {} }));
+  const add = (into, key, turn) => {
+    const spend = into[key] ??= { tokens: 0, cacheRead: 0, cost: 0, turns: 0 };
+    spend.tokens += turn.tokens;
+    spend.cacheRead += turn.cacheRead;
+    spend.cost += turn.cost;
+    spend.turns += 1;
+  };
+  for (const turn of turns) {
+    if (turn.at < first || turn.at >= end) continue;
+    const bucket = out[Math.floor((turn.at - first) / size)];
+    add(bucket.accounts, turn.key, turn);
+    add(bucket.models, turn.model, turn);
+    add(bucket.providers, turn.provider, turn);
+  }
+  return out;
+}
+function quotaOf(text, now) {
+  const since = now - 7 * 24 * HOUR;
+  const byHour = /* @__PURE__ */ new Map();
+  for (const line of parseLines(text)) {
+    const at = num(get(line, "at"));
+    const provider = str(get(line, "provider"));
+    const account = str(get(line, "account"));
+    const windows = get(line, "windows");
+    if (at < since || provider === void 0 || account === void 0 || !Array.isArray(windows)) continue;
+    for (const window of windows) {
+      const raw = str(get(window, "id"));
+      const used = get(window, "used");
+      if (raw === void 0 || typeof used !== "number") continue;
+      const seconds = get(window, "seconds");
+      const id = windowLabel(raw, typeof seconds === "number" ? seconds : void 0);
+      const series = `${provider}/${account}\0${id}`;
+      const points = byHour.get(series) ?? /* @__PURE__ */ new Map();
+      points.set(Math.floor(at / HOUR), { at, left: Math.max(0, Math.min(100, Math.round(100 - used))) });
+      byHour.set(series, points);
+    }
+  }
+  const quota = {};
+  for (const [series, points] of byHour) {
+    const [key, id] = series.split("\0");
+    (quota[key] ??= {})[id] = [...points.values()].sort((a, b) => a.at - b.at);
+  }
+  return quota;
+}
+function historyOf(texts, now) {
+  const turns = turnsOf(texts.activity, texts.gateway);
+  const end = (Math.floor(now / HOUR) + 1) * HOUR;
+  return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), quota: quotaOf(texts.quota, now) };
+}
+
+// web/server-plugin.ts
 import { join } from "node:path";
 var PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"];
 var LABELS = {
@@ -38,6 +157,7 @@ function nameOf(input) {
   if (!NAME.test(name)) throw new Error("an account name is needed");
   return name;
 }
+var USAGE_TIMEOUT_MS = 75e3;
 async function accountsOf(run, provider, signal) {
   const { stdout, code, stderr } = await run(["account", "list", provider], signal);
   if (code !== 0) throw new Error(stderr.trim() || `account list ${provider} failed`);
@@ -45,13 +165,55 @@ async function accountsOf(run, provider, signal) {
   const accounts = Array.isArray(answer.accounts) ? answer.accounts : [];
   return { ...typeof answer.active === "string" ? { active: answer.active } : {}, accounts };
 }
+function readJsonFile(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return void 0;
+  }
+}
+function routingOf(agentDir, anthropic) {
+  const stored = (anthropic?.accounts ?? []).map((account) => account.name);
+  const pools = [];
+  const poolsFile = readJsonFile(process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join(agentDir, "pi-multi-account-pools.json"));
+  const poolList = typeof poolsFile === "object" && poolsFile !== null ? Reflect.get(poolsFile, "pools") : void 0;
+  if (Array.isArray(poolList))
+    for (const pool of poolList) {
+      const name = stringField(pool, "name");
+      const accounts = typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : void 0;
+      if (name === void 0) continue;
+      const active = anthropic?.active;
+      const order = accounts === "all" ? active !== void 0 && stored.includes(active) ? [active, ...stored.filter((n) => n !== active)] : [...stored] : Array.isArray(accounts) ? accounts.filter((n) => typeof n === "string" && stored.includes(n)) : [];
+      pools.push({ name, provider: "anthropic", order });
+    }
+  const routesFile = readJsonFile(join(agentDir, "pi-multi-account-routes.json"));
+  const routeList = typeof routesFile === "object" && routesFile !== null ? Reflect.get(routesFile, "routes") : void 0;
+  const routes = Array.isArray(routeList) ? routeList.flatMap((route) => {
+    const id = stringField(route, "id");
+    const targets = typeof route === "object" && route !== null ? Reflect.get(route, "targets") : void 0;
+    if (id === void 0 || !Array.isArray(targets)) return [];
+    return [{
+      id,
+      mode: stringField(route, "mode") ?? "order",
+      targets: targets.flatMap((target) => {
+        const provider = stringField(target, "provider");
+        const model = stringField(target, "model");
+        const account = stringField(target, "account");
+        return provider === void 0 || model === void 0 ? [] : [`${provider}${account === void 0 ? "" : `@${account}`}/${model}`];
+      })
+    }];
+  }) : [];
+  return { pools, routes };
+}
 async function list(run, agentDir, signal) {
   const now = Date.now();
   const signedIn = piLogins(agentDir);
+  const states = /* @__PURE__ */ new Map();
   const families = await Promise.all(
     PROVIDERS.map(async (provider) => {
       try {
         const state = await accountsOf(run, provider, signal);
+        states.set(provider, state);
         return {
           provider,
           label: LABELS[provider] ?? provider,
@@ -76,7 +238,7 @@ async function list(run, agentDir, signal) {
       }
     })
   );
-  return { families, at: now };
+  return { families, routing: routingOf(agentDir, states.get("anthropic")), at: now };
 }
 function agentDirOf(env) {
   if (env["PI_CODING_AGENT_DIR"]) return env["PI_CODING_AGENT_DIR"];
@@ -87,13 +249,13 @@ function cliPath(context) {
   return join(context.packageRoot, "bin", "pi-multi-account.mjs");
 }
 function runnerFor(context) {
-  return async (args, signal) => {
+  return async (args, signal, timeoutMs = 2e4) => {
     const answer = await context.execFile({
       // The daemon runs Node itself; `process.execPath` is that same binary, so no PATH is assumed.
       file: process.execPath,
       args: [cliPath(context), ...args, "--agent-dir", agentDirOf(process.env)],
       signal,
-      timeoutMs: 2e4
+      timeoutMs
     });
     if (answer.exitCode === null) throw new Error(answer.signal === null ? "the CLI ended without an exit code" : `the CLI was killed by ${answer.signal}`);
     return { stdout: answer.stdout, stderr: answer.stderr, code: answer.exitCode ?? 0 };
@@ -120,26 +282,71 @@ function operationsFor(run, agentDir = agentDirOf({})) {
       };
       return { at: `${stamp("pi-accounts.json")}|${stamp("auth.json")}` };
     },
+    // The charts: hourly and daily spend per account, and the allowance over the last week.
+    "accounts.history": async () => {
+      const tail = async (path) => {
+        try {
+          const handle = await open(path, "r");
+          try {
+            const { size } = await handle.stat();
+            const length = Math.min(size, 8 * 1024 * 1024);
+            const buffer = Buffer.alloc(length);
+            await handle.read(buffer, 0, length, size - length);
+            const text = buffer.toString("utf8");
+            return length < size ? text.slice(text.indexOf("\n") + 1) : text;
+          } finally {
+            await handle.close();
+          }
+        } catch {
+          return "";
+        }
+      };
+      const both = async (file) => `${await tail(join(agentDir, `${file}.1`))}
+${await tail(join(agentDir, file))}`;
+      return historyOf(
+        { activity: await both("pi-multi-account-activity.jsonl"), gateway: await tail(join(agentDir, "pi-multi-account-usage.jsonl")), quota: await both("pi-multi-account-quota.jsonl") },
+        Date.now()
+      );
+    },
     "accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
     "accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
+    // Every subscription at once (no provider), one provider's, or one account's.
     "accounts.usage": async (input, { signal }) => {
-      const provider = providerOf(input);
-      const name = nameOf(input);
-      const { stdout, stderr, code } = await run(["usage", provider, name, "--json"], signal);
+      const provider = stringField(input, "provider") === void 0 ? void 0 : providerOf(input);
+      const name = provider === void 0 || stringField(input, "name") === void 0 ? void 0 : nameOf(input);
+      const { stdout, stderr, code } = await run(["usage", ...provider === void 0 ? [] : [provider], ...name === void 0 ? [] : [name], "--json"], signal, USAGE_TIMEOUT_MS);
+      if (code !== 0 && /no OAuth account/.test(stderr)) return [];
       if (code !== 0) throw new Error(stderr.trim() || "usage could not be read");
       return JSON.parse(stdout);
     }
   };
 }
+var SAMPLE_EVERY_MS = 15 * 6e4;
+var sampler;
+function startQuotaSampler(run) {
+  if (sampler !== void 0) clearInterval(sampler);
+  sampler = setInterval(() => {
+    const controller = new AbortController();
+    void run(["usage", "--json", "--no-renew"], controller.signal, USAGE_TIMEOUT_MS).catch(() => void 0);
+  }, SAMPLE_EVERY_MS);
+  sampler.unref?.();
+}
 var plugin = {
   apiVersion: 1,
   name: "Account manager",
-  activate: (context) => ({ operations: operationsFor(runnerFor(context), agentDirOf(process.env)) })
+  activate: (context) => {
+    const run = runnerFor(context);
+    startQuotaSampler(run);
+    return { operations: operationsFor(run, agentDirOf(process.env)) };
+  }
 };
 var server_plugin_default = plugin;
 export {
   PROVIDERS,
+  SAMPLE_EVERY_MS,
+  USAGE_TIMEOUT_MS,
   agentDirOf,
   server_plugin_default as default,
-  operationsFor
+  operationsFor,
+  routingOf
 };

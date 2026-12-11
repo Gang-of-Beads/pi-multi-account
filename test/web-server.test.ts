@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { SUPPORTED_PROVIDER_IDS } from "@narumitw/pi-accounts/src/oauth.ts";
-import plugin, { agentDirOf, operationsFor, PROVIDERS, type CliRunner } from "../web/server-plugin.ts";
+import plugin, { agentDirOf, operationsFor, PROVIDERS, routingOf, type CliRunner } from "../web/server-plugin.ts";
 
 /** A CLI stand-in: it records argv and answers the shape the real CLI prints. */
 function cli(answers: Record<string, { stdout?: string; stderr?: string; code?: number }>): { run: CliRunner; calls: string[][] } {
@@ -198,4 +198,85 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	assert.notEqual(third.at, second.at, "a sign-in moves it as well");
 	assert.match(third.at, /\|\d+(\.\d+)?:\d+$/, "the auth file is part of it");
 	console.log("ok: the revision fingerprint answers and moves with either file");
+}
+
+// Usage for every account, one provider, or nothing to ask (an empty answer, not a failure).
+{
+	const { run, calls } = cli({
+		"usage --json": { stdout: "[]" },
+		"usage xai --json": { stdout: "[]" },
+		"usage openrouter --json": { code: 1, stderr: "pi-multi-account: no OAuth account to ask for openrouter" },
+		"usage anthropic --json": { code: 1, stderr: "pi-multi-account: socket hang up" },
+	});
+	const api = ops(run);
+	assert.deepEqual(await api["accounts.usage"]!({}, { signal }), []);
+	assert.deepEqual(calls.at(-1), ["usage", "--json"], "no provider: every subscription in one call");
+	await api["accounts.usage"]!({ provider: "xai" }, { signal });
+	assert.deepEqual(calls.at(-1), ["usage", "xai", "--json"]);
+	assert.deepEqual(await api["accounts.usage"]!({ provider: "openrouter" }, { signal }), [], "a provider with only keys has nothing to read");
+	await assert.rejects(api["accounts.usage"]!({ provider: "anthropic" }, { signal }), /socket hang up/, "a real failure still says so");
+	await assert.rejects(api["accounts.usage"]!({ provider: "nope" }, { signal }), /unknown provider/);
+	console.log("ok: usage is read for all, one provider, or answers empty when nothing can be asked");
+}
+
+// Routing is read from the pools and routes files, pools expanded the way the runtime does.
+{
+	const dir = mkdtempSync(join(tmpdir(), "pma-routing-"));
+	writeFileSync(join(dir, "pi-multi-account-pools.json"), JSON.stringify({ version: 1, pools: [{ name: "anthropic", accounts: "all" }, { name: "chain", accounts: ["gone", "work", "personal"] }, { name: 7 }] }));
+	writeFileSync(join(dir, "pi-multi-account-routes.json"), JSON.stringify({ version: 1, routes: [{ id: "daily", mode: "rotate", targets: [{ provider: "anthropic", account: "work", model: "m1" }, { provider: "xai", model: "m2" }, { bad: true }] }] }));
+	const accounts = [{ name: "work", kind: "oauth" as const }, { name: "personal", kind: "oauth" as const }, { name: "key", kind: "api_key" as const }];
+	assert.deepEqual(routingOf(dir, { active: "personal", accounts }), {
+		pools: [{ name: "anthropic", provider: "anthropic", order: ["personal", "work", "key"] }, { name: "chain", provider: "anthropic", order: ["work", "personal"] }],
+		routes: [{ id: "daily", mode: "rotate", targets: ["anthropic@work/m1", "xai/m2"] }],
+	}, "`all` puts the active account first; a listed pool keeps its order without names no longer stored");
+	assert.deepEqual(routingOf(dir, { accounts }).pools[0]!.order, ["work", "personal", "key"], "with no active account, the stored order");
+	assert.deepEqual(routingOf(mkdtempSync(join(tmpdir(), "pma-none-")), undefined), { pools: [], routes: [] }, "no files, no routing");
+	writeFileSync(join(dir, "pi-multi-account-pools.json"), "{ torn");
+	assert.deepEqual(routingOf(dir, { accounts }).pools, [], "a file mid-write shows nothing rather than failing");
+	console.log("ok: routing comes from the pools and routes files");
+}
+
+// The history operation reads the logs, the rotated one first, and the list carries the routing.
+{
+	const dir = mkdtempSync(join(tmpdir(), "pma-history-"));
+	const now = Date.now();
+	writeFileSync(join(dir, "pi-multi-account-activity.jsonl.1"), `${JSON.stringify({ at: now - 60_000, provider: "anthropic", account: "work", input: 7, output: 0 })}\n`);
+	writeFileSync(join(dir, "pi-multi-account-activity.jsonl"), `${JSON.stringify({ at: now, provider: "anthropic", account: "work", input: 3, output: 0 })}\n`);
+	writeFileSync(join(dir, "pi-multi-account-quota.jsonl"), `${JSON.stringify({ at: now, provider: "anthropic", account: "work", windows: [{ id: "seven_day", used: 30 }] })}\n`);
+	const history = (await operationsFor(cli({}).run, dir)["accounts.history"]!({}, { signal })) as { hours: { accounts: Record<string, { tokens: number }> }[]; quota: Record<string, Record<string, { left: number }[]>> };
+	assert.equal(history.hours.reduce((sum, bucket) => sum + (bucket.accounts["anthropic/work"]?.tokens ?? 0), 0), 10, "both files count");
+	assert.equal(history.quota["anthropic/work"]!["7d"]![0]!.left, 70);
+	const empty = (await operationsFor(cli({}).run, mkdtempSync(join(tmpdir(), "pma-empty-")))["accounts.history"]!({}, { signal })) as { hours: unknown[] };
+	assert.equal(empty.hours.length, 24, "no logs is an empty chart, not an error");
+	console.log("ok: history reads both log generations");
+}
+
+// The unattended sampler never renews tokens, and a usage read is given time for a renewal.
+{
+	const { mock } = await import("node:test");
+	mock.timers.enable({ apis: ["setInterval"] });
+	try {
+		const seen: { args: string[]; timeoutMs: number }[] = [];
+		const activation = plugin.activate({
+			packageRoot: "/pkg",
+			execFile: async (o: { args: string[]; timeoutMs: number }) => {
+				seen.push({ args: o.args, timeoutMs: o.timeoutMs });
+				return { stdout: "[]", stderr: "", exitCode: 0, signal: null };
+			},
+		} as never) as { operations: Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<unknown>> };
+		mock.timers.tick(15 * 60_000);
+		await new Promise((resolve) => setImmediate(resolve));
+		const sampled = seen.find((call) => call.args.includes("usage"))!;
+		assert.ok(sampled.args.includes("--no-renew"), "the sampler reads with --no-renew");
+		assert.equal(sampled.timeoutMs, 75_000);
+		await activation.operations["accounts.usage"]!({}, { signal });
+		const asked = seen.at(-1)!;
+		assert.equal(asked.args.includes("--no-renew"), false, "a read the reader asked for may renew");
+		assert.equal(asked.timeoutMs, 75_000, "longer than one renewal (30 s) plus the read");
+		await activation.operations["accounts.activate"]!({ provider: "anthropic", name: "work" }, { signal });
+		assert.equal(seen.at(-1)!.timeoutMs, 20_000, "other commands keep the short bound");
+		console.log("ok: the sampler never renews; usage reads have time to renew");
+	} finally {
+		mock.timers.reset();
+	}
 }
