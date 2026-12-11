@@ -2,6 +2,8 @@
 
 ## 1.7.7
 
+Everything in 1.7.6 never reached npm (its tag carried the previous version), so this is the first release of both rounds.
+
 - Test-only round behind 1.7.6: a refused switch is now a real switch attempt on an enabled button, its message is asserted on that row rather than anywhere on the page, and both the refusal and the old usage answer must be gone once a switch succeeds.
 
 ## 1.7.6
