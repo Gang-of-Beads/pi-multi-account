@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.7
+
+- Test-only round behind 1.7.6: a refused switch is now a real switch attempt on an enabled button, its message is asserted on that row rather than anywhere on the page, and both the refusal and the old usage answer must be gone once a switch succeeds.
+
 ## 1.7.6
 
 - Test-only round behind 1.7.5: the stale-usage case now really switches accounts (and covers a refused switch), an empty provider is asserted to be no error, and `statusFromNote` hands its evidence back instead of the row re-deriving it with a second, case-sensitive pattern.
