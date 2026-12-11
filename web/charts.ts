@@ -69,8 +69,19 @@ export function quotaPath(points: readonly QuotaPoint[], from: number, to: numbe
 	const span = Math.max(1, to - from);
 	return points
 		.filter((point) => point.at >= from && point.at <= to)
-		.map((point) => `${((point.at - from) / span * width).toFixed(1)},${(height - point.left / 100 * height).toFixed(1)}`)
+		// Inset by 3 px so a series at 0% or 100% is not drawn on the frame's own edge.
+		.map((point) => `${((point.at - from) / span * width).toFixed(1)},${(height - 3 - point.left / 100 * (height - 6)).toFixed(1)}`)
 		.join(" ");
+}
+
+/** Where the remaining-share chart starts, and the series worth a line (two points at least 30 min apart). */
+export function quotaWindow(quota: Record<string, readonly QuotaPoint[]> | undefined, now: number): { from: number; lines: [string, readonly QuotaPoint[]][] } {
+	const weekAgo = now - 7 * 24 * 3_600_000;
+	const lines = Object.entries(quota ?? {})
+		.map(([id, points]) => [id, points.filter((point) => point.at >= weekAgo)] as [string, QuotaPoint[]])
+		.filter(([, points]) => points.length > 1 && points.at(-1)!.at - points[0]!.at >= 30 * 60_000);
+	const first = Math.min(...lines.map(([, points]) => points[0]!.at), now);
+	return { from: Math.max(weekAgo, Math.min(first, now - 6 * 3_600_000)), lines };
 }
 
 /** The tone of a remaining share: plenty, getting low, nearly gone. */
@@ -167,8 +178,9 @@ export function renderAccountCharts(
 	},
 ) {
 	const W = 480;
-	const weekAgo = input.now - 7 * 24 * 3_600_000;
-	const lines = Object.entries(input.quota ?? {}).filter(([, points]) => points.length > 1);
+	// The axis starts at the first sample (at least 6 h back): a fixed week would squeeze a young
+	// history into the last pixels. Too little history draws nothing rather than a dot.
+	const { from, lines } = quotaWindow(input.quota, input.now);
 	const own = input.hours.map((bucket) => ({ start: bucket.start, accounts: bucket.accounts[input.key] === undefined ? {} : { [input.key]: bucket.accounts[input.key]! } }));
 	const { rects, max } = stackedBars(own, [input.key], W, 48);
 	return html`<div style="display:grid;gap:10px;padding:2px 0 8px">
@@ -181,9 +193,9 @@ export function renderAccountCharts(
 			</div>`)}
 		</div>`}
 		${lines.length === 0 ? "" : html`<div style="display:grid;gap:3px">
-			<div style=${MUTED}>remaining over the last 7 days</div>
+			<div style=${MUTED}>remaining ${input.now - from >= 6.9 * 24 * 3_600_000 ? "over the last 7 days" : `since ${new Date(from).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" })}`}</div>
 			<svg viewBox="0 0 ${W} 60" preserveAspectRatio="none" role="img" aria-label="Remaining allowance over the last 7 days" style="width:100%;height:60px;display:block;border-bottom:1px solid var(--pi-border)">
-				${lines.map(([, points], index) => svg`<polyline fill="none" stroke=${colourOf(index)} stroke-width="2" vector-effect="non-scaling-stroke" points=${quotaPath(points, weekAgo, input.now, W, 60)}></polyline>`)}
+				${lines.map(([, points], index) => svg`<polyline fill="none" stroke=${colourOf(index)} stroke-width="2" vector-effect="non-scaling-stroke" points=${quotaPath(points, from, input.now, W, 60)}></polyline>`)}
 			</svg>
 			${lines.length > 1 ? html`<div style="display:flex;gap:10px;${MUTED}">${lines.map(([id], index) => html`<span><span style="color:${colourOf(index)}">■</span> ${id}</span>`)}</div>` : ""}
 		</div>`}

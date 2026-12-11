@@ -137,7 +137,8 @@ function resetWords(now: number, resetAt: number): string {
 export function usageWords(now: number, usage: UsageView | undefined): string | undefined {
 	if (usage === undefined) return undefined;
 	if (usage.kind === "loading") return "reading usage…";
-	if (usage.kind === "failed") return `usage: ${usage.error}`;
+	// The status already says what it means; the detail only cites the cause, briefly.
+	if (usage.kind === "failed") return /renewal failed/.test(usage.error) ? "refresh refused" : usage.error;
 	if (usage.windows.length === 0) return "no allowance reported";
 	return usage.windows
 		.map((window) => `${window.label} ${String(window.leftPercent)}% left${window.leftPercent === 0 && window.resetAt !== undefined ? `, ${resetWords(now, window.resetAt)}` : ""}`)
@@ -176,8 +177,10 @@ export function statusFromUsage(usage: UsageView | undefined): PluginListStatus 
 export interface ListControls {
 	readonly activate: (provider: string, name: string) => void;
 	readonly remove: (provider: string, name: string) => void;
-	/** Read the allowance again for one provider's accounts. */
-	readonly refreshUsage: (provider: string) => void;
+	/** Read every account's allowance again. */
+	readonly refreshUsage: () => void;
+	/** Whether an allowance read is on its way. */
+	readonly readingUsage: () => boolean;
 	/** What the page knows of an account's allowance. */
 	readonly usage: (provider: string, name: string) => UsageView | undefined;
 	/** A line a failed press left on the row (a refused switch, a refused removal). */
@@ -266,6 +269,10 @@ function accountStatus(provider: string, account: AccountRow | undefined, contro
 	return statusFromUsage(account.kind === "oauth" ? controls.usage(provider, account.name) : undefined) ?? statusOf(account);
 }
 
+/** A status as a chain tag: a few letters after the account's name. */
+const TAG: Record<string, string> = { "needs sign-in": "sign-in", "limit reached": "limit", "on extra usage": "extra", "rate limited": "rate-limited", "not signed in": "not signed in" };
+const tagged = (name: string, status: PluginListStatus | undefined): string => (status === undefined ? name : `${name} (${TAG[status.label] ?? status.label})`);
+
 /** Whether an account can take a request now; a spent window without overage or a dead token cannot. */
 const usable = (status: PluginListStatus | undefined): boolean => status !== undefined && status.tone !== "problem" && status.label !== "limit reached";
 
@@ -278,18 +285,18 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 		const family = families.find((candidate) => candidate.provider === pool.provider);
 		// Its accounts could not be read: the aggregate may be fine, the page just cannot tell.
 		if (family?.error !== undefined) {
-			rows.push({ id: `pool:${pool.name}`, title: `${pool.name}/*`, detail: `aggregate: accounts could not be read (${family.error})`, status: { label: "unknown", tone: "neutral" } });
+			rows.push({ id: `pool:${pool.name}`, title: `${pool.name}/*`, detail: `accounts could not be read (${family.error})`, status: { label: "unknown", tone: "neutral" } });
 			continue;
 		}
 		const members = pool.order.map((name) => ({ name, status: accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls) }));
 		const ready = members.filter((member) => usable(member.status)).length;
 		// Each member says what keeps it from answering, so the chain is readable without opening rows.
 		// Overage is called out too: it still answers, but it costs money.
-		const chain = members.map((member) => (member.status !== undefined && (!usable(member.status) || member.status.label === "on extra usage") ? `${member.name} (${member.status.label})` : member.name)).join(" → ");
+		const chain = members.map((member) => (member.status !== undefined && (!usable(member.status) || member.status.label === "on extra usage") ? tagged(member.name, member.status) : member.name)).join(" → ");
 		rows.push({
 			id: `pool:${pool.name}`,
 			title: `${pool.name}/*`,
-			detail: pool.order.length === 0 ? "aggregate with no account to try" : `aggregate: ${chain}`,
+			detail: pool.order.length === 0 ? "no account to try" : chain,
 			status: pool.order.length === 0
 				? { label: "empty", tone: "problem" }
 				: ready === 0
@@ -315,8 +322,8 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 				const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin");
 				const status = accountStatus(family.provider, active, controls);
 				const name = active === undefined ? "pi login" : active.kind === "builtin" ? "pi login" : active.name;
-				return usable(status) && status?.label !== "not signed in" ? name : `${name} (${status?.label ?? "unknown"})`;
-			})()} only · each account is also its own provider`,
+				return usable(status) && status?.label !== "not signed in" ? name : tagged(name, status ?? { label: "unknown", tone: "neutral" });
+			})()} only`,
 			status: { label: "no fallback", tone: "neutral" },
 		});
 	}
@@ -324,7 +331,8 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 		rows.push({
 			id: `route:${route.id}`,
 			title: `pma/${route.id}`,
-			detail: `route, ${route.mode}: ${route.targets.join(" → ")}`,
+			detail: route.targets.join(" → "),
+			value: route.mode === "order" ? "route" : `route · ${route.mode}`,
 		});
 	return rows;
 }
@@ -349,9 +357,12 @@ export function accountsListModel(
 	if (anyStored) {
 		// One line until opened: the page is about accounts and chains; the breakdowns are a press away.
 		const summary = controls.spendSummary();
+		const reading = controls.readingUsage();
 		groups.push({
 			id: "usage",
 			heading: "Overview",
+			// One refresh for every allowance on the page: they are read in one call anyway.
+			headingAction: { id: "usage:refresh", label: reading ? "Reading…" : "Refresh usage", disabled: reading, run: () => { controls.refreshUsage(); } },
 			rows: [{
 				id: "usage:chart",
 				title: summary === undefined ? "Usage" : `Usage · ${summary.window}`,
@@ -365,6 +376,8 @@ export function accountsListModel(
 	const loginsOnly: PluginListRow[] = [];
 	const notSetUp: string[] = [];
 	const canAdd: PluginListRow[] = [];
+	/** Providers nothing is set up for, offered together in one row rather than a row each. */
+	const offers: { provider: string; label: string }[] = [];
 	for (const family of families) {
 		const stored = family.accounts.filter((account) => account.kind !== "builtin");
 		const login = family.accounts.find((account) => account.kind === "builtin");
@@ -378,11 +391,12 @@ export function accountsListModel(
 			const flow = signing !== undefined && signing.provider === family.provider
 				? { status: signing.status, expansion: { expanded: true, onToggle: () => undefined, body: () => controls.loginBody() } }
 				: undefined;
-			const add = flow ?? (SIGNIN_PROVIDERS.has(family.provider) ? { action: { label: "Sign in", run: () => { controls.signIn(family.provider); } } } : {});
+			const add = flow ?? (SIGNIN_PROVIDERS.has(family.provider) ? { action: { label: "Add account", run: () => { controls.signIn(family.provider); } } } : {});
 			if (piLogin?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" }, ...add });
 			// A retired provider is only worth a line while it still holds something to remove.
 			else if (RETIRED.has(family.provider)) continue;
-			else if ("action" in add || "expansion" in add) canAdd.push({ id: `${family.provider}/add`, title: family.label, ...("expansion" in add ? {} : { value: "not set up" }), ...add });
+			else if (flow !== undefined) canAdd.push({ id: `${family.provider}/add`, title: family.label, ...flow });
+			else if ("action" in add) offers.push({ provider: family.provider, label: family.label });
 			else notSetUp.push(family.label);
 			continue;
 		}
@@ -403,18 +417,25 @@ export function accountsListModel(
 			...(adding ? [{ id: `${family.provider}/new`, title: signing.name ?? "New account", status: signing.status, expansion: { expanded: true, onToggle: () => undefined, body: () => controls.loginBody() } }] : []),
 			...(login !== undefined && (login.signedIn === true || login.active) ? [accountRow(family.provider, login, now, controls, undefined)] : []),
 		];
-		const refreshing = stored.some((account) => controls.usage(family.provider, account.name)?.kind === "loading");
 		groups.push({
 			id: family.provider,
 			heading: family.label,
 			rows,
-			...(SIGNIN_PROVIDERS.has(family.provider) ? { actions: [{ id: `add:${family.provider}`, label: "Add account", run: () => { controls.signIn(family.provider); } }] } : {}),
-			...(USAGE_PROVIDERS.has(family.provider) && stored.some((account) => account.kind === "oauth")
-				? { headingAction: { id: `usage:${family.provider}`, label: refreshing ? "Reading…" : "Refresh usage", disabled: refreshing, run: () => { controls.refreshUsage(family.provider); } } }
-				: {}),
+			...(SIGNIN_PROVIDERS.has(family.provider) ? { headingAction: { id: `add:${family.provider}`, label: "Add account", disabled: adding, run: () => { controls.signIn(family.provider); } } } : {}),
 		});
 	}
 	if (loginsOnly.length > 0) groups.push({ id: "logins", heading: "pi's own logins", rows: loginsOnly });
+	if (offers.length > 0)
+		canAdd.push({
+			id: "add:providers",
+			title: `${String(offers.length)} not set up`,
+			detail: offers.map((offer) => offer.label).join(", "),
+			expansion: {
+				expanded: controls.expanded("add:providers"),
+				onToggle: () => { controls.toggle("add:providers"); },
+				body: () => controls.body("add:providers", "", "", offers.map((offer) => ({ id: offer.provider, label: `Sign in to ${offer.label}`, run: () => { controls.signIn(offer.provider); } }))),
+			},
+		});
 	if (canAdd.length > 0) groups.push({ id: "add", heading: "Other providers", rows: canAdd });
 	return {
 		// A failed read keeps what it found and says so; an empty one names the way out.
@@ -427,7 +448,8 @@ export function accountsListModel(
 		},
 		groups,
 		notes: [
-			...(notSetUp.length > 0 ? [`Not set up: ${notSetUp.join(", ")}.`] : []),
+			...(notSetUp.length > 0 ? [`${notSetUp.join(", ")}: not set up; ${notSetUp.length === 1 ? "it signs" : "they sign"} in from a session's /accounts.`] : []),
+			...(routes.some((row) => row.id.startsWith("active:")) ? ["A provider without an aggregate answers with its active account; every account is also its own provider (e.g. codex-work)."] : []),
 			anyStored
 				? "Open a row to switch to it, sign it in again or remove it."
 				: "No accounts on this machine yet. Sign one in from its provider's row.",

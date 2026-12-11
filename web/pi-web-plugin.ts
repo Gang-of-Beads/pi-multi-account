@@ -386,7 +386,8 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		remove: (provider: string, name: string): void => {
 			void askRemove(provider, name);
 		},
-		refreshUsage: (provider: string): void => { void readUsage(provider); },
+		refreshUsage: (): void => { void readUsage(); },
+		readingUsage: (): boolean => [...state.usage.values()].some((view) => view.kind === "loading"),
 		signIn: (provider: string, name?: string): void => {
 			// One sign-in at a time; a new press replaces one that has not started or has ended.
 			if (state.login?.view?.status === "running" || state.login?.starting === true) return;

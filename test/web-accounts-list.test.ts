@@ -28,7 +28,8 @@ function controls(usage: Record<string, UsageView> = {}) {
 	const value: ListControls = {
 		activate: (provider, name) => { calls.push(`activate ${provider} ${name}`); },
 		remove: (provider, name) => { calls.push(`remove ${provider} ${name}`); },
-		refreshUsage: (provider) => { calls.push(`usage ${provider}`); },
+		refreshUsage: () => { calls.push("usage all"); },
+		readingUsage: () => Object.values(usage).some((view) => view.kind === "loading"),
 		usage: (provider, name) => usage[`${provider}/${name}`],
 		note: (provider, name) => notes.get(`${provider}/${name}`),
 		busy: (key) => busy.has(key),
@@ -79,7 +80,8 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	const now = Date.UTC(2026, 11, 10, 12, 0);
 	assert.equal(usageWords(now, undefined), undefined);
 	assert.equal(usageWords(now, { kind: "loading" }), "reading usage…");
-	assert.equal(usageWords(now, { kind: "failed", error: "HTTP 401" }), "usage: HTTP 401");
+	assert.equal(usageWords(now, { kind: "failed", error: "HTTP 401" }), "HTTP 401");
+	assert.equal(usageWords(now, { kind: "failed", error: "token renewal failed (invalid_grant)" }), "refresh refused", "the cause, briefly");
 	assert.equal(usageWords(now, { kind: "read", windows: [] }), "no allowance reported");
 	assert.equal(usageWords(now, { kind: "read", windows: [{ label: "5h", leftPercent: 60 }, { label: "7d", leftPercent: 12 }] }), "5h 60% left · 7d 12% left");
 	assert.equal(usageWords(now, { kind: "read", windows: [{ label: "week", leftPercent: 0, resetAt: now / 1000 + 3 * 86_400 }] }), "week 0% left, resets in 3 d");
@@ -129,14 +131,15 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	const rows = group(accountsListModel(families, Date.now(), controls().value, undefined, routing), "routing")!.rows;
 	assert.deepEqual(rows.map((row) => row.id), ["pool:anthropic", "pool:chain", "pool:solo", "pool:empty", "active:openai-codex", "active:xai", "route:daily"], "the provider's own aggregate leads");
 	assert.equal(rows[0]!.title, "anthropic/*");
-	assert.equal(rows[0]!.detail, "aggregate: personal → work → personal-api", "the fallback order, as the runtime tries it");
+	assert.equal(rows[0]!.detail, "personal → work → personal-api", "the fallback order, as the runtime tries it");
 	assert.deepEqual(rows[0]!.status, { label: "3 accounts, fails over", tone: "good" });
 	assert.deepEqual(rows[2]!.status, { label: "1 account, no fallback", tone: "attention" });
 	assert.deepEqual(rows[3]!.status, { label: "empty", tone: "problem" });
-	assert.match(rows[4]!.detail!, /^work only/, "without an aggregate the active account alone answers");
-	assert.match(rows[5]!.detail!, /^pi login \(not signed in\) only/, "and with none active, pi's own login does, saying it has no credential");
+	assert.equal(rows[4]!.detail, "work only", "without an aggregate the active account alone answers");
+	assert.equal(rows[5]!.detail, "pi login (not signed in) only", "and with none active, pi's own login does, saying it has no credential");
 	assert.equal(rows[6]!.title, "pma/daily");
-	assert.equal(rows[6]!.detail, "route, order: anthropic@personal/claude → openai-codex/gpt");
+	assert.equal(rows[6]!.detail, "anthropic@personal/claude → openai-codex/gpt");
+	assert.equal(rows[6]!.value, "route");
 	console.log("ok: routing shows each aggregate's fallback order, single-account providers and routes");
 }
 
@@ -156,12 +159,12 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	const pools = (order: string[]): Routing => ({ pools: [{ name: "anthropic", provider: "anthropic", order }], routes: [] });
 	const chainOf = (order: string[]) => group(accountsListModel(families, Date.now(), control.value, undefined, pools(order)), "routing")!.rows[0]!;
 	const mixed = chainOf(["personal", "work", "spare", "dead"]);
-	assert.equal(mixed.detail, "aggregate: personal → work (limit reached) → spare (on extra usage) → dead (needs sign-in)");
+	assert.equal(mixed.detail, "personal → work (limit) → spare (extra) → dead (sign-in)", "short tags say what keeps each member out");
 	assert.deepEqual(mixed.status, { label: "2 of 4 usable", tone: "attention" }, "overage still answers; a spent window and a dead token do not");
 	assert.deepEqual(chainOf(["work", "dead"]).status, { label: "none usable", tone: "problem" });
 	assert.deepEqual(chainOf(["personal", "spare"]).status, { label: "2 accounts, fails over", tone: "good" });
 	const codex = group(accountsListModel(families, Date.now(), control.value, undefined, pools(["personal"])), "routing")!.rows.find((row) => row.id === "active:openai-codex")!;
-	assert.match(codex.detail!, /^work \(limit reached\) only/, "a single-account provider says its one account is out");
+	assert.equal(codex.detail, "work (limit) only", "a single-account provider says its one account is out");
 	assert.deepEqual(group(accountsListModel(families, Date.now(), control.value), "anthropic")!.rows.find((row) => row.title === "spare")!.status, { label: "on extra usage", tone: "attention" }, "the row and the chain say the same");
 	console.log("ok: the chain shows which members can answer now");
 }
@@ -171,11 +174,11 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	const routing: Routing = { pools: [{ name: "anthropic", provider: "anthropic", order: [] }], routes: [] };
 	const failed = group(accountsListModel([family({ error: "account list anthropic failed" })], Date.now(), controls().value, undefined, routing), "routing")!.rows[0]!;
 	assert.deepEqual(failed.status, { label: "unknown", tone: "neutral" });
-	assert.equal(failed.detail, "aggregate: accounts could not be read (account list anthropic failed)");
+	assert.equal(failed.detail, "accounts could not be read (account list anthropic failed)");
 	const families = (signedIn: boolean) => [family({ provider: "xai", label: "xAI", accounts: [login({ active: true, signedIn }), account("work")] })];
 	const xai = (signedIn: boolean) => group(accountsListModel(families(signedIn), Date.now(), controls().value), "routing")!.rows[0]!.detail;
-	assert.match(xai(false)!, /^pi login \(not signed in\) only/, "the chain and the row agree the login is missing");
-	assert.match(xai(true)!, /^pi login only/);
+	assert.equal(xai(false), "pi login (not signed in) only", "the chain and the row agree the login is missing");
+	assert.equal(xai(true), "pi login only");
 	console.log("ok: an unreadable pool is unknown; an unsigned login is named in its chain");
 }
 
@@ -198,7 +201,7 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	assert.deepEqual(rows.map((row) => row.title), ["work", "personal (active)", "personal-api"], "rows follow the fallback order; an unsigned, inactive login has no row");
 	assert.equal(rows[1]!.detail, "2nd in fallback · 7d 47% left", "allowance first; a healthy token's clock adds nothing");
 	assert.deepEqual(rows[0]!.status, { label: "needs sign-in", tone: "problem" });
-	assert.equal(rows[0]!.detail, "1st in fallback · usage: token renewal failed (invalid_grant)", "a refused credential does not also say its clock lapsed");
+	assert.equal(rows[0]!.detail, "1st in fallback · refresh refused", "a refused credential does not also say its clock lapsed");
 	assert.equal(rows[2]!.detail, "3rd in fallback · key 5df0b499");
 	// Use and Remove on every stored account; the active one's Use says so and is off.
 	assert.deepEqual(buttonsOf(rows[1]).map((b) => [b.label, b.disabled === true]), [["In use", true], ["Sign in again", false], ["Remove", false]]);
@@ -249,9 +252,11 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	const xai = group(model, "xai")!.rows;
 	assert.equal(xai.at(-1)!.title, "pi login (active)", "an unsigned login in use is shown, so the problem is visible");
 	assert.deepEqual(xai.at(-1)!.status, { label: "not signed in", tone: "attention" });
-	assert.deepEqual(group(model, "logins")!.rows.map((row) => row.title), ["GitHub Copilot"], "a provider with only pi's login is one line");
+	assert.deepEqual(group(model, "logins")!.rows.map((row) => [row.title, row.action?.label]), [["GitHub Copilot", "Add account"]], "a provider with only pi's login is one line that can add a named account");
 	assert.equal(group(model, "meta"), undefined, "a provider with nothing has no group");
-	assert.deepEqual(group(model, "add")!.rows.map((row) => [row.title, row.action?.label]), [["Meta", "Sign in"]], "and can be signed in to from its row; a retired one is not listed");
+	const offer = group(model, "add")!.rows;
+	assert.deepEqual(offer.map((row) => [row.title, row.detail]), [["1 not set up", "Meta"]], "the rest are one row; a retired one is not listed");
+	assert.deepEqual(buttonsOf(offer[0]).map((b) => b.label), ["Sign in to Meta"]);
 	assert.equal(model.notes!.some((note) => /Antigravity/.test(note)), false);
 	console.log("ok: pi's login shows where it matters, the rest collapse to a line");
 }
@@ -263,23 +268,28 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	console.log("ok: the login is told apart by its kind, not its name");
 }
 
-// A group's heading refreshes its usage, and says so while it reads; a key-only provider has none.
+// One Refresh usage for the page, on the overview, off while it reads; each provider's heading adds an account.
 {
 	const control = controls({ "anthropic/work": { kind: "loading" } });
 	const model = accountsListModel(
 		[
 			family({ accounts: [account("work")] }),
 			family({ provider: "openai-codex", label: "ChatGPT / Codex", accounts: [account("work")] }),
-			family({ provider: "openrouter", label: "OpenRouter", accounts: [account("k", { kind: "api_key", state: "key" })] }),
+			family({ provider: "radius", label: "Radius", accounts: [account("r")] }),
 		],
 		Date.now(),
 		control.value,
 	);
-	assert.deepEqual(group(model, "anthropic")!.headingAction, { ...group(model, "anthropic")!.headingAction!, label: "Reading…", disabled: true });
+	assert.deepEqual([group(model, "usage")!.headingAction!.label, group(model, "usage")!.headingAction!.disabled], ["Reading…", true]);
+	assert.equal(group(model, "anthropic")!.headingAction!.label, "Add account");
+	assert.equal(group(model, "anthropic")!.actions, undefined, "no full-width button row under each group");
 	group(model, "openai-codex")!.headingAction!.run();
-	assert.deepEqual(control.calls, ["usage openai-codex"]);
-	assert.equal(group(model, "openrouter")!.headingAction, undefined);
-	console.log("ok: Refresh usage per provider, off while it reads");
+	assert.equal(group(model, "radius")!.headingAction, undefined, "a provider the page cannot sign in to offers no add");
+	const idle = accountsListModel([family({ accounts: [account("work")] })], Date.now(), controls().value);
+	assert.equal(group(idle, "usage")!.headingAction!.label, "Refresh usage");
+	group(idle, "usage")!.headingAction!.run();
+	assert.deepEqual(control.calls, ["signin openai-codex (new)"]);
+	console.log("ok: one Refresh usage on the overview; Add account in each provider's heading");
 }
 
 // Usage is one closed overview line at the top; the chart and its breakdowns are a press away.
@@ -430,13 +440,13 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	const text = page.render();
 	assert.deepEqual(page.ops.map(([operation]) => operation).filter((operation) => operation !== "accounts.revision").slice(0, 3).sort(), ["accounts.history", "accounts.list", "accounts.usage"]);
 	assert.deepEqual(page.ops.find(([operation]) => operation === "accounts.usage")![1], {}, "one call for every account");
-	assert.match(text, /anthropic\/\* 2 accounts, fails over aggregate: w → x/);
+	assert.match(text, /anthropic\/\* 2 accounts, fails over w → x/);
 	assert.match(text, /Usage · 24 h/, "the overview line is there once the history is read");
 	assert.match(text, /w \(active\) ready 1st in fallback · 7d 75% left/);
-	assert.match(text, /x ready 2nd in fallback · usage: not reported/, "an account the answer skipped says so");
+	assert.match(text, /x ready 2nd in fallback · not reported/, "an account the answer skipped says so");
 	page.press("Refresh usage");
 	await settled();
-	assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], { provider: "anthropic" });
+	assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], {}, "one refresh reads every account");
 	page.dispose();
 	console.log("ok: allowances are read once for all, then per provider on Refresh usage");
 }
@@ -451,7 +461,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	page.render();
 	await settled();
 	await settled();
-	assert.match(page.render(), /w \(active\) ready usage: the CLI was killed by SIGTERM/);
+	assert.match(page.render(), /w \(active\) ready the CLI was killed by SIGTERM/);
 	page.dispose();
 	console.log("ok: a failed usage read is said on its rows");
 }
@@ -591,12 +601,12 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.deepEqual(buttonsOf(rows.find((row) => row.title === "personal (active)")).map((b) => [b.label, (b as { primary?: boolean }).primary === true]), [["In use", false], ["Sign in again", false], ["Remove", false]]);
 	assert.deepEqual(buttonsOf(rows.find((row) => row.title === "k")).map((b) => b.label), ["Use", "Remove"], "a key has nothing to sign in to");
 	work[1]!.run();
-	group(model, "anthropic")!.actions![0]!.run();
-	const openai = group(model, "add")!.rows[0]!;
-	assert.deepEqual([openai.title, openai.value], ["OpenAI", "not set up"]);
-	openai.action!.run();
+	group(model, "anthropic")!.headingAction!.run();
+	const offers = group(model, "add")!.rows[0]!;
+	assert.deepEqual([offers.title, offers.detail], ["1 not set up", "OpenAI"]);
+	buttonsOf(offers)[0]!.run();
 	assert.deepEqual(control.calls, ["signin anthropic work", "signin anthropic (new)", "signin openai (new)"]);
-	assert.match(model.notes![0]!, /Not set up: Radius\./, "a provider the page cannot sign in to stays a name in a line");
+	assert.match(model.notes!.join(" "), /Radius: not set up; it signs in from a session's \/accounts\./, "a provider the page cannot sign in to says where it can");
 
 	control.setSigning({ provider: "anthropic", name: "work", mode: "renew", status: { label: "waiting for you", tone: "attention" } });
 	model = accountsListModel(families, Date.now(), control.value);
@@ -705,7 +715,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	page.render();
 	await settled();
 	page.render();
-	page.press("Sign in");
+	page.press("Sign in to GitHub Copilot");
 	page.render();
 	page.type("me");
 	page.press("Start sign-in");

@@ -160,7 +160,7 @@ const lookup: AccountLookup = {
 	assert.ok(first.every((rect) => rect.y >= 0 && rect.y + rect.height <= 100.0001));
 	assert.equal(Math.round(rects.find((rect) => rect.x > 200)!.height), 33);
 	assert.deepEqual(stackedBars([{ start: 0, accounts: {} }], [], 10, 10), { rects: [], max: 0 });
-	assert.equal(linePath([{ at: 0, left: 100 }, { at: 50, left: 50 }, { at: 200, left: 0 }], 0, 100, 200, 60), "0.0,0.0 100.0,30.0", "points outside the frame are left out");
+	assert.equal(linePath([{ at: 0, left: 100 }, { at: 50, left: 50 }, { at: 100, left: 0 }, { at: 200, left: 0 }], 0, 100, 200, 60), "0.0,3.0 100.0,30.0 200.0,57.0", "inset from the edges; points outside the frame are left out");
 	assert.equal(compact(950), "950");
 	assert.equal(compact(12_345), "12k");
 	assert.equal(compact(1_234_567), "1.2M");
@@ -190,4 +190,21 @@ const lookup: AccountLookup = {
 	assert.equal(overviewLine(history.hours), "100 tok · 3 turns · $1.50");
 	assert.equal(overviewLine([]), "no turns recorded yet");
 	console.log("ok: spend is broken down by account, model and provider");
+}
+
+// The remaining-share line starts at its first sample (at least 6 h back), and needs enough history to draw.
+{
+	const { quotaWindow } = await import("../web/charts.ts");
+	const now = 1000 * HOUR;
+	const young = quotaWindow({ "7d": [{ at: now - 2 * HOUR, left: 40 }, { at: now - HOUR, left: 30 }] }, now);
+	assert.equal(young.from, now - 6 * HOUR, "a two-hour history still gets a six-hour axis");
+	assert.equal(young.lines.length, 1);
+	const day = quotaWindow({ "7d": [{ at: now - 30 * HOUR, left: 40 }, { at: now - HOUR, left: 30 }] }, now);
+	assert.equal(day.from, now - 30 * HOUR, "the axis starts at the first sample");
+	const old = quotaWindow({ "7d": [{ at: now - 20 * 24 * HOUR, left: 90 }, { at: now - 9 * 24 * HOUR, left: 50 }, { at: now - 2 * 24 * HOUR, left: 40 }, { at: now - HOUR, left: 30 }] }, now);
+	assert.equal(old.from, now - 2 * 24 * HOUR, "samples older than a week do not stretch it");
+	assert.deepEqual(quotaWindow({ "7d": [{ at: now - 10 * 60_000, left: 40 }, { at: now, left: 39 }] }, now).lines, [], "ten minutes is too little to draw");
+	assert.deepEqual(quotaWindow({ "7d": [{ at: now, left: 40 }] }, now).lines, [], "one point is not a line");
+	assert.deepEqual(quotaWindow(undefined, now), { from: now - 6 * HOUR, lines: [] });
+	console.log("ok: the remaining-share line has a sensible axis");
 }
