@@ -134,6 +134,8 @@ export interface LoginState {
 	name?: string;
 	/** What the reader is typing: the new account's name, then the code or URL a prompt asks for. */
 	draft: string;
+	/** The start request is on its way. */
+	starting?: boolean;
 	view?: LoginView;
 	error?: string;
 	poll?: ReturnType<typeof setInterval>;
@@ -279,13 +281,22 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	};
 	const startLogin = async (login: LoginState): Promise<void> => {
 		login.error = undefined;
+		login.starting = true;
 		redraw();
 		try {
-			login.view = (await call(CHANNELS.loginStart, { provider: login.provider, name: login.name, mode: login.mode })) as LoginView;
+			const view = (await call(CHANNELS.loginStart, { provider: login.provider, name: login.name, mode: login.mode })) as LoginView;
+			// Closed or replaced while the start was on its way: the flow it started must not run unseen.
+			if (state.login !== login) {
+				if (view.status === "running") void call(CHANNELS.loginCancel, { id: view.id }).catch(() => undefined);
+				return;
+			}
+			login.view = view;
 			login.draft = "";
 			follow();
 		} catch (error) {
 			login.error = error instanceof Error ? error.message : "the sign-in could not start";
+		} finally {
+			login.starting = false;
 		}
 		redraw();
 	};
@@ -320,7 +331,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 				<label style=${muted}>Name for the new ${labelOf(login.provider)} account (letters, digits, . _ -)</label>
 				${field(login, "e.g. work")}
 				${errorLine}
-				${row(button("Start sign-in", () => { login.name = login.draft.trim(); void startLogin(login); }, { primary: true }), button("Cancel", closeLogin))}
+				${row(button(login.starting === true ? "Starting…" : "Start sign-in", () => { login.name = login.draft.trim(); void startLogin(login); }, { primary: true, disabled: login.starting === true }), button("Cancel", closeLogin))}
 			</div>`;
 		const view = login.view;
 		if (view.status === "done")
@@ -378,7 +389,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		refreshUsage: (provider: string): void => { void readUsage(provider); },
 		signIn: (provider: string, name?: string): void => {
 			// One sign-in at a time; a new press replaces one that has not started or has ended.
-			if (state.login?.view?.status === "running") return;
+			if (state.login?.view?.status === "running" || state.login?.starting === true) return;
 			stopPolling();
 			state.login = { provider, mode: name === undefined ? "add" : "renew", ...(name === undefined ? {} : { name }), draft: "" };
 			if (name !== undefined) void startLogin(state.login);
@@ -394,7 +405,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 					: login.view.status === "running"
 						? { label: login.view.prompt !== undefined ? "waiting for you" : "in progress", tone: "attention" as const }
 						: { label: login.view.status, tone: "problem" as const };
-			return { provider: login.provider, ...(login.name === undefined ? {} : { name: login.name }), status };
+			return { provider: login.provider, mode: login.mode, ...(login.name === undefined ? {} : { name: login.name }), status };
 		},
 		loginBody,
 		usage: (provider: string, name: string): UsageView | undefined => state.usage.get(`${provider}/${name}`),
@@ -491,6 +502,8 @@ const plugin: PiWebPlugin = {
 				if (state.ticking !== undefined) clearInterval(state.ticking);
 				state.ticking = undefined;
 				if (state.login?.poll !== undefined) clearInterval(state.login.poll);
+				// A page that goes away cancels its sign-in rather than leave it waiting 15 minutes.
+				if (state.login?.view?.status === "running" && call !== undefined) void call(CHANNELS.loginCancel, { id: state.login.view.id }).catch(() => undefined);
 			},
 			contributions: {
 				globalPanels: [{

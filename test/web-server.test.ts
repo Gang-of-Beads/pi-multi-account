@@ -301,7 +301,20 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	await assert.rejects(api["accounts.login.answer"]!({ id: "login-1-1" }, { signal }), /answer is needed/);
 	await assert.rejects(api["accounts.login.answer"]!({ id: "login-1-1", text: "x".repeat(9000) }, { signal }), /answer is needed/);
 	await api["accounts.login.cancel"]!({ id: "login-1-1" }, { signal });
-	assert.deepEqual(seen, [["start", { provider: "anthropic", name: "work", mode: "renew" }], ["state", "login-1-1"], ["answer", "login-1-1", ""], ["cancel", "login-1-1"]], "only valid requests reach the module; a blank answer is one (Copilot's default)");
+	assert.deepEqual(seen, [["start", { provider: "anthropic", name: "work", mode: "renew", agentDir: "/tmp" }], ["state", "login-1-1"], ["answer", "login-1-1", ""], ["cancel", "login-1-1"]], "only valid requests reach the module; a blank answer is one (Copilot's default)");
 	await assert.rejects(operationsFor(cli({}).run, "/tmp")["accounts.login.start"]!({ provider: "anthropic", name: "w", mode: "add" }, { signal }), /not available/);
 	console.log("ok: sign-in operations validate what the page sends");
+}
+
+
+// A sign-in module that failed to load is tried again on the next sign-in, not remembered as broken.
+{
+	const root = mkdtempSync(join(tmpdir(), "pma-root-"));
+	const activation = plugin.activate({ packageRoot: root, execFile: async () => ({ stdout: "[]", stderr: "", exitCode: 0, signal: null }) } as never) as { operations: Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<unknown>> };
+	await assert.rejects(activation.operations["accounts.login.state"]!({ id: "login-1-1" }, { signal }));
+	const { mkdirSync } = await import("node:fs");
+	mkdirSync(join(root, "dist"));
+	writeFileSync(join(root, "dist", "cli.js"), "export const loginState = (id) => ({ id, status: 'running' });\nexport const startLogin = async () => ({});\nexport const answerLogin = () => ({});\nexport const cancelLogin = () => ({});\n");
+	assert.deepEqual(await activation.operations["accounts.login.state"]!({ id: "login-1-1" }, { signal }), { id: "login-1-1", status: "running" });
+	console.log("ok: a failed load of the sign-in module is retried");
 }

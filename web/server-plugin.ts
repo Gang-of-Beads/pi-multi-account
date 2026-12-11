@@ -210,7 +210,7 @@ function runnerFor(context: ServerPluginActivationContext): CliRunner {
 
 /** The sign-in surface of `dist/cli.js`, loaded on first use. */
 export interface LoginModule {
-	startLogin(request: { provider: string; name: string; mode: "add" | "renew" }): Promise<unknown>;
+	startLogin(request: { provider: string; name: string; mode: "add" | "renew"; agentDir: string }): Promise<unknown>;
 	loginState(id: string): unknown;
 	answerLogin(id: string, text: string): unknown;
 	cancelLogin(id: string): unknown;
@@ -279,7 +279,8 @@ export function operationsFor(
 		"accounts.login.start": async (input): Promise<JsonValue> => {
 			const mode = stringField(input, "mode");
 			if (mode !== "add" && mode !== "renew") throw new Error('mode is "add" or "renew"');
-			return (await (await login()).startLogin({ provider: providerOf(input), name: nameOf(input), mode })) as JsonValue;
+			// The store the page lists, wherever the daemon's profile put it.
+			return (await (await login()).startLogin({ provider: providerOf(input), name: nameOf(input), mode, agentDir })) as JsonValue;
 		},
 		"accounts.login.state": async (input): Promise<JsonValue> => (await login()).loginState(idOf(input)) as JsonValue,
 		"accounts.login.answer": async (input): Promise<JsonValue> => {
@@ -327,7 +328,12 @@ const plugin: PiWebServerPlugin = {
 		startQuotaSampler(run);
 		// Loaded once, on the first sign-in: it is large and most page loads never need it.
 		let loaded: Promise<LoginModule> | undefined;
-		const login = (): Promise<LoginModule> => (loaded ??= import(pathToFileURL(join(context.packageRoot, "dist", "cli.js")).href) as Promise<LoginModule>);
+		// A failed load (the bundle mid-update) is not kept: the next sign-in tries again.
+		const login = (): Promise<LoginModule> =>
+			(loaded ??= (import(pathToFileURL(join(context.packageRoot, "dist", "cli.js")).href) as Promise<LoginModule>).catch((error: unknown) => {
+				loaded = undefined;
+				throw error;
+			}));
 		return { operations: operationsFor(run, agentDirOf(process.env), login) };
 	},
 };

@@ -318,7 +318,7 @@ ${await tail(join(agentDir, file))}`;
     "accounts.login.start": async (input) => {
       const mode = stringField(input, "mode");
       if (mode !== "add" && mode !== "renew") throw new Error('mode is "add" or "renew"');
-      return await (await login()).startLogin({ provider: providerOf(input), name: nameOf(input), mode });
+      return await (await login()).startLogin({ provider: providerOf(input), name: nameOf(input), mode, agentDir });
     },
     "accounts.login.state": async (input) => (await login()).loginState(idOf(input)),
     "accounts.login.answer": async (input) => {
@@ -357,7 +357,10 @@ var plugin = {
     const run = runnerFor(context);
     startQuotaSampler(run);
     let loaded;
-    const login = () => loaded ??= import(pathToFileURL(join(context.packageRoot, "dist", "cli.js")).href);
+    const login = () => loaded ??= import(pathToFileURL(join(context.packageRoot, "dist", "cli.js")).href).catch((error) => {
+      loaded = void 0;
+      throw error;
+    });
     return { operations: operationsFor(run, agentDirOf(process.env), login) };
   }
 };

@@ -35748,7 +35748,7 @@ function observeModelRequest(requestedModel, options, poll) {
   const finished2 = new Promise((resolve14) => {
     finish = resolve14;
   });
-  const run = (activeSpan) => {
+  const run2 = (activeSpan) => {
     span = activeSpan;
     return finished2;
   };
@@ -35759,9 +35759,9 @@ function observeModelRequest(requestedModel, options, poll) {
   };
   const start = createTypedSpanStarter(options?.telemetry ?? NOOP_TELEMETRY_CONTEXT, [AI_TELEMETRY_SCHEMA]);
   if (poll)
-    void start("pi.ai.poll", startAttributes, run);
+    void start("pi.ai.poll", startAttributes, run2);
   else
-    void start("pi.ai.request", startAttributes, run);
+    void start("pi.ai.request", startAttributes, run2);
   return {
     onEvent(event) {
       if (first) {
@@ -36248,14 +36248,14 @@ function createProvider(input) {
     chatModels = chatModelsOf(merged);
   };
   const apiFor = (model2) => single ?? byApi?.[model2.api];
-  const dispatch = (model2, run, signal) => {
+  const dispatch = (model2, run2, signal) => {
     const streams2 = apiFor(model2);
     if (!streams2) {
       return lazyStream(model2, async () => {
         throw new ModelsError("stream", `Provider ${input.id} has no API implementation for "${model2.api}"`);
       }, void 0, signal);
     }
-    return run(streams2);
+    return run2(streams2);
   };
   const provider2 = {
     id: input.id,
@@ -49232,7 +49232,7 @@ var init_BetaToolRunner = __esm({
           }
           let definition = change.tool;
           if ("run" in change.tool) {
-            const { run, parse: parse3, close, ...rest } = change.tool;
+            const { run: run2, parse: parse3, close, ...rest } = change.tool;
             definition = rest;
           }
           content.push({ type: "tool_addition", tool: { type: "tool_definition", definition } });
@@ -75101,10 +75101,10 @@ var init_AssistantStream = __esm({
         }));
         return runner;
       }
-      async _createToolAssistantStream(run, runId, params, options) {
+      async _createToolAssistantStream(run2, runId, params, options) {
         this._listenForAbort(options?.signal);
         const body = { ...params, stream: true };
-        const stream12 = await run.submitToolOutputs(runId, body, {
+        const stream12 = await run2.submitToolOutputs(runId, body, {
           ...options,
           signal: this.controller.signal
         });
@@ -75189,10 +75189,10 @@ var init_AssistantStream = __esm({
         }
         return this._addRun(__classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_endRequest).call(this));
       }
-      async _createAssistantStream(run, threadId, params, options) {
+      async _createAssistantStream(run2, threadId, params, options) {
         this._listenForAbort(options?.signal);
         const body = { ...params, stream: true };
-        const stream12 = await run.create(threadId, body, { ...options, signal: this.controller.signal });
+        const stream12 = await run2.create(threadId, body, { ...options, signal: this.controller.signal });
         this._connected();
         for await (const event of stream12) {
           __classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_addEvent).call(this, event);
@@ -75209,9 +75209,9 @@ var init_AssistantStream = __esm({
       static accumulateDelta(acc, delta) {
         return accumulateAssistantStreamDelta(acc, delta);
       }
-      _addRun(run) {
-        __classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_emitExposed).call(this, "run", run);
-        return run;
+      _addRun(run2) {
+        __classPrivateFieldGet2(this, _AssistantStream_instances, "m", _AssistantStream_emitExposed).call(this, "run", run2);
+        return run2;
       }
       async _threadAssistantStream(params, thread, options) {
         return await this._createThreadAssistantStream(thread, params, options);
@@ -75959,8 +75959,8 @@ var init_threads3 = __esm({
        * https://platform.openai.com/docs/assistants/how-it-works/runs-and-run-steps
        */
       async createAndRunPoll(body, options) {
-        const run = await this.createAndRun(body, options);
-        return await this.runs.poll(run.id, { thread_id: run.thread_id }, options);
+        const run2 = await this.createAndRun(body, options);
+        return await this.runs.poll(run2.id, { thread_id: run2.thread_id }, options);
       }
       /**
        * Create a thread and stream the run back
@@ -152571,7 +152571,7 @@ var require_core = __commonJS({
       return match3 && match3.index === 0;
     }
     var BACKREF_RE = /\[(?:[^\\\]]|\\.)*\]|\(\??|\\([1-9][0-9]*)|\\./;
-    function join50(regexps, separator = "|") {
+    function join51(regexps, separator = "|") {
       let numCaptures = 0;
       return regexps.map((regex) => {
         numCaptures += 1;
@@ -152875,7 +152875,7 @@ var require_core = __commonJS({
             this.exec = () => null;
           }
           const terminators = this.regexes.map((el) => el[1]);
-          this.matcherRe = langRe(join50(terminators), true);
+          this.matcherRe = langRe(join51(terminators), true);
           this.lastIndex = 0;
         }
         /** @param {string} s */
@@ -170378,26 +170378,26 @@ var require_ignore = __commonJS({
         }
       }
       let out = EMPTY3;
-      let run = [];
+      let run2 = [];
       const flush = () => {
         let lastWildcard;
-        run.forEach((token, at2) => {
+        run2.forEach((token, at2) => {
           if (token.wildcard) {
             lastWildcard = at2;
           }
         });
-        run.forEach((token, at2) => {
+        run2.forEach((token, at2) => {
           if (!token.wildcard) {
             out += token.single;
             return;
           }
-          out += at2 === lastWildcard ? WILDCARD : `(?:(?!${run[at2 + 1].single})[^\\/])*`;
+          out += at2 === lastWildcard ? WILDCARD : `(?:(?!${run2[at2 + 1].single})[^\\/])*`;
         });
-        run = [];
+        run2 = [];
       };
       tokens.forEach((token) => {
         if (token.boundary === void 0) {
-          run.push(token);
+          run2.push(token);
           return;
         }
         flush();
@@ -179785,15 +179785,15 @@ var init_esm3 = __esm({
     };
     normalize = (items, form) => {
       const out = [];
-      let run = "";
+      let run2 = "";
       const flush = () => {
-        for (const ch of run.normalize(form))
+        for (const ch of run2.normalize(form))
           out.push(lit2(ch));
-        run = "";
+        run2 = "";
       };
       for (const it2 of items) {
         if (it2.t === "lit") {
-          run += it2.ch;
+          run2 += it2.ch;
           continue;
         }
         flush();
@@ -179970,14 +179970,14 @@ var init_esm3 = __esm({
             this.#addThread(state3, node);
         }
       }
-      addRun(state3, run, i2, top) {
+      addRun(state3, run2, i2, top) {
         for (const r2 of state3.runs) {
-          if (r2.neg === run.neg && sameState(r2.state, run.state))
+          if (r2.neg === run2.neg && sameState(r2.state, run2.state))
             return;
         }
-        state3.runs.push(run);
-        if (!run.state.match) {
-          this.add(state3, run.neg.next, i2, top);
+        state3.runs.push(run2);
+        if (!run2.state.match) {
+          this.add(state3, run2.neg.next, i2, top);
         }
       }
       // the threads after char `c`, at index `i`
@@ -180005,13 +180005,13 @@ var init_esm3 = __esm({
           }
         }
         if (!this.restricted(i2, top)) {
-          for (const run of state3.runs) {
-            if (run.state.dead) {
-              this.addRun(next, run, i2 + 1, top);
+          for (const run2 of state3.runs) {
+            if (run2.state.dead) {
+              this.addRun(next, run2, i2 + 1, top);
               continue;
             }
-            const sub = this.step(run.state, c2, i2, false);
-            this.addRun(next, { t: "run", neg: run.neg, state: sub }, i2 + 1, top);
+            const sub = this.step(run2.state, c2, i2, false);
+            this.addRun(next, { t: "run", neg: run2.neg, state: sub }, i2 + 1, top);
           }
         }
         return this.done(next);
@@ -194377,12 +194377,12 @@ function checkImagesOptions(options) {
 function createLimiter(limit3) {
   let active = 0;
   const waiting = [];
-  return async (run) => {
+  return async (run2) => {
     if (active >= limit3)
       await new Promise((resolve14) => waiting.push(resolve14));
     active++;
     try {
-      return await run();
+      return await run2();
     } finally {
       active--;
       waiting.shift()?.();
@@ -194757,7 +194757,7 @@ function createDiscoveryGlobals(tools, samples, options) {
 function createModelGlobals(models, toolCallId, calls, publish, addUsage, addGeneratedImages) {
   const limit3 = createLimiter(MAX_CONCURRENT_MODEL_CALLS);
   let callCount = 0;
-  const runModelCall = async (name, type, [model2, context], checkContext, run) => {
+  const runModelCall = async (name, type, [model2, context], checkContext, run2) => {
     const listHint = `List the ${type} models you can use with models.getAvailableOfType("${type}").`;
     const given = model2;
     if (typeof given?.provider !== "string" || typeof given.id !== "string") {
@@ -194782,7 +194782,7 @@ function createModelGlobals(models, toolCallId, calls, publish, addUsage, addGen
     calls.push(record3);
     publish();
     const startedAt = performance.now();
-    const result = await limit3(() => run(resolved, checked));
+    const result = await limit3(() => run2(resolved, checked));
     record3.durationMs = performance.now() - startedAt;
     record3.status = result.stopReason === "stop" ? "ok" : result.stopReason === "aborted" ? "cancelled" : "error";
     if (result.errorMessage)
@@ -197507,11 +197507,11 @@ var init_runtime = __esm({
        * Run a request, reconnecting when needed. `readOnly` requests are retried once after a transient
        * HTTP error; tool calls are not, since they may have run.
        */
-      async withClient(run, readOnly = false) {
+      async withClient(run2, readOnly = false) {
         for (let attempt = 1; ; attempt++) {
           const client = await this.getClient();
           try {
-            return await run(client);
+            return await run2(client);
           } catch (error) {
             if (readOnly && attempt === 1 && error instanceof McpHttpError && isTransientError(error)) {
               await new Promise((resolve14) => setTimeout(resolve14, CONNECT_RETRY_DELAYS_MS[0]));
@@ -201051,9 +201051,6 @@ function createBuiltinProviderAdapters(options = {}) {
     supportsApiKey: adapter.id !== "openai-codex"
   }));
 }
-function createLoginOptions(cwd) {
-  return { getDeviceId: () => SettingsManager.create(cwd, getAgentDir()).getOrCreateDeviceId() };
-}
 function createLazyProviderOwnedOAuth(providerId, loader) {
   const load = () => loadProviderOwnedOAuth(providerId, loader);
   return {
@@ -201728,12 +201725,12 @@ var LocklessReadAccountStore = class extends AccountStore {
    * schema steps come from here.
    */
   async updateAsync(mutator, signal) {
-    const run = () => new FileAccountStorageBackend(this.filePath).withLockAsync(async (current) => {
+    const run2 = () => new FileAccountStorageBackend(this.filePath).withLockAsync(async (current) => {
       const next = await mutator(this.parse(current));
       return { result: next, next: `${JSON.stringify(next, null, 2)}
 ` };
     }, signal);
-    const pending = this.writeTail.then(run, run);
+    const pending = this.writeTail.then(run2, run2);
     this.writeTail = pending.catch(() => void 0);
     return pending;
   }
@@ -205801,9 +205798,12 @@ async function main2(argv) {
 
 // src/web-login.ts
 init_account_store();
-init_oauth3();
+init_dist11();
+init_account_store();
+import { join as join50 } from "node:path";
 var WEB_LOGIN_PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"];
 var flows = /* @__PURE__ */ new Map();
+var starting = /* @__PURE__ */ new Set();
 var sequence2 = 0;
 var KEEP_FINISHED_MS = 10 * 6e4;
 var ABANDON_MS = 15 * 6e4;
@@ -205822,18 +205822,33 @@ async function startLogin(request2) {
   const parsed = parseAccountName(request2.name);
   if (!parsed.ok) throw new Error(parsed.error);
   if (isDefaultPiLoginName(parsed.name)) throw new Error(`"default" is pi's own login; use /login in a session`);
+  const slot = `${request2.provider}\0${parsed.name}`;
   for (const flow2 of flows.values())
     if (flow2.view.status === "running" && flow2.view.provider === request2.provider && flow2.view.name === parsed.name) return flow2.view;
-  const adapter = request2.adapter ?? patchedProviders().find((candidate) => candidate.id === request2.provider);
-  if (adapter === void 0) throw new Error(`unknown provider "${request2.provider}"`);
-  const store = new LocklessReadAccountStore();
-  const existing = getOwnCredential((await store.readProviderAsync(adapter.id)).accounts, parsed.name);
-  if (request2.mode === "renew" && existing === void 0) throw new Error(`no ${adapter.id} account "${parsed.name}" to sign in again`);
-  if (request2.mode === "add" && existing !== void 0) throw new Error(`${adapter.id} already has an account "${parsed.name}"; sign it in again from its row`);
-  const id = `login-${String(++sequence2)}-${String(Date.now())}`;
-  const controller = new AbortController();
-  const flow = { view: { id, provider: adapter.id, name: parsed.name, mode: request2.mode, status: "running", progress: "starting\u2026" }, controller };
-  flows.set(id, flow);
+  if (starting.has(slot)) throw new Error(`a sign-in for ${parsed.name} is starting; try again in a moment`);
+  starting.add(slot);
+  let flow;
+  let id;
+  try {
+    const adapter = request2.adapter ?? patchedProviders().find((candidate) => candidate.id === request2.provider);
+    if (adapter === void 0) throw new Error(`unknown provider "${request2.provider}"`);
+    const existing = getOwnCredential((await storeOf(request2.agentDir).readProviderAsync(adapter.id)).accounts, parsed.name);
+    if (request2.mode === "renew" && existing === void 0) throw new Error(`no ${adapter.id} account "${parsed.name}" to sign in again`);
+    if (request2.mode === "add" && existing !== void 0) throw new Error(`${adapter.id} already has an account "${parsed.name}"; sign it in again from its row`);
+    id = `login-${String(++sequence2)}-${String(Date.now())}`;
+    flow = { view: { id, provider: adapter.id, name: parsed.name, mode: request2.mode, status: "running", progress: "starting\u2026" }, controller: new AbortController() };
+    flows.set(id, flow);
+    run(flow, adapter, parsed.name, request2);
+  } finally {
+    starting.delete(slot);
+  }
+  return flow.view;
+}
+function storeOf(agentDir) {
+  return new LocklessReadAccountStore(join50(agentDir, ACCOUNTS_FILE));
+}
+function run(flow, adapter, name, request2) {
+  const controller = flow.controller;
   const abandon = setTimeout(() => {
     controller.abort(new Error("no answer for 15 minutes"));
   }, ABANDON_MS);
@@ -205876,25 +205891,32 @@ async function startLogin(request2) {
             }, { once: true });
           })
         },
-        createLoginOptions(request2.cwd ?? process.cwd())
+        // The device id some providers send lives in the same agent dir as the store.
+        { getDeviceId: () => SettingsManager.create(request2.cwd ?? process.cwd(), request2.agentDir).getOrCreateDeviceId() }
       )]);
       controller.signal.throwIfAborted();
-      const previous = (await store.readProviderAsync(adapter.id)).accounts[parsed.name];
-      const saved = preserveCredentialMetadata(
-        previous?.type === "oauth" ? previous : { type: "oauth", access: "", refresh: "", expires: 0 },
-        normalizeStoredCredential(credential, parsed.name)
-      );
-      await store.updateProvider(adapter.id, (state3) => ({ ...state3, accounts: defineOwn(state3.accounts, parsed.name, saved) }));
+      update(flow, { progress: "saving\u2026" });
+      await storeOf(request2.agentDir).updateProvider(adapter.id, (state3) => {
+        controller.signal.throwIfAborted();
+        const current = getOwnCredential(state3.accounts, name);
+        if (request2.mode === "add" && current !== void 0) throw new Error(`${adapter.id} account "${name}" was added elsewhere meanwhile; nothing was replaced`);
+        if (request2.mode === "renew" && current === void 0) throw new Error(`${adapter.id} account "${name}" was removed meanwhile; nothing was saved`);
+        const saved = preserveCredentialMetadata(
+          current?.type === "oauth" ? current : { type: "oauth", access: "", refresh: "", expires: 0 },
+          normalizeStoredCredential(credential, name)
+        );
+        return { ...state3, accounts: defineOwn(state3.accounts, name, saved) };
+      });
       update(flow, { status: "done", prompt: void 0, progress: void 0, url: void 0, device: void 0 });
     } catch (error) {
       const cancelled = controller.signal.aborted && controller.signal.reason instanceof Error && controller.signal.reason.message === "cancelled";
       update(flow, { status: cancelled ? "cancelled" : "failed", prompt: void 0, progress: void 0, ...cancelled ? {} : { error: reason(controller.signal.aborted ? controller.signal.reason : error) } });
     } finally {
       clearTimeout(abandon);
+      flow.reject?.(new Error("sign-in ended"));
       flow.finishedAt = Date.now();
     }
   })();
-  return flow.view;
 }
 function loginState(id) {
   sweep();
@@ -205905,7 +205927,7 @@ function loginState(id) {
 function answerLogin(id, text2) {
   const flow = flows.get(id);
   if (flow === void 0) throw new Error("this sign-in is no longer known; start it again");
-  if (flow.answer === void 0) throw new Error("this sign-in is not waiting for an answer");
+  if (flow.view.status !== "running" || flow.answer === void 0) throw new Error("this sign-in is not waiting for an answer");
   flow.answer(text2.trim());
   return flow.view;
 }

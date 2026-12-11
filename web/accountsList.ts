@@ -191,7 +191,7 @@ export interface ListControls {
 	/** Start a sign-in: `name` renews that account, none adds a new one (the page asks for its name). */
 	readonly signIn: (provider: string, name?: string) => void;
 	/** The sign-in in progress, if any: which account it is for (no name: a new one), its status, and its panel. */
-	readonly login: () => { readonly provider: string; readonly name?: string; readonly status: PluginListStatus } | undefined;
+	readonly login: () => { readonly provider: string; readonly name?: string; readonly mode: "add" | "renew"; readonly status: PluginListStatus } | undefined;
 	readonly loginBody: () => unknown;
 	/** The usage overview: its one line (tokens · turns · cost in the shown window), and its opened panel. */
 	readonly spendSummary: () => { readonly window: string; readonly line: string } | undefined;
@@ -245,7 +245,8 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 	];
 	// A sign-in for this account shows in its own panel, where it was started, and leads it.
 	const signing = controls.login();
-	const mine = signing !== undefined && signing.provider === provider && signing.name === account.name && account.kind !== "builtin";
+	// Only a re-sign-in belongs to an account's row; adding a name that exists stays in the new-account row.
+	const mine = signing !== undefined && signing.mode === "renew" && signing.provider === provider && signing.name === account.name && account.kind !== "builtin";
 	return {
 		id: key,
 		title: `${account.kind === "builtin" ? "pi login" : account.name}${account.active ? " (active)" : ""}`,
@@ -395,7 +396,7 @@ export function accountsListModel(
 			return Number(b.active) - Number(a.active);
 		});
 		// pi's own login only earns a row where it is a real way back, or where it is (wrongly) in use.
-		const adding = signing !== undefined && signing.provider === family.provider && (signing.name === undefined || !stored.some((account) => account.name === signing.name));
+		const adding = signing !== undefined && signing.mode === "add" && signing.provider === family.provider;
 		const rows = [
 			...sorted.map((account) => accountRow(family.provider, account, now, controls, order.length > 1 && order.includes(account.name) ? order.indexOf(account.name) + 1 : undefined)),
 			// A new account being signed in sits with its provider's accounts, where "Add account" was pressed.

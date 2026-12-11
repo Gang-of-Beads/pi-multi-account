@@ -8,7 +8,10 @@ const dir = mkdtempSync(join(tmpdir(), "pma-weblogin-"));
 process.env.PI_CODING_AGENT_DIR = dir;
 const stored = { type: "oauth", access: "old-access", refresh: "old-refresh", expires: 1, label: "Work Max", subscriptionType: "max" };
 writeFileSync(join(dir, "pi-accounts.json"), JSON.stringify({ version: 1, providers: { anthropic: { active: "personal", accounts: { personal: { type: "oauth", access: "p", refresh: "p", expires: 1 }, work: stored } } } }));
-const { startLogin, loginState, answerLogin, cancelLogin, resetLoginsForTesting } = await import("../src/web-login.ts");
+const module = await import("../src/web-login.ts");
+const { loginState, answerLogin, cancelLogin, resetLoginsForTesting } = module;
+/** Every start names the page's agent dir; the store is read and written there. */
+const startLogin = (request: Omit<Parameters<typeof module.startLogin>[0], "agentDir">) => module.startLogin({ ...request, agentDir: dir });
 const store = (): { active?: string; accounts: Record<string, Record<string, unknown>> } => (JSON.parse(readFileSync(join(dir, "pi-accounts.json"), "utf8")) as { providers: { anthropic: { active?: string; accounts: Record<string, Record<string, unknown>> } } }).providers.anthropic;
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -126,4 +129,91 @@ function scripted(result: (code: string) => Promise<Record<string, unknown>>) {
 	assert.equal(reason(new Error("Bearer abc.def")), "Bearer <redacted>");
 	assert.equal(reason(new Error("OAuth state mismatch")), "OAuth state mismatch");
 	console.log("ok: sign-in errors are redacted");
+}
+
+
+// Two presses at once start one flow: the slot is claimed before the store is read.
+{
+	let runs = 0;
+	const slow = { id: "anthropic", displayName: "Anthropic", oauth: { login: () => { runs++; return new Promise(() => undefined); } } } as never;
+	const [a, b] = await Promise.allSettled([startLogin({ provider: "anthropic", name: "race", mode: "add", adapter: slow }), startLogin({ provider: "anthropic", name: "race", mode: "add", adapter: slow })]);
+	await settle();
+	assert.equal(runs, 1, "the provider's login ran once");
+	assert.deepEqual([a.status, b.status].sort(), ["fulfilled", "rejected"]);
+	assert.match(String((b.status === "rejected" ? b.reason : (a as PromiseRejectedResult).reason)), /is starting/);
+	resetLoginsForTesting();
+	console.log("ok: two presses at once start one flow");
+}
+
+// Whether to save is decided inside the lock: an account added or removed meanwhile is not overwritten or revived.
+{
+	const later = (code: string) => scripted(async () => {
+		// While the reader was approving, someone else changed the store.
+		const data = JSON.parse(readFileSync(join(dir, "pi-accounts.json"), "utf8")) as { providers: { anthropic: { accounts: Record<string, unknown> } } };
+		if (code === "add") data.providers.anthropic.accounts.late = { type: "oauth", access: "theirs", refresh: "theirs", expires: 1 };
+		else delete data.providers.anthropic.accounts.gone;
+		writeFileSync(join(dir, "pi-accounts.json"), JSON.stringify(data));
+		return { type: "oauth", access: "mine", refresh: "mine", expires: 9_999_999_999_999 };
+	});
+	const walk = async (id: string): Promise<void> => { await settle(); answerLogin(id, "copy_code"); await settle(); answerLogin(id, "c#s"); await settle(); };
+	const added = await startLogin({ provider: "anthropic", name: "late", mode: "add", adapter: later("add") });
+	await walk(added.id);
+	assert.equal(loginState(added.id).status, "failed");
+	assert.match(loginState(added.id).error!, /added elsewhere meanwhile; nothing was replaced/);
+	assert.equal(store().accounts.late!.access, "theirs", "the other account is kept");
+	const data = JSON.parse(readFileSync(join(dir, "pi-accounts.json"), "utf8")) as { providers: { anthropic: { accounts: Record<string, unknown> } } };
+	data.providers.anthropic.accounts.gone = { type: "oauth", access: "g", refresh: "g", expires: 1 };
+	writeFileSync(join(dir, "pi-accounts.json"), JSON.stringify(data));
+	const renewed = await startLogin({ provider: "anthropic", name: "gone", mode: "renew", adapter: later("renew") });
+	await walk(renewed.id);
+	assert.match(loginState(renewed.id).error!, /removed meanwhile; nothing was saved/);
+	assert.equal(store().accounts.gone, undefined, "a removed account is not brought back");
+	console.log("ok: the save re-checks the store inside its lock");
+}
+
+// A flow that ends while a prompt is open takes no answer afterwards.
+{
+	const { mock } = await import("node:test");
+	mock.timers.enable({ apis: ["setTimeout"] });
+	try {
+		const asking = { id: "anthropic", displayName: "Anthropic", oauth: { login: (interaction: { prompt: (p: unknown) => Promise<string> }) => interaction.prompt({ type: "manual_code", message: "code?" }) } } as never;
+		const started = await startLogin({ provider: "anthropic", name: "idle", mode: "add", adapter: asking });
+		await Promise.resolve();
+		mock.timers.tick(15 * 60_000 + 1);
+		mock.timers.reset();
+		await settle();
+		assert.equal(loginState(started.id).status, "failed");
+		assert.match(loginState(started.id).error!, /no answer for 15 minutes/);
+		assert.throws(() => answerLogin(started.id, "late#code"), /not waiting/, "an abandoned flow takes no answer");
+	} finally {
+		mock.timers.reset();
+	}
+	console.log("ok: an abandoned flow takes no answer");
+}
+
+// The store is the page's agent dir, not whatever the process would default to.
+{
+	const other = mkdtempSync(join(tmpdir(), "pma-other-"));
+	writeFileSync(join(other, "pi-accounts.json"), JSON.stringify({ version: 1, providers: { anthropic: { accounts: {} } } }));
+	const started = await module.startLogin({ provider: "anthropic", name: "elsewhere", mode: "add", agentDir: other, adapter: scripted(async () => ({ type: "oauth", access: "e", refresh: "e", expires: 9_999_999_999_999 })) });
+	await settle();
+	answerLogin(started.id, "copy_code");
+	await settle();
+	answerLogin(started.id, "c#s");
+	await settle();
+	assert.equal(loginState(started.id).status, "done");
+	assert.equal((JSON.parse(readFileSync(join(other, "pi-accounts.json"), "utf8")) as { providers: { anthropic: { accounts: Record<string, unknown> } } }).providers.anthropic.accounts.elsewhere !== undefined, true, "saved where the page lists");
+	assert.equal(store().accounts.elsewhere, undefined, "not in the process default");
+	console.log("ok: sign-in writes the store the page lists");
+}
+
+// The shipped bundle carries what the server module imports.
+{
+	const { existsSync } = await import("node:fs");
+	const bundle = join(import.meta.dirname, "..", "dist", "cli.js");
+	if (existsSync(bundle)) {
+		const shipped = (await import(bundle)) as Record<string, unknown>;
+		assert.deepEqual(["startLogin", "loginState", "answerLogin", "cancelLogin", "main"].map((name) => typeof shipped[name]), ["function", "function", "function", "function", "function"]);
+		console.log("ok: dist/cli.js exports the sign-in surface");
+	} else console.log("skip: dist/cli.js not built");
 }

@@ -598,17 +598,23 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.deepEqual(control.calls, ["signin anthropic work", "signin anthropic (new)", "signin openai (new)"]);
 	assert.match(model.notes![0]!, /Not set up: Radius\./, "a provider the page cannot sign in to stays a name in a line");
 
-	control.setSigning({ provider: "anthropic", name: "work", status: { label: "waiting for you", tone: "attention" } });
+	control.setSigning({ provider: "anthropic", name: "work", mode: "renew", status: { label: "waiting for you", tone: "attention" } });
 	model = accountsListModel(families, Date.now(), control.value);
 	const renewing = group(model, "anthropic")!.rows.find((row) => row.title === "work")!;
 	assert.deepEqual([renewing.status, renewing.expansion!.expanded, renewing.expansion!.body()], [{ label: "waiting for you", tone: "attention" }, true, "[signin]"], "a re-sign-in opens and leads its account's own panel");
 
-	control.setSigning({ provider: "anthropic", status: { label: "name it", tone: "neutral" } });
+	control.setSigning({ provider: "anthropic", mode: "add", status: { label: "name it", tone: "neutral" } });
 	model = accountsListModel(families, Date.now(), control.value);
 	const adding = group(model, "anthropic")!.rows.at(-1)!;
 	assert.deepEqual([adding.title, adding.expansion!.expanded, adding.expansion!.body()], ["New account", true, "[signin]"], "a new account is a row in its provider's group");
 
-	control.setSigning({ provider: "openai", name: "me", status: { label: "in progress", tone: "attention" } });
+	// Adding under a name that already exists stays in the new-account row, and the account keeps its own panel.
+	control.setSigning({ provider: "anthropic", name: "work", mode: "add", status: { label: "check the name", tone: "neutral" } });
+	model = accountsListModel(families, Date.now(), control.value);
+	const clash = group(model, "anthropic")!.rows;
+	assert.notEqual(clash.find((row) => row.title === "work")!.expansion!.body(), "[signin]");
+	assert.equal(clash.at(-1)!.expansion!.body(), "[signin]");
+	control.setSigning({ provider: "openai", name: "me", mode: "add", status: { label: "in progress", tone: "attention" } });
 	model = accountsListModel(families, Date.now(), control.value);
 	const first = group(model, "add")!.rows[0]!;
 	assert.deepEqual([first.action, first.expansion!.body(), first.status!.label], [undefined, "[signin]", "in progress"], "a not-set-up provider's row carries its own sign-in");
@@ -714,4 +720,42 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.deepEqual(answers, [""], "a blank code is not");
 	page.dispose();
 	console.log("ok: a blank answer is allowed for a plain question only");
+}
+
+
+// Closing a sign-in while its start is on the way cancels what the start began; a page that goes away cancels too.
+{
+	let release: (view: unknown) => void = () => undefined;
+	const cancelled: string[] = [];
+	const page = harness(async (operation, input) => {
+		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }] };
+		if (operation === "accounts.login.start") return new Promise((resolve) => { release = resolve; });
+		if (operation === "accounts.login.cancel") { cancelled.push((input as { id: string }).id); return {}; }
+		if (operation === "accounts.login.state") return { id: "login-5-5", status: "running" };
+		return [];
+	});
+	page.render();
+	await settled();
+	page.render();
+	page.press("Add account");
+	page.render();
+	page.type("x");
+	page.press("Start sign-in");
+	assert.match(page.render(), /Starting…/, "the start button waits");
+	page.press("Cancel");
+	release({ id: "login-4-4", status: "running" });
+	await settled();
+	assert.deepEqual(cancelled, ["login-4-4"], "the flow the start began is cancelled");
+	page.render();
+	page.press("Add account", -1);
+	page.render();
+	page.type("y");
+	page.press("Start sign-in", -1);
+	release({ id: "login-5-5", status: "running" });
+	await settled();
+	assert.deepEqual(cancelled, ["login-4-4"], "a sign-in that is still on the page is not cancelled");
+	await settled();
+	page.dispose();
+	assert.deepEqual(cancelled, ["login-4-4", "login-5-5"], "a page that goes away cancels its running sign-in");
+	console.log("ok: no sign-in is left running unseen");
 }

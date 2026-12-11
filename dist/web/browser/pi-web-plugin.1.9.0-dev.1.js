@@ -108,7 +108,7 @@ function accountRow(provider, account, now, controls, place) {
     } }]
   ];
   const signing = controls.login();
-  const mine = signing !== void 0 && signing.provider === provider && signing.name === account.name && account.kind !== "builtin";
+  const mine = signing !== void 0 && signing.mode === "renew" && signing.provider === provider && signing.name === account.name && account.kind !== "builtin";
   return {
     id: key,
     title: `${account.kind === "builtin" ? "pi login" : account.name}${account.active ? " (active)" : ""}`,
@@ -223,7 +223,7 @@ function accountsListModel(families, now, controls, readState = { reading: false
       if (ia !== ib) return (ia === -1 ? Infinity : ia) - (ib === -1 ? Infinity : ib);
       return Number(b.active) - Number(a.active);
     });
-    const adding = signing !== void 0 && signing.provider === family.provider && (signing.name === void 0 || !stored.some((account) => account.name === signing.name));
+    const adding = signing !== void 0 && signing.mode === "add" && signing.provider === family.provider;
     const rows = [
       ...sorted.map((account) => accountRow(family.provider, account, now, controls, order.length > 1 && order.includes(account.name) ? order.indexOf(account.name) + 1 : void 0)),
       // A new account being signed in sits with its provider's accounts, where "Add account" was pressed.
@@ -596,13 +596,21 @@ function page(html, svg, call, ui, context, state) {
   };
   const startLogin = async (login) => {
     login.error = void 0;
+    login.starting = true;
     redraw();
     try {
-      login.view = await call(CHANNELS.loginStart, { provider: login.provider, name: login.name, mode: login.mode });
+      const view = await call(CHANNELS.loginStart, { provider: login.provider, name: login.name, mode: login.mode });
+      if (state.login !== login) {
+        if (view.status === "running") void call(CHANNELS.loginCancel, { id: view.id }).catch(() => void 0);
+        return;
+      }
+      login.view = view;
       login.draft = "";
       follow();
     } catch (error) {
       login.error = error instanceof Error ? error.message : "the sign-in could not start";
+    } finally {
+      login.starting = false;
     }
     redraw();
   };
@@ -636,10 +644,10 @@ function page(html, svg, call, ui, context, state) {
 				<label style=${muted}>Name for the new ${labelOf(login.provider)} account (letters, digits, . _ -)</label>
 				${field(login, "e.g. work")}
 				${errorLine}
-				${row(button("Start sign-in", () => {
+				${row(button(login.starting === true ? "Starting\u2026" : "Start sign-in", () => {
         login.name = login.draft.trim();
         void startLogin(login);
-      }, { primary: true }), button("Cancel", closeLogin))}
+      }, { primary: true, disabled: login.starting === true }), button("Cancel", closeLogin))}
 			</div>`;
     const view = login.view;
     if (view.status === "done")
@@ -702,7 +710,7 @@ function page(html, svg, call, ui, context, state) {
       void readUsage(provider);
     },
     signIn: (provider, name) => {
-      if (state.login?.view?.status === "running") return;
+      if (state.login?.view?.status === "running" || state.login?.starting === true) return;
       stopPolling();
       state.login = { provider, mode: name === void 0 ? "add" : "renew", ...name === void 0 ? {} : { name }, draft: "" };
       if (name !== void 0) void startLogin(state.login);
@@ -712,7 +720,7 @@ function page(html, svg, call, ui, context, state) {
       const login = state.login;
       if (login === void 0) return void 0;
       const status = login.view === void 0 ? { label: login.error === void 0 ? "name it" : "check the name", tone: "neutral" } : login.view.status === "done" ? { label: "signed in", tone: "good" } : login.view.status === "running" ? { label: login.view.prompt !== void 0 ? "waiting for you" : "in progress", tone: "attention" } : { label: login.view.status, tone: "problem" };
-      return { provider: login.provider, ...login.name === void 0 ? {} : { name: login.name }, status };
+      return { provider: login.provider, mode: login.mode, ...login.name === void 0 ? {} : { name: login.name }, status };
     },
     loginBody,
     usage: (provider, name) => state.usage.get(`${provider}/${name}`),
@@ -803,6 +811,7 @@ var plugin = {
         if (state.ticking !== void 0) clearInterval(state.ticking);
         state.ticking = void 0;
         if (state.login?.poll !== void 0) clearInterval(state.login.poll);
+        if (state.login?.view?.status === "running" && call !== void 0) void call(CHANNELS.loginCancel, { id: state.login.view.id }).catch(() => void 0);
       },
       contributions: {
         globalPanels: [{

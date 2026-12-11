@@ -3,15 +3,19 @@
  * waits for a code, a device approval or a local callback), so the daemon runs it here and the page
  * polls a plain view of where it stands, answering its prompts.
  *
- * Built as its own bundle (`dist/login.js`) and loaded in-process by the server module: the flow must
- * outlive one request. It reads and writes the same store as `/accounts`, under the same lock, and
- * saves exactly what `/accounts` saves: the provider's credential with the previous one's metadata.
+ * Exported from `dist/cli.js` (through src/cli-bundle.ts), which the server module loads in-process on
+ * first use: the flow must outlive one request. It uses the store `/accounts` uses; whether to write,
+ * and what, is decided inside the store's lock, and it saves what `/accounts` saves: the provider's
+ * credential with the previous one's metadata.
  */
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
 import { defineOwn, getOwnCredential, normalizeStoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
-import { createLoginOptions, type AccountProviderAdapter } from "@narumitw/pi-accounts/src/oauth.ts";
+import type { AccountProviderAdapter } from "@narumitw/pi-accounts/src/oauth.ts";
 import { redactTokenText } from "@narumitw/pi-accounts/src/runtime-auth.ts";
+import { join } from "node:path";
+import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { ACCOUNTS_FILE } from "@narumitw/pi-accounts/src/account-store.ts";
 import { LocklessReadAccountStore } from "./account-store.ts";
 import { patchedProviders, preserveCredentialMetadata } from "./adapters.ts";
 import { isDefaultPiLoginName } from "./names.ts";
@@ -49,6 +53,8 @@ interface Pending {
 }
 
 const flows = new Map<string, Pending>();
+/** Accounts whose sign-in is being set up: claimed before the first await, so two presses cannot both start one. */
+const starting = new Set<string>();
 let sequence = 0;
 /** A finished flow is kept this long so the page can read how it ended, then forgotten. */
 const KEEP_FINISHED_MS = 10 * 60_000;
@@ -76,6 +82,8 @@ export interface StartLogin {
 	readonly provider: string;
 	readonly name: string;
 	readonly mode: "add" | "renew";
+	/** The agent dir the page lists: the store is there, and so is the device id a provider may ask for. */
+	readonly agentDir: string;
 	/** The adapter to sign in with; tests pass their own. */
 	readonly adapter?: AccountProviderAdapter;
 	readonly cwd?: string;
@@ -88,20 +96,38 @@ export async function startLogin(request: StartLogin): Promise<LoginView> {
 	const parsed = parseAccountName(request.name);
 	if (!parsed.ok) throw new Error(parsed.error);
 	if (isDefaultPiLoginName(parsed.name)) throw new Error('"default" is pi\'s own login; use /login in a session');
-	// One sign-in per account at a time: two would race to write the same tokens.
+	// One sign-in per account at a time: two would race to write the same tokens. A second press joins it.
+	const slot = `${request.provider}\u0000${parsed.name}`;
 	for (const flow of flows.values())
 		if (flow.view.status === "running" && flow.view.provider === request.provider && flow.view.name === parsed.name) return flow.view;
-	const adapter = request.adapter ?? patchedProviders().find((candidate) => candidate.id === request.provider);
-	if (adapter === undefined) throw new Error(`unknown provider "${request.provider}"`);
-	const store = new LocklessReadAccountStore();
-	const existing = getOwnCredential((await store.readProviderAsync(adapter.id)).accounts, parsed.name);
-	if (request.mode === "renew" && existing === undefined) throw new Error(`no ${adapter.id} account "${parsed.name}" to sign in again`);
-	if (request.mode === "add" && existing !== undefined) throw new Error(`${adapter.id} already has an account "${parsed.name}"; sign it in again from its row`);
+	if (starting.has(slot)) throw new Error(`a sign-in for ${parsed.name} is starting; try again in a moment`);
+	starting.add(slot);
+	let flow: Pending;
+	let id: string;
+	try {
+		const adapter = request.adapter ?? patchedProviders().find((candidate) => candidate.id === request.provider);
+		if (adapter === undefined) throw new Error(`unknown provider "${request.provider}"`);
+		const existing = getOwnCredential((await storeOf(request.agentDir).readProviderAsync(adapter.id)).accounts, parsed.name);
+		if (request.mode === "renew" && existing === undefined) throw new Error(`no ${adapter.id} account "${parsed.name}" to sign in again`);
+		if (request.mode === "add" && existing !== undefined) throw new Error(`${adapter.id} already has an account "${parsed.name}"; sign it in again from its row`);
+		id = `login-${String(++sequence)}-${String(Date.now())}`;
+		flow = { view: { id, provider: adapter.id, name: parsed.name, mode: request.mode, status: "running", progress: "starting…" }, controller: new AbortController() };
+		flows.set(id, flow);
+		run(flow, adapter, parsed.name, request);
+	} finally {
+		starting.delete(slot);
+	}
+	return flow.view;
+}
 
-	const id = `login-${String(++sequence)}-${String(Date.now())}`;
-	const controller = new AbortController();
-	const flow: Pending = { view: { id, provider: adapter.id, name: parsed.name, mode: request.mode, status: "running", progress: "starting…" }, controller };
-	flows.set(id, flow);
+/** The store of an agent dir; `/accounts` and the page must name the same file. */
+function storeOf(agentDir: string): LocklessReadAccountStore {
+	return new LocklessReadAccountStore(join(agentDir, ACCOUNTS_FILE));
+}
+
+/** The flow itself, in the background: the provider's login, then the save. */
+function run(flow: Pending, adapter: AccountProviderAdapter, name: string, request: StartLogin): void {
+	const controller = flow.controller;
 	const abandon = setTimeout(() => { controller.abort(new Error("no answer for 15 minutes")); }, ABANDON_MS);
 	abandon.unref?.();
 
@@ -137,27 +163,37 @@ export async function startLogin(request: StartLogin): Promise<LoginView> {
 							prompt.signal?.addEventListener("abort", () => { clear(); reject(new Error("answered elsewhere")); }, { once: true });
 						}),
 				},
-				createLoginOptions(request.cwd ?? process.cwd()),
+				// The device id some providers send lives in the same agent dir as the store.
+				{ getDeviceId: () => SettingsManager.create(request.cwd ?? process.cwd(), request.agentDir).getOrCreateDeviceId() },
 			)]);
 			controller.signal.throwIfAborted();
-			// Only an OAuth credential's metadata carries over, exactly as `/accounts` does.
-			const previous = (await store.readProviderAsync(adapter.id)).accounts[parsed.name];
-			const saved = preserveCredentialMetadata(
-				previous?.type === "oauth" ? previous : ({ type: "oauth", access: "", refresh: "", expires: 0 } as OAuthCredential),
-				normalizeStoredCredential(credential, parsed.name),
-			);
-			// The active account stays as it was: signing in is not switching.
-			await store.updateProvider(adapter.id, (state) => ({ ...state, accounts: defineOwn(state.accounts, parsed.name, saved) }));
+			update(flow, { progress: "saving…" });
+			// Decided inside the lock: the account may have been added, removed or replaced while the
+			// reader was approving, and a cancel pressed during the save must win over it.
+			await storeOf(request.agentDir).updateProvider(adapter.id, (state) => {
+				controller.signal.throwIfAborted();
+				const current = getOwnCredential(state.accounts, name);
+				if (request.mode === "add" && current !== undefined) throw new Error(`${adapter.id} account "${name}" was added elsewhere meanwhile; nothing was replaced`);
+				if (request.mode === "renew" && current === undefined) throw new Error(`${adapter.id} account "${name}" was removed meanwhile; nothing was saved`);
+				// Only an OAuth credential's metadata carries over, exactly as `/accounts` does.
+				const saved = preserveCredentialMetadata(
+					current?.type === "oauth" ? current : ({ type: "oauth", access: "", refresh: "", expires: 0 } as OAuthCredential),
+					normalizeStoredCredential(credential, name),
+				);
+				// The active account stays as it was: signing in is not switching.
+				return { ...state, accounts: defineOwn(state.accounts, name, saved) };
+			});
 			update(flow, { status: "done", prompt: undefined, progress: undefined, url: undefined, device: undefined });
 		} catch (error) {
 			const cancelled = controller.signal.aborted && controller.signal.reason instanceof Error && controller.signal.reason.message === "cancelled";
 			update(flow, { status: cancelled ? "cancelled" : "failed", prompt: undefined, progress: undefined, ...(cancelled ? {} : { error: reason(controller.signal.aborted ? controller.signal.reason : error) }) });
 		} finally {
 			clearTimeout(abandon);
+			// A prompt still open belongs to a flow that is over: nothing may answer it now.
+			flow.reject?.(new Error("sign-in ended"));
 			flow.finishedAt = Date.now();
 		}
 	})();
-	return flow.view;
 }
 
 export function loginState(id: string): LoginView {
@@ -171,7 +207,7 @@ export function loginState(id: string): LoginView {
 export function answerLogin(id: string, text: string): LoginView {
 	const flow = flows.get(id);
 	if (flow === undefined) throw new Error("this sign-in is no longer known; start it again");
-	if (flow.answer === undefined) throw new Error("this sign-in is not waiting for an answer");
+	if (flow.view.status !== "running" || flow.answer === undefined) throw new Error("this sign-in is not waiting for an answer");
 	flow.answer(text.trim());
 	return flow.view;
 }
