@@ -39,11 +39,12 @@ export function viaWords(now: number, state: AccountState, expiresAt: number | u
 	return `until ${new Date(expiresAt).toLocaleDateString()}`;
 }
 
-/** What a usage answer proved about the credential: a 429 is rate limiting, a 401 needs a sign-in. */
-function statusFromNote(note: string | undefined): PluginListStatus | undefined {
+/** What a usage answer proved about the credential, and the evidence it cites: a 429 is rate limiting, a 401 needs a sign-in. */
+function statusFromNote(note: string | undefined): { status: PluginListStatus; evidence: string } | undefined {
 	if (note === undefined) return undefined;
-	if (/invalid_grant|usage failed: HTTP 401/i.test(note)) return { label: "needs sign-in", tone: "problem" };
-	if (/usage failed: HTTP 429/i.test(note)) return { label: "rate limited", tone: "attention" };
+	const signIn = /(invalid_grant)|usage failed: (HTTP 401)/i.exec(note);
+	if (signIn !== null) return { status: { label: "needs sign-in", tone: "problem" }, evidence: signIn[1] ?? "HTTP 401" };
+	if (/usage failed: HTTP 429/i.test(note)) return { status: { label: "rate limited", tone: "attention" }, evidence: "HTTP 429" };
 	return undefined;
 }
 
@@ -86,8 +87,8 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 	const note = controls.note(provider, account.name);
 	// What the credential answered beats the clock; the note then shrinks to its evidence below.
 	const proved = statusFromNote(note);
-	const status = proved ?? statusOf(account);
-	const notePart = proved === undefined ? note : /invalid_grant/i.test(note ?? "") ? "invalid_grant" : /HTTP (\d+)/.exec(note ?? "")?.[0];
+	const status = proved?.status ?? statusOf(account);
+	const notePart = proved?.evidence ?? note;
 	const detail = [viaWords(now, account.state, account.expiresAt), account.key === undefined ? undefined : `key ${account.key}`, notePart]
 		.filter((part): part is string => part !== undefined && part !== "")
 		.join(" · ");

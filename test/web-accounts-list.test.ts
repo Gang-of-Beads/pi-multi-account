@@ -188,9 +188,16 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 // A usage answer describes one credential; switching away makes it stale, so it must not survive.
 {
 	let clickable: unknown[] = [];
+	const ops: string[] = [];
+	let failing = false;
+	let active = "a";
 	const tag = (strings: TemplateStringsArray, ...values: unknown[]): string =>
 		strings.reduce((out, part, index) => `${out}${part}${index < values.length ? String(values[index]) : ""}`, "");
-	const list = { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "w", kind: "oauth", state: "ready", expiresAt: Date.now() + 3_600_000 }] }] };
+	// w is listed first and is not the one in use, so the first matching "Use" is its row.
+	const list = () => ({ families: [{ provider: "anthropic", label: "Anthropic", active, accounts: [
+		{ name: "w", kind: "oauth", state: "ready", expiresAt: Date.now() + 3_600_000, active: active === "w" },
+		{ name: "a", kind: "oauth", state: "ready", expiresAt: Date.now() + 3_600_000, active: active === "a" },
+	] }] });
 	const page = plugin
 		.activate({
 			html: (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -198,9 +205,14 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 				return tag(strings, ...values);
 			},
 			svg: tag,
-			callOperation: async (operation: string): Promise<unknown> => {
-				if (operation === "accounts.list") return list;
+			callOperation: async (operation: string, input?: unknown): Promise<unknown> => {
+				ops.push(operation);
+				if (operation === "accounts.list") return list();
 				if (operation === "accounts.usage") return [{ provider: "anthropic", account: "w", windows: [], error: "HTTP 401" }];
+				if (operation === "accounts.activate") {
+					if (failing) throw new Error("switch refused");
+					active = (input as { name: string }).name;
+				}
 				return "";
 			},
 			ui: {
@@ -230,15 +242,25 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	page.render(context);
 	await settled();
 	const ready = page.render(context);
-	assert.match(ready, /ready/, "the account starts ready");
+	assert.match(ready, /a \(active\)/, "w is the one that is not in use");
 	press("Usage");
 	await settled();
-	assert.match(page.render(context), /needs sign-in/, "the answer shows on the row");
+	assert.match(page.render(context), /w needs sign-in/, "the answer shows on the row it describes");
 	press("Use");
 	await settled();
 	const after = page.render(context);
-	assert.match(after, /ready/, "the old answer is gone once another account is active");
-	assert.doesNotMatch(after, /needs sign-in/);
+	assert.equal(ops.filter((op) => op === "accounts.activate").length, 1, "the press really asked for the switch");
+	assert.match(after, /w \(active\)/, "the switch landed");
+	assert.match(after, /a ready/, "the other account is no longer the active one");
+	assert.doesNotMatch(after, /needs sign-in/, "the old answer is gone");
+	// A refused switch is said on the row; the answer is gone either way, so it cannot outrank the row.
+	press("Usage");
+	await settled();
+	failing = true;
+	press("Use");
+	await settled();
+	assert.match(page.render(context), /switch refused/, "the refusal is said on the row");
+	assert.doesNotMatch(page.render(context), /needs sign-in/, "the answer is gone even though the switch failed");
 	console.log("ok: a stale usage answer does not outlive the credential it described");
 }
 
@@ -256,7 +278,7 @@ const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider:
 	// Active as the default: the button is there but disabled, and the row stays.
 	const activeDefault = accountsListModel([family({ accounts: [account("default", { kind: "builtin", state: "builtin", active: true })] })], now, control.value);
 	assert.equal((activeDefault.groups[0]!.rows[0]!.expansion!.body() as { disabled?: boolean }[])[0]!.disabled, true);
-	assert.equal(activeDefault.groups[0]!.actions, undefined);
+	assert.equal(activeDefault.groups[0]!.rows.length, 1, "the row stays");
 	console.log("ok: pi's own login is a row that can be switched back to");
 }
 

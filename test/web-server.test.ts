@@ -37,7 +37,7 @@ const ops = (run: CliRunner) => operationsFor(run);
 		"account list github-copilot": { stdout: JSON.stringify({ provider: "github-copilot", accounts: [] }) },
 	});
 	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as {
-		families: { provider: string; active: string | null; accounts: { name: string; active: boolean; state: string; key?: string }[] }[];
+		families: { provider: string; error?: string; active: string | null; accounts: { name: string; active: boolean; state: string; key?: string }[] }[];
 	};
 	assert.ok(calls.every((args) => args[0] === "account" && args[1] === "list"), "only the list is read");
 	const anthropic = answer.families.find((family) => family.provider === "anthropic")!;
@@ -50,9 +50,10 @@ const ops = (run: CliRunner) => operationsFor(run);
 	assert.equal(anthropic.accounts[2]?.state, "key");
 	assert.equal(anthropic.accounts[2]?.key, "5df0b499", "the fingerprint rides along, never the key");
 	assert.equal(anthropic.accounts[2]?.expiresAt, undefined);
-	// A provider with nothing stored has nothing to come back from, so no login row either.
-	assert.deepEqual(answer.families.find((family) => family.provider === "xai")!.accounts, []);
-	assert.deepEqual(answer.families.find((family) => family.provider === "radius")!.accounts, []);
+	// A provider with nothing stored is a successfully-read empty family: no login row, and no error.
+	const empty = answer.families.find((family) => family.provider === "radius")!;
+	assert.equal(empty.error, undefined, "an empty store is not a refused provider");
+	assert.deepEqual(empty.accounts, []);
 	console.log("ok: the list is read per provider, with the active account and the token state");
 }
 

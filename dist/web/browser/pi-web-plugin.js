@@ -12,8 +12,9 @@ function viaWords(now, state, expiresAt) {
 }
 function statusFromNote(note) {
   if (note === void 0) return void 0;
-  if (/invalid_grant|usage failed: HTTP 401/i.test(note)) return { label: "needs sign-in", tone: "problem" };
-  if (/usage failed: HTTP 429/i.test(note)) return { label: "rate limited", tone: "attention" };
+  const signIn = /(invalid_grant)|usage failed: (HTTP 401)/i.exec(note);
+  if (signIn !== null) return { status: { label: "needs sign-in", tone: "problem" }, evidence: signIn[1] ?? "HTTP 401" };
+  if (/usage failed: HTTP 429/i.test(note)) return { status: { label: "rate limited", tone: "attention" }, evidence: "HTTP 429" };
   return void 0;
 }
 function statusOf(account) {
@@ -28,8 +29,8 @@ function accountRow(provider, account, now, controls) {
   const key = `${provider}/${account.name}`;
   const note = controls.note(provider, account.name);
   const proved = statusFromNote(note);
-  const status = proved ?? statusOf(account);
-  const notePart = proved === void 0 ? note : /invalid_grant/i.test(note ?? "") ? "invalid_grant" : /HTTP (\d+)/.exec(note ?? "")?.[0];
+  const status = proved?.status ?? statusOf(account);
+  const notePart = proved?.evidence ?? note;
   const detail = [viaWords(now, account.state, account.expiresAt), account.key === void 0 ? void 0 : `key ${account.key}`, notePart].filter((part) => part !== void 0 && part !== "").join(" \xB7 ");
   const busy = controls.busy(key);
   const buttons = [
