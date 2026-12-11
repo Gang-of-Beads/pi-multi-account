@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.6
+
+- Test-only round behind 1.7.5: the stale-usage case now really switches accounts (and covers a refused switch), an empty provider is asserted to be no error, and `statusFromNote` hands its evidence back instead of the row re-deriving it with a second, case-sensitive pattern.
+
 ## 1.7.5
 
 - Every account row opens its own management panel: using an account, reading its usage and removing it are three independent buttons, no longer one shared slot and a removal strip under each group.
