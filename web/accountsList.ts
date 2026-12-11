@@ -15,11 +15,18 @@ export const CHANNELS = {
 	activate: "accounts.activate",
 	remove: "accounts.remove",
 	usage: "accounts.usage",
+	loginStart: "accounts.login.start",
+	loginState: "accounts.login.state",
+	loginAnswer: "accounts.login.answer",
+	loginCancel: "accounts.login.cancel",
 	/** Hourly and daily spend per account, and the allowance over the last week. */
 	history: "accounts.history",
 	/** A fingerprint of the store, so an open page notices a change made elsewhere. */
 	revision: "accounts.revision",
 } as const;
+
+/** Providers the page can sign in to; Radius needs a session's model registry, so `/accounts` only. */
+export const SIGNIN_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"]);
 
 /** Providers whose subscription allowance the CLI can read. */
 export const USAGE_PROVIDERS: ReadonlySet<string> = new Set(["anthropic", "openai-codex", "xai"]);
@@ -181,6 +188,11 @@ export interface ListControls {
 	readonly toggle: (key: string) => void;
 	/** A row's opened panel: the account's charts (when it has any) above its own buttons. */
 	readonly body: (key: string, provider: string, name: string, items: readonly ManageButton[]) => unknown;
+	/** Start a sign-in: `name` renews that account, none adds a new one (the page asks for its name). */
+	readonly signIn: (provider: string, name?: string) => void;
+	/** The sign-in in progress, if any: which account it is for (no name: a new one), its status, and its panel. */
+	readonly login: () => { readonly provider: string; readonly name?: string; readonly status: PluginListStatus } | undefined;
+	readonly loginBody: () => unknown;
 	/** The usage overview: its one line (tokens · turns · cost in the shown window), and its opened panel. */
 	readonly spendSummary: () => { readonly window: string; readonly line: string } | undefined;
 	readonly spendChart: () => unknown;
@@ -221,20 +233,28 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 		.filter((part): part is string => part !== undefined && part !== "")
 		.join(" · ");
 	const busy = controls.busy(key);
+	const needsSignIn = status.label === "needs sign-in";
 	const buttons: ManageButton[] = [
-		{ id: "use", label: account.active ? "In use" : "Use", primary: !account.active, ...(account.active || busy ? { disabled: true } : {}), run: () => { controls.activate(provider, account.name); } },
+		{ id: "use", label: account.active ? "In use" : "Use", primary: !account.active && !needsSignIn, ...(account.active || busy ? { disabled: true } : {}), run: () => { controls.activate(provider, account.name); } },
+		// The way back for a refused credential, kept under the same name and place in the fallback.
+		...(account.kind === "oauth" && SIGNIN_PROVIDERS.has(provider)
+			? [{ id: "signin", label: "Sign in again", primary: needsSignIn, ...(busy ? { disabled: true } : {}), run: () => { controls.signIn(provider, account.name); } }]
+			: []),
 		// pi's own login has no stored entry to forget.
 		...(account.kind === "builtin" ? [] : [{ id: "remove", label: "Remove", tone: "danger" as const, ...(busy ? { disabled: true } : {}), run: () => { controls.remove(provider, account.name); } }]),
 	];
+	// A sign-in for this account shows in its own panel, where it was started, and leads it.
+	const signing = controls.login();
+	const mine = signing !== undefined && signing.provider === provider && signing.name === account.name && account.kind !== "builtin";
 	return {
 		id: key,
 		title: `${account.kind === "builtin" ? "pi login" : account.name}${account.active ? " (active)" : ""}`,
-		status: busy ? { label: "working…", tone: "neutral" } : status,
+		status: mine ? signing.status : busy ? { label: "working…", tone: "neutral" } : status,
 		...(detail === "" ? {} : { detail }),
 		expansion: {
-			expanded: controls.expanded(key),
+			expanded: mine || controls.expanded(key),
 			onToggle: () => { controls.toggle(key); },
-			body: () => controls.body(key, provider, account.name, buttons),
+			body: () => (mine ? controls.loginBody() : controls.body(key, provider, account.name, buttons)),
 		},
 	};
 }
@@ -323,6 +343,7 @@ export function accountsListModel(
 	routing: Routing = { pools: [], routes: [] },
 ): PluginListModel {
 	const groups: PluginListGroup[] = [];
+	const signing = controls.login();
 	const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
 	if (anyStored) {
 		// One line until opened: the page is about accounts and chains; the breakdowns are a press away.
@@ -342,6 +363,7 @@ export function accountsListModel(
 	if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
 	const loginsOnly: PluginListRow[] = [];
 	const notSetUp: string[] = [];
+	const canAdd: PluginListRow[] = [];
 	for (const family of families) {
 		const stored = family.accounts.filter((account) => account.kind !== "builtin");
 		const login = family.accounts.find((account) => account.kind === "builtin");
@@ -350,9 +372,17 @@ export function accountsListModel(
 			continue;
 		}
 		if (stored.length === 0) {
-			if (login?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" } });
+			const piLogin = family.accounts.find((account) => account.kind === "builtin");
+			// Signing in to it right now: the provider's own row carries the flow.
+			const flow = signing !== undefined && signing.provider === family.provider
+				? { status: signing.status, expansion: { expanded: true, onToggle: () => undefined, body: () => controls.loginBody() } }
+				: undefined;
+			const add = flow ?? (SIGNIN_PROVIDERS.has(family.provider) ? { action: { label: "Sign in", run: () => { controls.signIn(family.provider); } } } : {});
+			if (piLogin?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" }, ...add });
 			// A retired provider is only worth a line while it still holds something to remove.
-			else if (!RETIRED.has(family.provider)) notSetUp.push(family.label);
+			else if (RETIRED.has(family.provider)) continue;
+			else if ("action" in add || "expansion" in add) canAdd.push({ id: `${family.provider}/add`, title: family.label, ...("expansion" in add ? {} : { value: "not set up" }), ...add });
+			else notSetUp.push(family.label);
 			continue;
 		}
 		// The order a request tries them: the aggregate's own, else the active account first.
@@ -365,8 +395,11 @@ export function accountsListModel(
 			return Number(b.active) - Number(a.active);
 		});
 		// pi's own login only earns a row where it is a real way back, or where it is (wrongly) in use.
+		const adding = signing !== undefined && signing.provider === family.provider && (signing.name === undefined || !stored.some((account) => account.name === signing.name));
 		const rows = [
 			...sorted.map((account) => accountRow(family.provider, account, now, controls, order.length > 1 && order.includes(account.name) ? order.indexOf(account.name) + 1 : undefined)),
+			// A new account being signed in sits with its provider's accounts, where "Add account" was pressed.
+			...(adding ? [{ id: `${family.provider}/new`, title: signing.name ?? "New account", status: signing.status, expansion: { expanded: true, onToggle: () => undefined, body: () => controls.loginBody() } }] : []),
 			...(login !== undefined && (login.signedIn === true || login.active) ? [accountRow(family.provider, login, now, controls, undefined)] : []),
 		];
 		const refreshing = stored.some((account) => controls.usage(family.provider, account.name)?.kind === "loading");
@@ -374,17 +407,19 @@ export function accountsListModel(
 			id: family.provider,
 			heading: family.label,
 			rows,
+			...(SIGNIN_PROVIDERS.has(family.provider) ? { actions: [{ id: `add:${family.provider}`, label: "Add account", run: () => { controls.signIn(family.provider); } }] } : {}),
 			...(USAGE_PROVIDERS.has(family.provider) && stored.some((account) => account.kind === "oauth")
 				? { headingAction: { id: `usage:${family.provider}`, label: refreshing ? "Reading…" : "Refresh usage", disabled: refreshing, run: () => { controls.refreshUsage(family.provider); } } }
 				: {}),
 		});
 	}
 	if (loginsOnly.length > 0) groups.push({ id: "logins", heading: "pi's own logins", rows: loginsOnly });
+	if (canAdd.length > 0) groups.push({ id: "add", heading: "Other providers", rows: canAdd });
 	return {
 		// A failed read keeps what it found and says so; an empty one names the way out.
 		read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
 		words: {
-			empty: "No accounts on this machine yet. Sign one in from a session's /accounts.",
+			empty: "No accounts on this machine yet.",
 			reading: "Reading the accounts…",
 			failed: "The accounts could not be read.",
 			stale: "The last read failed; what an earlier read found is still shown.",
@@ -393,8 +428,8 @@ export function accountsListModel(
 		notes: [
 			...(notSetUp.length > 0 ? [`Not set up: ${notSetUp.join(", ")}.`] : []),
 			anyStored
-				? "Open a row to switch to it or remove it. Sign-in happens in a session's /accounts."
-				: "No accounts on this machine yet. Sign one in from a session's /accounts.",
+				? "Open a row to switch to it, sign it in again or remove it."
+				: "No accounts on this machine yet. Sign one in from its provider's row.",
 		],
 	};
 }

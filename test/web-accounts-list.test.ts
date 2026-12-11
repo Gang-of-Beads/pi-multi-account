@@ -24,6 +24,7 @@ function controls(usage: Record<string, UsageView> = {}) {
 	const busy = new Set<string>();
 	const open = new Set<string>();
 	const notes = new Map<string, string>();
+	let signing: ReturnType<ListControls["login"]>;
 	const value: ListControls = {
 		activate: (provider, name) => { calls.push(`activate ${provider} ${name}`); },
 		remove: (provider, name) => { calls.push(`remove ${provider} ${name}`); },
@@ -37,8 +38,11 @@ function controls(usage: Record<string, UsageView> = {}) {
 		body: (_key, _provider, _name, items) => items,
 		spendChart: () => "[chart]",
 		spendSummary: () => ({ window: "24 h", line: "2.1M tok · 142 turns · $14" }),
+		signIn: (provider, name) => { calls.push(`signin ${provider} ${name ?? "(new)"}`); },
+		login: () => signing,
+		loginBody: () => "[signin]",
 	};
-	return { calls, busy, open, notes, value };
+	return { calls, busy, open, notes, value, setSigning: (next: ReturnType<ListControls["login"]>) => { signing = next; } };
 }
 
 const account = (name: string, patch: Partial<AccountRow> = {}): AccountRow => ({ name, kind: "oauth", active: false, state: "ok", ...patch });
@@ -197,8 +201,8 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	assert.equal(rows[0]!.detail, "1st in fallback · usage: token renewal failed (invalid_grant)", "a refused credential does not also say its clock lapsed");
 	assert.equal(rows[2]!.detail, "3rd in fallback · key 5df0b499");
 	// Use and Remove on every stored account; the active one's Use says so and is off.
-	assert.deepEqual(buttonsOf(rows[1]).map((b) => [b.label, b.disabled === true]), [["In use", true], ["Remove", false]]);
-	assert.deepEqual(buttonsOf(rows[0]).map((b) => [b.label, b.disabled === true]), [["Use", false], ["Remove", false]]);
+	assert.deepEqual(buttonsOf(rows[1]).map((b) => [b.label, b.disabled === true]), [["In use", true], ["Sign in again", false], ["Remove", false]]);
+	assert.deepEqual(buttonsOf(rows[0]).map((b) => [b.label, b.disabled === true]), [["Use", false], ["Sign in again", false], ["Remove", false]]);
 	buttonsOf(rows[0])[0]!.run();
 	buttonsOf(rows[2])[1]!.run();
 	assert.deepEqual(control.calls, ["activate anthropic work", "remove anthropic personal-api"]);
@@ -247,14 +251,15 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	assert.deepEqual(xai.at(-1)!.status, { label: "not signed in", tone: "attention" });
 	assert.deepEqual(group(model, "logins")!.rows.map((row) => row.title), ["GitHub Copilot"], "a provider with only pi's login is one line");
 	assert.equal(group(model, "meta"), undefined, "a provider with nothing has no group");
-	assert.deepEqual(model.notes![0], "Not set up: Meta.", "and is named once; a retired one is not");
+	assert.deepEqual(group(model, "add")!.rows.map((row) => [row.title, row.action?.label]), [["Meta", "Sign in"]], "and can be signed in to from its row; a retired one is not listed");
+	assert.equal(model.notes!.some((note) => /Antigravity/.test(note)), false);
 	console.log("ok: pi's login shows where it matters, the rest collapse to a line");
 }
 
 // A stored account that happens to be named "default" is not the login: it keeps its removal.
 {
 	const rows = group(accountsListModel([family({ accounts: [account("default"), login({ signedIn: true })] })], Date.now(), controls().value), "anthropic")!.rows;
-	assert.deepEqual(rows.map((row) => [row.title, buttonsOf(row).map((b) => b.label).join("+")]), [["default", "Use+Remove"], ["pi login", "Use"]]);
+	assert.deepEqual(rows.map((row) => [row.title, buttonsOf(row).map((b) => b.label).join("+")]), [["default", "Use+Sign in again+Remove"], ["pi login", "Use"]]);
 	console.log("ok: the login is told apart by its kind, not its name");
 }
 
@@ -305,7 +310,7 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 {
 	const empty = accountsListModel([family({ accounts: [login()] })], Date.now(), controls().value);
 	assert.equal(empty.read, "ready");
-	assert.match(empty.notes!.at(-1)!, /No accounts on this machine yet.*\/accounts/);
+	assert.match(empty.notes!.at(-1)!, /No accounts on this machine yet\. Sign one in from its provider's row\./);
 	assert.match(accountsListModel([family({ accounts: [account("w")] })], Date.now(), controls().value).notes!.at(-1)!, /Open a row/);
 	assert.equal(accountsListModel([], Date.now(), controls().value, { reading: true, failed: false }).read, "reading");
 	assert.equal(accountsListModel([], Date.now(), controls().value, { reading: false, failed: true }).read, "failed");
@@ -346,10 +351,10 @@ function harness(daemon: (operation: string, input?: unknown) => Promise<unknown
 			return daemon(operation, input);
 		},
 		ui: {
-			renderList: (model: { read: string; words: Record<string, string>; groups: { headingAction?: unknown; rows: { title: string; status?: { label: string }; value?: string; detail?: string; expansion?: { body: () => unknown } }[] }[] }): string => {
+			renderList: (model: { read: string; words: Record<string, string>; groups: { headingAction?: unknown; actions?: unknown[]; rows: { title: string; status?: { label: string }; value?: string; detail?: string; expansion?: { body: () => unknown } }[] }[] }): string => {
 				const rows = model.groups.flatMap((g) => g.rows);
-				clickable.push(...model.groups.flatMap((g) => (g.headingAction === undefined ? [] : [g.headingAction])));
-				clickable.push(...rows);
+				clickable.push(...model.groups.flatMap((g) => [...(g.headingAction === undefined ? [] : [g.headingAction]), ...(g.actions ?? [])]));
+				clickable.push(...rows, ...rows.flatMap((row) => { const action = (row as { action?: unknown }).action; return action === undefined ? [] : [action]; }));
 				// The host draws a panel only when its row is open; every body is built so press() can find its buttons.
 				const bodies = rows.map((row) => row.expansion?.body());
 				return `${model.words[model.read] ?? ""}${rows.map((row, index) => `${row.title} ${row.status?.label ?? row.value ?? ""}${row.detail === undefined ? "" : ` ${row.detail}`}${(row.expansion as { expanded?: boolean } | undefined)?.expanded === true ? ` {${String(bodies[index])}}` : ""}`).join(" | ")}`;
@@ -374,6 +379,12 @@ function harness(daemon: (operation: string, input?: unknown) => Promise<unknown
 			const button = matches.at(nth === -1 ? -1 : nth);
 			if (button === undefined) throw new Error(`no ${label} button`);
 			button.run();
+		},
+		/** Type into the field the panel shows (the harness keeps the last @input handler). */
+		type: (text: string): void => {
+			const handler = clickable.filter((value) => typeof value === "function").reverse().find((fn) => (fn as { length: number }).length === 1 && String(fn).includes("draft")) as ((event: unknown) => void) | undefined;
+			if (handler === undefined) throw new Error("no field");
+			handler({ target: { value: text } });
 		},
 		openRow: (title: string): void => {
 			const row = clickable.find((value): value is { title: string; expansion: { onToggle: () => void } } => typeof value === "object" && value !== null && (value as { title?: unknown }).title === title);
@@ -561,4 +572,146 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.match(switched, /claude-x[^]*300[^]*75%[^]*grok[^]*100[^]*25%/, "the table is the breakdown, biggest first, with shares");
 	page.dispose();
 	console.log("ok: the overview opens, and switches window and breakdown");
+}
+
+
+// Sign-in sits where it was started: in the account's own panel, as a new row in its provider's group,
+// or in a not-set-up provider's row; a refused account makes "Sign in again" its first suggestion.
+{
+	const control = controls({ "anthropic/work": { kind: "failed", error: "token renewal failed (invalid_grant)" } });
+	const families = [
+		family({ accounts: [account("work"), account("personal", { active: true }), account("k", { kind: "api_key", state: "key" })] }),
+		family({ provider: "openai", label: "OpenAI", accounts: [login()] }),
+		family({ provider: "radius", label: "Radius", accounts: [login()] }),
+	];
+	let model = accountsListModel(families, Date.now(), control.value);
+	const rows = group(model, "anthropic")!.rows;
+	const work = buttonsOf(rows.find((row) => row.title === "work"));
+	assert.deepEqual(work.map((b) => [b.label, (b as { primary?: boolean }).primary === true]), [["Use", false], ["Sign in again", true], ["Remove", false]], "a refused account suggests signing in again");
+	assert.deepEqual(buttonsOf(rows.find((row) => row.title === "personal (active)")).map((b) => [b.label, (b as { primary?: boolean }).primary === true]), [["In use", false], ["Sign in again", false], ["Remove", false]]);
+	assert.deepEqual(buttonsOf(rows.find((row) => row.title === "k")).map((b) => b.label), ["Use", "Remove"], "a key has nothing to sign in to");
+	work[1]!.run();
+	group(model, "anthropic")!.actions![0]!.run();
+	const openai = group(model, "add")!.rows[0]!;
+	assert.deepEqual([openai.title, openai.value], ["OpenAI", "not set up"]);
+	openai.action!.run();
+	assert.deepEqual(control.calls, ["signin anthropic work", "signin anthropic (new)", "signin openai (new)"]);
+	assert.match(model.notes![0]!, /Not set up: Radius\./, "a provider the page cannot sign in to stays a name in a line");
+
+	control.setSigning({ provider: "anthropic", name: "work", status: { label: "waiting for you", tone: "attention" } });
+	model = accountsListModel(families, Date.now(), control.value);
+	const renewing = group(model, "anthropic")!.rows.find((row) => row.title === "work")!;
+	assert.deepEqual([renewing.status, renewing.expansion!.expanded, renewing.expansion!.body()], [{ label: "waiting for you", tone: "attention" }, true, "[signin]"], "a re-sign-in opens and leads its account's own panel");
+
+	control.setSigning({ provider: "anthropic", status: { label: "name it", tone: "neutral" } });
+	model = accountsListModel(families, Date.now(), control.value);
+	const adding = group(model, "anthropic")!.rows.at(-1)!;
+	assert.deepEqual([adding.title, adding.expansion!.expanded, adding.expansion!.body()], ["New account", true, "[signin]"], "a new account is a row in its provider's group");
+
+	control.setSigning({ provider: "openai", name: "me", status: { label: "in progress", tone: "attention" } });
+	model = accountsListModel(families, Date.now(), control.value);
+	const first = group(model, "add")!.rows[0]!;
+	assert.deepEqual([first.action, first.expansion!.body(), first.status!.label], [undefined, "[signin]", "in progress"], "a not-set-up provider's row carries its own sign-in");
+	console.log("ok: sign-in sits where it was started");
+}
+
+// The whole sign-in on the page: name, method, code, done; then the list and that provider's usage are read again.
+{
+	mock.timers.enable({ apis: ["setInterval"] });
+	try {
+		const steps: Record<string, unknown>[] = [
+			{ id: "login-1-1", status: "running", progress: "starting…" },
+			{ id: "login-1-1", status: "running", url: "https://example.test/a", prompt: { kind: "select", message: "How?", options: [{ id: "browser", label: "Browser" }, { id: "copy_code", label: "Copy code" }] } },
+			{ id: "login-1-1", status: "running", url: "https://example.test/a", prompt: { kind: "manual_code", message: "Paste the code", placeholder: "code#state" } },
+			{ id: "login-1-1", status: "done" },
+		];
+		let step = 0;
+		const page = harness(async (operation, input) => {
+			if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }] };
+			if (operation === "accounts.login.start") { assert.deepEqual(input, { provider: "anthropic", name: "fresh", mode: "add" }); return steps[0]; }
+			if (operation === "accounts.login.state") return steps[step];
+			if (operation === "accounts.login.answer") { step += 1; return steps[step]; }
+			if (operation === "accounts.login.cancel") return { id: "login-1-1", status: "cancelled" };
+			return [];
+		});
+		page.render();
+		await settled();
+		page.render();
+		page.press("Add account");
+		const naming = page.render();
+		assert.match(naming, /New account name it/);
+		assert.match(naming, /Name for the new Anthropic account/);
+		page.type("fresh");
+		page.press("Start sign-in");
+		await settled();
+		step = 1;
+		mock.timers.tick(1000);
+		await settled();
+		const choosing = page.render();
+		assert.match(choosing, /fresh waiting for you/);
+		assert.match(choosing, /Open sign-in page/);
+		page.press("Copy code");
+		await settled();
+		const pasting = page.render();
+		assert.match(pasting, /Paste the code/);
+		page.type("abc#def");
+		page.press("Submit");
+		await settled();
+		mock.timers.tick(1000);
+		await settled();
+		await settled();
+		const done = page.render();
+		assert.match(done, /signed in/);
+		assert.match(done, /Signed in\. fresh is saved; open its row to use it/);
+		const ops = page.ops.map(([operation]) => operation);
+		assert.ok(ops.lastIndexOf("accounts.list") > ops.indexOf("accounts.login.answer"), "the list is read again after the sign-in");
+		assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], { provider: "anthropic" }, "and that provider's usage");
+		const answers = page.ops.filter(([operation]) => operation === "accounts.login.answer").map(([, input]) => (input as { text: string }).text);
+		assert.deepEqual(answers, ["copy_code", "abc#def"]);
+		const states = page.ops.filter(([operation]) => operation === "accounts.login.state").length;
+		mock.timers.tick(5000);
+		await settled();
+		assert.equal(page.ops.filter(([operation]) => operation === "accounts.login.state").length, states, "polling stops once it ended");
+		page.press("Close");
+		assert.doesNotMatch(page.render(), /Signed in\./);
+		page.dispose();
+		console.log("ok: a sign-in walks name, method, code and done, then re-reads");
+	} finally {
+		mock.timers.reset();
+	}
+}
+
+// A plain question may be answered blank (Copilot: blank means github.com); a code may not.
+{
+	const answers: string[] = [];
+	let view: Record<string, unknown> = { id: "login-2-2", status: "running", prompt: { kind: "text", message: "GitHub Enterprise URL (blank for github.com)" } };
+	const page = harness(async (operation, input) => {
+		if (operation === "accounts.list") return { families: [{ provider: "github-copilot", label: "GitHub Copilot", accounts: [{ name: "default", kind: "builtin", state: "builtin", active: true, signedIn: false }] }] };
+		if (operation === "accounts.login.start") return view;
+		if (operation === "accounts.login.answer") {
+			answers.push((input as { text: string }).text);
+			// The next step is a code.
+			view = { id: "login-2-2", status: "running", prompt: { kind: "manual_code", message: "Paste the code" } };
+			return view;
+		}
+		return [];
+	});
+	page.render();
+	await settled();
+	page.render();
+	page.press("Sign in");
+	page.render();
+	page.type("me");
+	page.press("Start sign-in");
+	await settled();
+	page.render();
+	page.press("Submit");
+	await settled();
+	assert.deepEqual(answers, [""], "the blank answer is sent");
+	assert.match(page.render(), /Paste the code/);
+	page.press("Submit");
+	await settled();
+	assert.deepEqual(answers, [""], "a blank code is not");
+	page.dispose();
+	console.log("ok: a blank answer is allowed for a plain question only");
 }

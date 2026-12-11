@@ -4,11 +4,16 @@ var CHANNELS = {
   activate: "accounts.activate",
   remove: "accounts.remove",
   usage: "accounts.usage",
+  loginStart: "accounts.login.start",
+  loginState: "accounts.login.state",
+  loginAnswer: "accounts.login.answer",
+  loginCancel: "accounts.login.cancel",
   /** Hourly and daily spend per account, and the allowance over the last week. */
   history: "accounts.history",
   /** A fingerprint of the store, so an open page notices a change made elsewhere. */
   revision: "accounts.revision"
 };
+var SIGNIN_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"]);
 var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
 var RETIRED = /* @__PURE__ */ new Set(["google-antigravity"]);
 function windowKind(id) {
@@ -88,26 +93,33 @@ function accountRow(provider, account, now, controls, place) {
     note
   ].filter((part) => part !== void 0 && part !== "").join(" \xB7 ");
   const busy = controls.busy(key);
+  const needsSignIn = status.label === "needs sign-in";
   const buttons = [
-    { id: "use", label: account.active ? "In use" : "Use", primary: !account.active, ...account.active || busy ? { disabled: true } : {}, run: () => {
+    { id: "use", label: account.active ? "In use" : "Use", primary: !account.active && !needsSignIn, ...account.active || busy ? { disabled: true } : {}, run: () => {
       controls.activate(provider, account.name);
     } },
+    // The way back for a refused credential, kept under the same name and place in the fallback.
+    ...account.kind === "oauth" && SIGNIN_PROVIDERS.has(provider) ? [{ id: "signin", label: "Sign in again", primary: needsSignIn, ...busy ? { disabled: true } : {}, run: () => {
+      controls.signIn(provider, account.name);
+    } }] : [],
     // pi's own login has no stored entry to forget.
     ...account.kind === "builtin" ? [] : [{ id: "remove", label: "Remove", tone: "danger", ...busy ? { disabled: true } : {}, run: () => {
       controls.remove(provider, account.name);
     } }]
   ];
+  const signing = controls.login();
+  const mine = signing !== void 0 && signing.provider === provider && signing.name === account.name && account.kind !== "builtin";
   return {
     id: key,
     title: `${account.kind === "builtin" ? "pi login" : account.name}${account.active ? " (active)" : ""}`,
-    status: busy ? { label: "working\u2026", tone: "neutral" } : status,
+    status: mine ? signing.status : busy ? { label: "working\u2026", tone: "neutral" } : status,
     ...detail === "" ? {} : { detail },
     expansion: {
-      expanded: controls.expanded(key),
+      expanded: mine || controls.expanded(key),
       onToggle: () => {
         controls.toggle(key);
       },
-      body: () => controls.body(key, provider, account.name, buttons)
+      body: () => mine ? controls.loginBody() : controls.body(key, provider, account.name, buttons)
     }
   };
 }
@@ -162,6 +174,7 @@ function routingRows(families, routing, controls) {
 }
 function accountsListModel(families, now, controls, readState = { reading: false, failed: false }, routing = { pools: [], routes: [] }) {
   const groups = [];
+  const signing = controls.login();
   const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
   if (anyStored) {
     const summary = controls.spendSummary();
@@ -182,6 +195,7 @@ function accountsListModel(families, now, controls, readState = { reading: false
   if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
   const loginsOnly = [];
   const notSetUp = [];
+  const canAdd = [];
   for (const family of families) {
     const stored = family.accounts.filter((account) => account.kind !== "builtin");
     const login = family.accounts.find((account) => account.kind === "builtin");
@@ -190,8 +204,15 @@ function accountsListModel(families, now, controls, readState = { reading: false
       continue;
     }
     if (stored.length === 0) {
-      if (login?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" } });
-      else if (!RETIRED.has(family.provider)) notSetUp.push(family.label);
+      const piLogin = family.accounts.find((account) => account.kind === "builtin");
+      const flow = signing !== void 0 && signing.provider === family.provider ? { status: signing.status, expansion: { expanded: true, onToggle: () => void 0, body: () => controls.loginBody() } } : void 0;
+      const add = flow ?? (SIGNIN_PROVIDERS.has(family.provider) ? { action: { label: "Sign in", run: () => {
+        controls.signIn(family.provider);
+      } } } : {});
+      if (piLogin?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" }, ...add });
+      else if (RETIRED.has(family.provider)) continue;
+      else if ("action" in add || "expansion" in add) canAdd.push({ id: `${family.provider}/add`, title: family.label, ..."expansion" in add ? {} : { value: "not set up" }, ...add });
+      else notSetUp.push(family.label);
       continue;
     }
     const pool = routing.pools.find((candidate) => candidate.name === family.provider);
@@ -202,8 +223,11 @@ function accountsListModel(families, now, controls, readState = { reading: false
       if (ia !== ib) return (ia === -1 ? Infinity : ia) - (ib === -1 ? Infinity : ib);
       return Number(b.active) - Number(a.active);
     });
+    const adding = signing !== void 0 && signing.provider === family.provider && (signing.name === void 0 || !stored.some((account) => account.name === signing.name));
     const rows = [
       ...sorted.map((account) => accountRow(family.provider, account, now, controls, order.length > 1 && order.includes(account.name) ? order.indexOf(account.name) + 1 : void 0)),
+      // A new account being signed in sits with its provider's accounts, where "Add account" was pressed.
+      ...adding ? [{ id: `${family.provider}/new`, title: signing.name ?? "New account", status: signing.status, expansion: { expanded: true, onToggle: () => void 0, body: () => controls.loginBody() } }] : [],
       ...login !== void 0 && (login.signedIn === true || login.active) ? [accountRow(family.provider, login, now, controls, void 0)] : []
     ];
     const refreshing = stored.some((account) => controls.usage(family.provider, account.name)?.kind === "loading");
@@ -211,17 +235,21 @@ function accountsListModel(families, now, controls, readState = { reading: false
       id: family.provider,
       heading: family.label,
       rows,
+      ...SIGNIN_PROVIDERS.has(family.provider) ? { actions: [{ id: `add:${family.provider}`, label: "Add account", run: () => {
+        controls.signIn(family.provider);
+      } }] } : {},
       ...USAGE_PROVIDERS.has(family.provider) && stored.some((account) => account.kind === "oauth") ? { headingAction: { id: `usage:${family.provider}`, label: refreshing ? "Reading\u2026" : "Refresh usage", disabled: refreshing, run: () => {
         controls.refreshUsage(family.provider);
       } } } : {}
     });
   }
   if (loginsOnly.length > 0) groups.push({ id: "logins", heading: "pi's own logins", rows: loginsOnly });
+  if (canAdd.length > 0) groups.push({ id: "add", heading: "Other providers", rows: canAdd });
   return {
     // A failed read keeps what it found and says so; an empty one names the way out.
     read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
     words: {
-      empty: "No accounts on this machine yet. Sign one in from a session's /accounts.",
+      empty: "No accounts on this machine yet.",
       reading: "Reading the accounts\u2026",
       failed: "The accounts could not be read.",
       stale: "The last read failed; what an earlier read found is still shown."
@@ -229,7 +257,7 @@ function accountsListModel(families, now, controls, readState = { reading: false
     groups,
     notes: [
       ...notSetUp.length > 0 ? [`Not set up: ${notSetUp.join(", ")}.`] : [],
-      anyStored ? "Open a row to switch to it or remove it. Sign-in happens in a session's /accounts." : "No accounts on this machine yet. Sign one in from a session's /accounts."
+      anyStored ? "Open a row to switch to it, sign it in again or remove it." : "No accounts on this machine yet. Sign one in from its provider's row."
     ]
   };
 }
@@ -455,6 +483,11 @@ function usageViews(answer) {
   }
   return views;
 }
+var HEADLESS = /copy_code|device_code|manual|headless/;
+function remote() {
+  const host = globalThis.location?.hostname ?? "localhost";
+  return !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(host);
+}
 function page(html, svg, call, ui, context, state) {
   if (ui?.renderList === void 0 || ui.renderButton === void 0) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
   const host = ui;
@@ -466,8 +499,8 @@ function page(html, svg, call, ui, context, state) {
     state.busy.add(key);
     redraw();
     try {
-      const answer = await run();
-      after?.(answer, (text) => {
+      const answer2 = await run();
+      after?.(answer2, (text) => {
         state.notes.set(key, text);
       });
     } catch (error) {
@@ -503,8 +536,8 @@ function page(html, svg, call, ui, context, state) {
   };
   const readHistory = async () => {
     try {
-      const answer = await call(CHANNELS.history);
-      if (typeof answer === "object" && answer !== null && Array.isArray(Reflect.get(answer, "hours"))) state.history = answer;
+      const answer2 = await call(CHANNELS.history);
+      if (typeof answer2 === "object" && answer2 !== null && Array.isArray(Reflect.get(answer2, "hours"))) state.history = answer2;
     } catch {
     }
     redraw();
@@ -516,9 +549,9 @@ function page(html, svg, call, ui, context, state) {
   };
   const read = async () => {
     try {
-      const answer = await call(CHANNELS.list);
-      state.families = familiesOf(answer);
-      state.routing = routingOf(answer);
+      const answer2 = await call(CHANNELS.list);
+      state.families = familiesOf(answer2);
+      state.routing = routingOf(answer2);
       if (!state.usageStarted) {
         state.usageStarted = true;
         void readUsage();
@@ -533,6 +566,129 @@ function page(html, svg, call, ui, context, state) {
       state.reading = false;
     }
   };
+  const labelOf = (provider) => state.families.find((family) => family.provider === provider)?.label ?? provider;
+  const stopPolling = () => {
+    if (state.login?.poll !== void 0) clearInterval(state.login.poll);
+    if (state.login !== void 0) state.login.poll = void 0;
+  };
+  const follow = () => {
+    const login = state.login;
+    if (login === void 0 || login.view === void 0 || login.poll !== void 0) return;
+    const id = login.view.id;
+    const tick = setInterval(() => {
+      void call(CHANNELS.loginState, { id }).then((answer2) => {
+        if (state.login !== login) return;
+        login.view = answer2;
+        if (login.view.status !== "running") {
+          stopPolling();
+          if (login.view.status === "done") void read().then(() => readUsage(login.provider));
+        }
+        redraw();
+      }).catch((error) => {
+        if (state.login !== login) return;
+        login.error = error instanceof Error ? error.message : "the sign-in could not be read";
+        stopPolling();
+        redraw();
+      });
+    }, 1e3);
+    login.poll = tick;
+    tick.unref?.();
+  };
+  const startLogin = async (login) => {
+    login.error = void 0;
+    redraw();
+    try {
+      login.view = await call(CHANNELS.loginStart, { provider: login.provider, name: login.name, mode: login.mode });
+      login.draft = "";
+      follow();
+    } catch (error) {
+      login.error = error instanceof Error ? error.message : "the sign-in could not start";
+    }
+    redraw();
+  };
+  const closeLogin = () => {
+    const login = state.login;
+    stopPolling();
+    state.login = void 0;
+    if (login?.view?.status === "running") void call(CHANNELS.loginCancel, { id: login.view.id }).catch(() => void 0);
+    redraw();
+  };
+  const button = (label, run, options = {}) => host.renderButton({ label, run, primary: options.primary === true, ...options.tone === void 0 ? {} : { tone: options.tone }, disabled: options.disabled === true });
+  const field = (login, placeholder, secret = false) => html`<input
+		type=${secret ? "password" : "text"}
+		autocomplete="off"
+		spellcheck="false"
+		.value=${login.draft}
+		placeholder=${placeholder}
+		@input=${(event) => {
+    login.draft = event.target.value;
+  }}
+		style="width:100%;box-sizing:border-box;min-height:36px;padding:6px 10px;border:1px solid var(--pi-border);border-radius:var(--pi-radius-md,8px);background:var(--pi-surface);color:var(--pi-text);font:inherit"
+	/>`;
+  const loginBody = () => {
+    const login = state.login;
+    if (login === void 0) return "";
+    const muted = "color:var(--pi-muted);font-size:var(--pi-text-xs,12px)";
+    const row = (...items) => html`<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${items}</div>`;
+    const errorLine = login.error === void 0 ? "" : html`<p style="margin:0;color:var(--pi-danger)">${login.error}</p>`;
+    if (login.view === void 0)
+      return html`<div style="display:grid;gap:8px;padding:4px 0 8px">
+				<label style=${muted}>Name for the new ${labelOf(login.provider)} account (letters, digits, . _ -)</label>
+				${field(login, "e.g. work")}
+				${errorLine}
+				${row(button("Start sign-in", () => {
+        login.name = login.draft.trim();
+        void startLogin(login);
+      }, { primary: true }), button("Cancel", closeLogin))}
+			</div>`;
+    const view = login.view;
+    if (view.status === "done")
+      return html`<div style="display:grid;gap:8px;padding:4px 0 8px"><p style="margin:0">Signed in. ${login.name} is saved${login.mode === "add" ? "; open its row to use it" : " and keeps its place in the fallback"}.</p>${row(button("Close", closeLogin, { primary: true }))}</div>`;
+    if (view.status !== "running")
+      return html`<div style="display:grid;gap:8px;padding:4px 0 8px"><p style="margin:0;color:var(--pi-danger)">${view.status === "cancelled" ? "Cancelled." : `Sign-in failed: ${view.error ?? "no reason given"}`}</p>${row(button("Try again", () => {
+        login.view = void 0;
+        if (login.mode === "renew" || login.name !== void 0) void startLogin(login);
+        else redraw();
+      }, { primary: true }), button("Close", closeLogin))}</div>`;
+    const prompt = view.prompt;
+    return html`<div style="display:grid;gap:10px;padding:4px 0 8px">
+			${view.url === void 0 ? "" : html`<div style="display:grid;gap:6px">
+				<span style=${muted}>1. Open the sign-in page and approve.</span>
+				<a href=${view.url} target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:var(--pi-radius-md,8px);background:var(--pi-accent);color:var(--pi-on-accent,#fff);text-decoration:none;font-weight:600;width:max-content">Open sign-in page ↗</a>
+				${view.instructions === void 0 ? "" : html`<span style=${muted}>${view.instructions}</span>`}
+			</div>`}
+			${view.device === void 0 ? "" : html`<div style="display:grid;gap:6px">
+				<span style=${muted}>Enter this code at the verification page:</span>
+				<code style="font-size:1.4em;letter-spacing:.12em;user-select:all">${view.device.code}</code>
+				<a href=${view.device.uri} target="_blank" rel="noopener noreferrer" style="color:var(--pi-accent)">${view.device.uri} ↗</a>
+			</div>`}
+			${prompt === void 0 ? "" : prompt.kind === "select" && prompt.options !== void 0 ? html`<div style="display:grid;gap:6px"><span>${prompt.message}</span>${row(...prompt.options.map((option) => button(option.label, () => {
+      void answer(option.id);
+    }, { primary: remote() && HEADLESS.test(option.id) })))}${remote() && prompt.options.some((option) => HEADLESS.test(option.id)) ? html`<span style=${muted}>This page is open away from the machine running PI WEB, where a browser login would return; the headless option works from here.</span>` : ""}</div>` : html`<div style="display:grid;gap:6px">
+					<span style=${muted}>${view.url === void 0 ? "" : "2. "}${prompt.message}</span>
+					${field(login, prompt.placeholder ?? (prompt.kind === "manual_code" ? "paste the code, or the whole address you were sent to" : ""), prompt.kind === "secret")}
+					${row(button("Submit", () => {
+      void answer(login.draft);
+    }, { primary: true }))}
+				</div>`}
+			${view.progress === void 0 ? "" : html`<span style=${muted}>${view.progress}</span>`}
+			${view.info === void 0 ? "" : html`<span style=${muted}>${view.info}</span>`}
+			${errorLine}
+			${row(button("Cancel", closeLogin))}
+		</div>`;
+  };
+  const answer = async (text) => {
+    const login = state.login;
+    if (login?.view === void 0 || text.trim() === "" && login.view.prompt?.kind !== "text") return;
+    try {
+      login.view = await call(CHANNELS.loginAnswer, { id: login.view.id, text });
+      login.draft = "";
+      login.error = void 0;
+    } catch (error) {
+      login.error = error instanceof Error ? error.message : "the answer was not taken";
+    }
+    redraw();
+  };
   const controls = {
     activate: (provider, name) => {
       state.notes.delete(`${provider}/${name}`);
@@ -545,6 +701,20 @@ function page(html, svg, call, ui, context, state) {
     refreshUsage: (provider) => {
       void readUsage(provider);
     },
+    signIn: (provider, name) => {
+      if (state.login?.view?.status === "running") return;
+      stopPolling();
+      state.login = { provider, mode: name === void 0 ? "add" : "renew", ...name === void 0 ? {} : { name }, draft: "" };
+      if (name !== void 0) void startLogin(state.login);
+      context.host.requestRender();
+    },
+    login: () => {
+      const login = state.login;
+      if (login === void 0) return void 0;
+      const status = login.view === void 0 ? { label: login.error === void 0 ? "name it" : "check the name", tone: "neutral" } : login.view.status === "done" ? { label: "signed in", tone: "good" } : login.view.status === "running" ? { label: login.view.prompt !== void 0 ? "waiting for you" : "in progress", tone: "attention" } : { label: login.view.status, tone: "problem" };
+      return { provider: login.provider, ...login.name === void 0 ? {} : { name: login.name }, status };
+    },
+    loginBody,
     usage: (provider, name) => state.usage.get(`${provider}/${name}`),
     note: (provider, name) => state.notes.get(`${provider}/${name}`),
     busy: (key) => state.busy.has(key),
@@ -595,8 +765,8 @@ function page(html, svg, call, ui, context, state) {
     const tick = setInterval(() => {
       ticks += 1;
       if (ticks % 30 === 0) void readHistory();
-      void call(CHANNELS.revision).then((answer) => {
-        const at = typeof answer === "object" && answer !== null ? Reflect.get(answer, "at") : void 0;
+      void call(CHANNELS.revision).then((answer2) => {
+        const at = typeof answer2 === "object" && answer2 !== null ? Reflect.get(answer2, "at") : void 0;
         if (typeof at !== "string" || at === state.seen) return;
         const seeded = state.seen !== "";
         state.seen = at;
@@ -632,6 +802,7 @@ var plugin = {
       dispose: () => {
         if (state.ticking !== void 0) clearInterval(state.ticking);
         state.ticking = void 0;
+        if (state.login?.poll !== void 0) clearInterval(state.login.poll);
       },
       contributions: {
         globalPanels: [{

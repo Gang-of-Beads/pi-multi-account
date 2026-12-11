@@ -593,6 +593,11 @@ function normalizePath(input, options = {}) {
   }
   return normalized;
 }
+function resolvePath(input, baseDir = process.cwd(), options = {}) {
+  const normalized = normalizePath(input, options);
+  const normalizedBaseDir = normalizePath(baseDir);
+  return isAbsolute(normalized) ? nodeResolvePath(normalized) : nodeResolvePath(normalizedBaseDir, normalized);
+}
 var UNICODE_SPACES;
 var init_paths = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/utils/paths.js"() {
@@ -4376,12 +4381,12 @@ var require_diagnostics = __commonJS({
       diagnosticsChannel.subscribe(
         "undici:websocket:close",
         (evt) => {
-          const { websocket, code, reason } = evt;
+          const { websocket, code, reason: reason2 } = evt;
           debugLog(
             "closed connection to %s - %s %s",
             websocket.url,
             code,
-            reason
+            reason2
           );
         }
       );
@@ -6758,11 +6763,11 @@ var require_request = __commonJS({
           this[kResume]?.();
         }
       }
-      abort(reason) {
+      abort(reason2) {
         if (!this.#aborted) {
           this.#aborted = true;
-          this.#reason = reason;
-          this.#abort(reason);
+          this.#reason = reason2;
+          this.#abort(reason2);
         }
       }
       get aborted() {
@@ -10470,9 +10475,9 @@ var require_parser_h1 = __commonJS({
         const errorCode = this.parserFields[this.milo.ParserFields.ERROR_CODE];
         const errorName = this.milo.Errors[errorCode];
         const errorDescription = errorName === "UNEXPECTED_EOF" ? "Invalid EOF state" : this.milo.getErrorDescription(this.parser);
-        const reason = errorName === "UNEXPECTED_EOF" ? errorDescription : errorDescription ? `[ERROR_${errorName}] ${errorDescription}` : `ERROR_${errorName}`;
+        const reason2 = errorName === "UNEXPECTED_EOF" ? errorDescription : errorDescription ? `[ERROR_${errorName}] ${errorDescription}` : `ERROR_${errorName}`;
         return new HTTPParserError(
-          `Response does not match the HTTP/1.1 protocol (${reason})`,
+          `Response does not match the HTTP/1.1 protocol (${reason2})`,
           errorName,
           data
         );
@@ -11282,8 +11287,8 @@ var require_body = __commonJS({
               }
             }
           },
-          cancel(reason) {
-            return action()[Symbol.asyncIterator]?.().return(reason);
+          cancel(reason2) {
+            return action()[Symbol.asyncIterator]?.().return(reason2);
           },
           type: "bytes"
         });
@@ -11389,9 +11394,9 @@ Content-Type: ${value.type || "application/octet-stream"}\r
                 }
               }
             },
-            cancel(reason) {
+            cancel(reason2) {
               cancelled = true;
-              return reader.cancel(reason);
+              return reader.cancel(reason2);
             }
           }, { highWaterMark: 0 });
         }
@@ -15837,7 +15842,7 @@ var require_dispatcher1_wrapper = __commonJS({
         this.#handler = handler;
       }
       onRequestStart(controller, context) {
-        this.#handler.onConnect?.((reason) => controller.abort(reason), context);
+        this.#handler.onConnect?.((reason2) => controller.abort(reason2), context);
       }
       onRequestUpgrade(controller, statusCode, headers, socket) {
         const rawHeaders = Array.isArray(controller?.rawHeaders) ? controller.rawHeaders : toRawHeaders(controller?.rawHeaders ?? headers ?? {});
@@ -17207,9 +17212,9 @@ var require_retry_handler = __commonJS({
         this.#paused = false;
         this.#target?.resume();
       }
-      abort(reason) {
-        this.#target?.abort(reason);
-        this.#onAbort(reason);
+      abort(reason2) {
+        this.#target?.abort(reason2);
+        this.#onAbort(reason2);
       }
       get paused() {
         return this.#paused || (this.#target?.paused ?? false);
@@ -17293,7 +17298,7 @@ var require_retry_handler = __commonJS({
         this.etag = null;
         this.statusCode = null;
         this.headers = null;
-        this.controllerProxy = new RetryController((reason) => this.#onAbort(reason));
+        this.controllerProxy = new RetryController((reason2) => this.#onAbort(reason2));
         this.retryPending = false;
         this.retryTimer = null;
         this.pendingResponseData = null;
@@ -17620,7 +17625,7 @@ var require_retry_handler = __commonJS({
           shouldRetry.bind(this)
         ) ?? null;
       }
-      #onAbort(reason) {
+      #onAbort(reason2) {
         if (!this.retryPending) {
           return;
         }
@@ -17631,7 +17636,7 @@ var require_retry_handler = __commonJS({
         this.pendingResponseData = null;
         this.pendingResponseTrailers = null;
         this.pendingResponseEnded = false;
-        this.handler.onResponseError?.(this.controllerProxy, reason ?? new RequestAbortedError2());
+        this.handler.onResponseError?.(this.controllerProxy, reason2 ?? new RequestAbortedError2());
       }
     };
     function isReplacedHeader(key, etag) {
@@ -18253,7 +18258,7 @@ var require_api_request = __commonJS({
         }
         assert(this.callback);
         this.controller = controller;
-        this.abort = (reason) => controller.abort(reason);
+        this.abort = (reason2) => controller.abort(reason2);
         this.context = context;
       }
       onResponseStart(controller, statusCode, headers, statusText) {
@@ -18271,7 +18276,7 @@ var require_api_request = __commonJS({
         const contentLength = parsedHeaders?.["content-length"];
         const res = new Readable2({
           resume: () => controller.resume(),
-          abort: (reason) => controller.abort(reason),
+          abort: (reason2) => controller.abort(reason2),
           contentType: contentType2,
           contentLength: this.method !== "HEAD" && contentLength ? Number(contentLength) : null,
           highWaterMark
@@ -18533,7 +18538,7 @@ var require_api_stream = __commonJS({
         }
         assert(this.callback);
         this.controller = controller;
-        this.abort = (reason) => controller.abort(reason);
+        this.abort = (reason2) => controller.abort(reason2);
         this.context = context;
       }
       onResponseStart(controller, statusCode, headers, _statusMessage) {
@@ -18766,7 +18771,7 @@ var require_api_pipeline = __commonJS({
           return;
         }
         assert(!res, "pipeline cannot be retried");
-        this.abort = (reason) => controller.abort(reason);
+        this.abort = (reason2) => controller.abort(reason2);
         this.context = context;
       }
       onResponseStart(controller, statusCode, headers, _statusMessage) {
@@ -18883,7 +18888,7 @@ var require_api_upgrade = __commonJS({
           return;
         }
         assert(this.callback);
-        this.abort = (reason) => controller.abort(reason);
+        this.abort = (reason2) => controller.abort(reason2);
         this.context = context;
       }
       onResponseStart() {
@@ -18981,7 +18986,7 @@ var require_api_connect = __commonJS({
           return;
         }
         assert(this.callback);
-        this.abort = (reason) => controller.abort(reason);
+        this.abort = (reason2) => controller.abort(reason2);
         this.context = context;
       }
       onResponseStart() {
@@ -19413,7 +19418,7 @@ var require_mock_utils = __commonJS({
         resume() {
           this.paused = false;
         },
-        abort: (reason) => {
+        abort: (reason2) => {
           if (aborted) {
             return;
           }
@@ -19422,7 +19427,7 @@ var require_mock_utils = __commonJS({
             clearTimeout(timer);
             timer = null;
           }
-          handler.onResponseError?.(controller, reason);
+          handler.onResponseError?.(controller, reason2);
         }
       };
       let replyOpts = opts;
@@ -20504,7 +20509,7 @@ var require_snapshot_recorder = __commonJS({
   "node_modules/undici/lib/mock/snapshot-recorder.js"(exports, module) {
     "use strict";
     var { writeFile: writeFile5, readFile: readFile6, mkdir: mkdir4 } = __require("node:fs/promises");
-    var { dirname: dirname25, resolve: resolve14 } = __require("node:path");
+    var { dirname: dirname26, resolve: resolve14 } = __require("node:path");
     var { setTimeout: setTimeout2, clearTimeout: clearTimeout2 } = __require("node:timers");
     var { InvalidArgumentError, UndiciError } = require_errors();
     var { setHeader: setHeader2 } = require_util();
@@ -20751,7 +20756,7 @@ var require_snapshot_recorder = __commonJS({
           throw new InvalidArgumentError("Snapshot path is required");
         }
         const resolvedPath = resolve14(path17);
-        await mkdir4(dirname25(resolvedPath), { recursive: true });
+        await mkdir4(dirname26(resolvedPath), { recursive: true });
         const data = Array.from(this.#snapshots.entries()).map(([hash2, snapshot]) => ({
           hash: hash2,
           snapshot
@@ -21051,9 +21056,9 @@ var require_snapshot_agent = __commonJS({
             },
             resume() {
             },
-            abort(reason) {
+            abort(reason2) {
               this.aborted = true;
-              this.reason = reason;
+              this.reason = reason2;
             },
             aborted: false,
             paused: false
@@ -21695,9 +21700,9 @@ var require_dump = __commonJS({
         super(handler);
         this.#maxSize = maxSize ?? this.#maxSize;
       }
-      #abort(reason) {
+      #abort(reason2) {
         this.aborted = true;
-        this.reason = reason;
+        this.reason = reason2;
       }
       onRequestStart(controller, context) {
         controller.abort = this.#abort.bind(this);
@@ -23296,8 +23301,8 @@ var require_cache_handler = __commonJS({
           this.target.resume();
         }
       }
-      abort(reason) {
-        this.target.abort(reason);
+      abort(reason2) {
+        this.target.abort(reason2);
       }
       get paused() {
         return this.#downstreamPaused;
@@ -24574,9 +24579,9 @@ var require_cache2 = __commonJS({
           resume() {
             this.paused = false;
           },
-          abort: (reason) => {
+          abort: (reason2) => {
             aborted = true;
-            handler.onResponseError?.(controller, reason ?? new AbortError2());
+            handler.onResponseError?.(controller, reason2 ?? new AbortError2());
           }
         };
         try {
@@ -24622,12 +24627,12 @@ var require_cache2 = __commonJS({
         get reason() {
           return abortReason3;
         },
-        abort(reason) {
+        abort(reason2) {
           if (aborted) {
             return;
           }
           aborted = true;
-          abortReason3 = reason ?? new AbortError2();
+          abortReason3 = reason2 ?? new AbortError2();
           stream12.destroy(abortReason3);
         }
       };
@@ -24930,9 +24935,9 @@ var require_decompress = __commonJS({
         this.#paused = false;
         this.#onResume();
       }
-      abort(reason) {
-        this.target?.abort(reason);
-        this.#onAbort(reason);
+      abort(reason2) {
+        this.target?.abort(reason2);
+        this.#onAbort(reason2);
       }
       get paused() {
         return this.#paused;
@@ -25036,9 +25041,9 @@ var require_decompress = __commonJS({
         this.#controller = new DecompressController(
           () => this.#onDownstreamPause(),
           () => this.#onDownstreamResume(),
-          (reason) => {
+          (reason2) => {
             if (this.#inputEnded && !this.#terminated) {
-              this.onResponseError(this.#controller, reason);
+              this.onResponseError(this.#controller, reason2);
             }
           }
         );
@@ -25694,12 +25699,12 @@ var require_deduplication_handler = __commonJS({
           get reason() {
             return state3.reason;
           },
-          abort: (reason) => {
+          abort: (reason2) => {
             if (state3.aborted) {
               return;
             }
             state3.aborted = true;
-            state3.reason = reason ?? null;
+            state3.reason = reason2 ?? null;
             waitingHandler.done = true;
             waitingHandler.pendingTrailers = null;
             waitingHandler.bufferedChunks = [];
@@ -27016,13 +27021,13 @@ var require_response = __commonJS({
         urlList: init?.urlList ? [...init.urlList] : []
       };
     }
-    function makeNetworkError(reason) {
-      const isError = isErrorLike(reason);
+    function makeNetworkError(reason2) {
+      const isError = isErrorLike(reason2);
       return makeResponse({
         type: "error",
         status: 0,
-        error: isError ? reason : new Error(reason ? String(reason) : reason),
-        aborted: reason && reason.name === "AbortError"
+        error: isError ? reason2 : new Error(reason2 ? String(reason2) : reason2),
+        aborted: reason2 && reason2.name === "AbortError"
       });
     }
     function isNetworkError(response) {
@@ -27225,12 +27230,12 @@ var require_request2 = __commonJS({
       signal.removeEventListener("abort", abortSignalFollowers);
       signalFollowers.delete(signal);
     }
-    function abortSignalFollower(reference, reason) {
+    function abortSignalFollower(reference, reason2) {
       requestFinalizer.unregister(reference);
       const ac = reference.deref();
       if (ac !== void 0) {
         requestSignals.delete(ac.signal);
-        ac.abort(reason);
+        ac.abort(reason2);
       }
     }
     function abortSignalFollowers() {
@@ -28164,13 +28169,13 @@ var require_fetch = __commonJS({
         this.dump = false;
         this.state = "ongoing";
       }
-      terminate(reason) {
+      terminate(reason2) {
         if (this.state !== "ongoing") {
           return;
         }
         this.state = "terminated";
-        this.connection?.destroy(reason);
-        this.emit("terminated", reason);
+        this.connection?.destroy(reason2);
+        this.emit("terminated", reason2);
       }
       // https://fetch.spec.whatwg.org/#fetch-controller-abort
       abort(error) {
@@ -28452,7 +28457,7 @@ var require_fetch = __commonJS({
           fetchParams.controller.dump = true;
         }
         if (request2.integrity) {
-          const processBodyError = (reason) => fetchFinale(fetchParams, makeNetworkError(reason));
+          const processBodyError = (reason2) => fetchFinale(fetchParams, makeNetworkError(reason2));
           if (request2.responseTainting === "opaque" || response.body == null) {
             processBodyError(response.error);
             return;
@@ -28972,9 +28977,9 @@ var require_fetch = __commonJS({
       const pullAlgorithm = () => {
         return fetchParams.controller.resume();
       };
-      const cancelAlgorithm = (reason) => {
+      const cancelAlgorithm = (reason2) => {
         if (!isCancelled(fetchParams)) {
-          fetchParams.controller.abort(reason);
+          fetchParams.controller.abort(reason2);
         }
       };
       const stream12 = new ReadableStream(
@@ -29032,7 +29037,7 @@ var require_fetch = __commonJS({
           }
         }
       };
-      function onAborted(reason) {
+      function onAborted(reason2) {
         if (isAborted(fetchParams)) {
           response.aborted = true;
           if (isReadable(stream12)) {
@@ -29043,7 +29048,7 @@ var require_fetch = __commonJS({
         } else {
           if (isReadable(stream12)) {
             fetchParams.controller.controller.error(new TypeError("terminated", {
-              cause: isErrorLike(reason) ? reason : void 0
+              cause: isErrorLike(reason2) ? reason2 : void 0
             }));
           }
         }
@@ -29076,7 +29081,7 @@ var require_fetch = __commonJS({
               onRequestStart(controller) {
                 const { connection } = fetchParams.controller;
                 timingInfo.finalConnectionTimingInfo = clampAndCoarsenConnectionTimingInfo(void 0, timingInfo.postRedirectStartTime, fetchParams.crossOriginIsolatedCapability);
-                const abort = (reason) => controller.abort(reason);
+                const abort = (reason2) => controller.abort(reason2);
                 if (connection.destroyed) {
                   abort(new DOMException("The operation was aborted.", "AbortError"));
                 } else {
@@ -30895,14 +30900,14 @@ var require_util5 = __commonJS({
       }
       return urlRecord;
     }
-    function validateCloseCodeAndReason(code, reason) {
+    function validateCloseCodeAndReason(code, reason2) {
       if (code !== null) {
         if (code !== 1e3 && (code < 3e3 || code > 4999)) {
           throw new DOMException("invalid code", "InvalidAccessError");
         }
       }
-      if (reason !== null) {
-        const reasonBytesLength = Buffer.byteLength(reason);
+      if (reason2 !== null) {
+        const reasonBytesLength = Buffer.byteLength(reason2);
         if (reasonBytesLength > 123) {
           throw new DOMException(`Reason must be less than 123 bytes; received ${reasonBytesLength}`, "SyntaxError");
         }
@@ -31152,29 +31157,29 @@ var require_connection = __commonJS({
       });
       return controller;
     }
-    function closeWebSocketConnection(object3, code, reason, validate2 = false) {
+    function closeWebSocketConnection(object3, code, reason2, validate2 = false) {
       code ??= null;
-      reason ??= "";
-      if (validate2) validateCloseCodeAndReason(code, reason);
+      reason2 ??= "";
+      if (validate2) validateCloseCodeAndReason(code, reason2);
       if (isClosed(object3.readyState) || isClosing(object3.readyState)) {
       } else if (!isEstablished(object3.readyState)) {
         failWebsocketConnection(object3);
         object3.readyState = states.CLOSING;
       } else if (!object3.closeState.has(sentCloseFrameState.SENT) && !object3.closeState.has(sentCloseFrameState.RECEIVED)) {
         const frame2 = new WebsocketFrameSend();
-        if (reason.length !== 0 && code === null) {
+        if (reason2.length !== 0 && code === null) {
           code = 1e3;
         }
         assert(code === null || Number.isInteger(code));
-        if (code === null && reason.length === 0) {
+        if (code === null && reason2.length === 0) {
           frame2.frameData = emptyBuffer;
-        } else if (code !== null && reason === null) {
+        } else if (code !== null && reason2 === null) {
           frame2.frameData = Buffer.allocUnsafe(2);
           frame2.frameData.writeUInt16BE(code, 0);
-        } else if (code !== null && reason !== null) {
-          frame2.frameData = Buffer.allocUnsafe(2 + Buffer.byteLength(reason));
+        } else if (code !== null && reason2 !== null) {
+          frame2.frameData = Buffer.allocUnsafe(2 + Buffer.byteLength(reason2));
           frame2.frameData.writeUInt16BE(code, 0);
-          frame2.frameData.write(reason, 2, "utf-8");
+          frame2.frameData.write(reason2, 2, "utf-8");
         } else {
           frame2.frameData = emptyBuffer;
         }
@@ -31185,15 +31190,15 @@ var require_connection = __commonJS({
         object3.readyState = states.CLOSING;
       }
     }
-    function failHandshake(handler, response, code, reason, cause) {
+    function failHandshake(handler, response, code, reason2, cause) {
       if (response.socket?.session != null && !response.socket.destroyed) {
         response.socket.destroy();
       }
-      failWebsocketConnection(handler, code, reason, cause);
+      failWebsocketConnection(handler, code, reason2, cause);
     }
-    function failWebsocketConnection(handler, code, reason, cause) {
+    function failWebsocketConnection(handler, code, reason2, cause) {
       if (isEstablished(handler.readyState)) {
-        closeWebSocketConnection(handler, code, reason, false);
+        closeWebSocketConnection(handler, code, reason2, false);
       }
       handler.controller.abort();
       if (isConnecting(handler.readyState)) {
@@ -31603,16 +31608,16 @@ var require_receiver = __commonJS({
         if (code !== void 0 && !isValidStatusCode(code)) {
           return { code: 1002, reason: "Invalid status code", error: true };
         }
-        let reason = data.subarray(2);
-        if (reason[0] === 239 && reason[1] === 187 && reason[2] === 191) {
-          reason = reason.subarray(3);
+        let reason2 = data.subarray(2);
+        if (reason2[0] === 239 && reason2[1] === 187 && reason2[2] === 191) {
+          reason2 = reason2.subarray(3);
         }
         try {
-          reason = utf8Decode(reason);
+          reason2 = utf8Decode(reason2);
         } catch {
           return { code: 1007, reason: "Invalid UTF-8", error: true };
         }
-        return { code, reason, error: false };
+        return { code, reason: reason2, error: false };
       }
       /**
        * Parses control frames.
@@ -31627,8 +31632,8 @@ var require_receiver = __commonJS({
           }
           this.#info.closeInfo = this.parseCloseBody(body);
           if (this.#info.closeInfo.error) {
-            const { code, reason } = this.#info.closeInfo;
-            failWebsocketConnection(this.#handler, code, reason);
+            const { code, reason: reason2 } = this.#info.closeInfo;
+            failWebsocketConnection(this.#handler, code, reason2);
             return false;
           }
           if (!this.#handler.closeState.has(sentCloseFrameState.SENT) && !this.#handler.closeState.has(sentCloseFrameState.RECEIVED)) {
@@ -31900,18 +31905,18 @@ var require_websocket = __commonJS({
        * @param {number|undefined} code
        * @param {string|undefined} reason
        */
-      close(code = void 0, reason = void 0) {
+      close(code = void 0, reason2 = void 0) {
         webidl.brandCheck(this, webidl.is.WebSocket);
         const prefix = "WebSocket.close";
         if (code !== void 0) {
           code = webidl.converters["unsigned short"](code, prefix, "code", webidl.attributes.Clamp);
         }
-        if (reason !== void 0) {
-          reason = webidl.converters.USVString(reason);
+        if (reason2 !== void 0) {
+          reason2 = webidl.converters.USVString(reason2);
         }
         code ??= null;
-        reason ??= "";
-        closeWebSocketConnection(this.#handler, code, reason, true);
+        reason2 ??= "";
+        closeWebSocketConnection(this.#handler, code, reason2, true);
       }
       /**
        * @see https://websockets.spec.whatwg.org/#dom-websocket-send
@@ -32128,29 +32133,29 @@ var require_websocket = __commonJS({
       #onSocketClose() {
         const wasClean = this.#handler.closeState.has(sentCloseFrameState.SENT) && this.#handler.closeState.has(sentCloseFrameState.RECEIVED);
         let code = 1005;
-        let reason = "";
+        let reason2 = "";
         const result = this.#parser?.closingInfo;
         if (result && !result.error) {
           code = result.code ?? 1005;
-          reason = result.reason;
+          reason2 = result.reason;
         }
         this.#handler.readyState = states.CLOSED;
         if (!this.#handler.closeState.has(sentCloseFrameState.RECEIVED)) {
           code = 1006;
           fireEvent("error", this, (type, init) => new ErrorEvent(type, init), {
-            error: new TypeError(reason)
+            error: new TypeError(reason2)
           });
         }
         fireEvent("close", this, (type, init) => new CloseEvent(type, init), {
           wasClean,
           code,
-          reason
+          reason: reason2
         });
         if (channels.close.hasSubscribers) {
           channels.close.publish({
             websocket: this,
             code,
-            reason
+            reason: reason2
           });
         }
       }
@@ -32295,13 +32300,13 @@ var require_websocketerror = __commonJS({
           init = webidl.converters.WebSocketCloseInfo(init);
         }
         let code = init.closeCode ?? null;
-        const reason = init.reason ?? "";
-        validateCloseCodeAndReason(code, reason);
-        if (reason.length !== 0 && code === null) {
+        const reason2 = init.reason ?? "";
+        validateCloseCodeAndReason(code, reason2);
+        if (reason2.length !== 0 && code === null) {
           code = 1e3;
         }
         this.#closeCode = code;
-        this.#reason = reason;
+        this.#reason = reason2;
       }
       get closeCode() {
         return this.#closeCode;
@@ -32310,10 +32315,10 @@ var require_websocketerror = __commonJS({
         return this.#reason;
       }
       static {
-        createUnvalidatedWebSocketError = (message, code, reason) => {
+        createUnvalidatedWebSocketError = (message, code, reason2) => {
           const error = new _WebSocketError(message, kConstruct);
           error.#closeCode = code;
-          error.#reason = reason;
+          error.#reason = reason2;
           return error;
         };
         webidl.is.WebSocketError = (arg) => {
@@ -32474,8 +32479,8 @@ var require_websocketstream = __commonJS({
           closeInfo = webidl.converters.WebSocketCloseInfo(closeInfo);
         }
         const code = closeInfo.closeCode ?? null;
-        const reason = closeInfo.reason;
-        closeWebSocketConnection(this.#handler, code, reason, true);
+        const reason2 = closeInfo.reason;
+        closeWebSocketConnection(this.#handler, code, reason2, true);
       }
       #write(chunk) {
         chunk = webidl.converters.WebSocketStreamWrite(chunk);
@@ -32526,7 +32531,7 @@ var require_websocketstream = __commonJS({
             this.#readableStreamController = controller;
           },
           pull: () => this.#pull(),
-          cancel: (reason) => this.#cancel(reason)
+          cancel: (reason2) => this.#cancel(reason2)
         });
         const writable = new WritableStream({
           start: (controller) => {
@@ -32534,7 +32539,7 @@ var require_websocketstream = __commonJS({
           },
           write: (chunk) => this.#write(chunk),
           close: () => closeWebSocketConnection(this.#handler, null, null),
-          abort: (reason) => this.#closeUsingReason(reason)
+          abort: (reason2) => this.#closeUsingReason(reason2)
         });
         this.#readableStream = readable;
         this.#openedPromise.resolve({
@@ -32580,27 +32585,27 @@ var require_websocketstream = __commonJS({
         if (!this.#handler.closeState.has(sentCloseFrameState.RECEIVED)) {
           code = 1006;
         }
-        const reason = result?.reason == null ? "" : utf8DecodeBytes(Buffer.from(result.reason));
+        const reason2 = result?.reason == null ? "" : utf8DecodeBytes(Buffer.from(result.reason));
         if (wasClean) {
           readableStreamClose(this.#readableStreamController);
           this.#writableStreamController.error(new DOMException("A closed WebSocketStream cannot be written to", "InvalidStateError"));
           this.#closedPromise.resolve({
             closeCode: code,
-            reason
+            reason: reason2
           });
         } else {
-          const error = createUnvalidatedWebSocketError("unclean close", code, reason);
+          const error = createUnvalidatedWebSocketError("unclean close", code, reason2);
           this.#readableStreamController?.error(error);
           this.#writableStreamController?.error(error);
           this.#closedPromise.reject(error);
         }
       }
-      #closeUsingReason(reason) {
+      #closeUsingReason(reason2) {
         let code = null;
         let reasonString = "";
-        if (webidl.is.WebSocketError(reason)) {
-          code = reason.closeCode;
-          reasonString = reason.reason;
+        if (webidl.is.WebSocketError(reason2)) {
+          code = reason2.closeCode;
+          reasonString = reason2.reason;
         }
         closeWebSocketConnection(this.#handler, code, reasonString);
       }
@@ -32609,8 +32614,8 @@ var require_websocketstream = __commonJS({
         this.#handler.socket.resume();
       }
       //  To cancel a WebSocketStream stream given reason , close using reason giving stream and reason .
-      #cancel(reason) {
-        this.#closeUsingReason(reason);
+      #cancel(reason2) {
+        this.#closeUsingReason(reason2);
       }
     };
     Object.defineProperties(WebSocketStream.prototype, {
@@ -33639,10 +33644,27 @@ ${captureLines}` : capture.stack;
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/http-dispatcher.js
 import { EventEmitter } from "node:events";
-var undici, originalGlobalFetch;
+function parseHttpIdleTimeoutMs(value) {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.toLowerCase() === "disabled") {
+      return 0;
+    }
+    if (trimmed.length === 0) {
+      return void 0;
+    }
+    return parseHttpIdleTimeoutMs(Number(trimmed));
+  }
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return void 0;
+  }
+  return Math.floor(value);
+}
+var undici, DEFAULT_HTTP_IDLE_TIMEOUT_MS, originalGlobalFetch;
 var init_http_dispatcher = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/http-dispatcher.js"() {
     undici = __toESM(require_undici(), 1);
+    DEFAULT_HTTP_IDLE_TIMEOUT_MS = 3e5;
     originalGlobalFetch = globalThis.fetch;
   }
 });
@@ -33886,7 +33908,75 @@ var init_settings_defaults = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.js
-var import_proper_lockfile, DEFAULT_COMPACTION_TOKEN_SETTINGS;
+import { randomUUID } from "crypto";
+import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { dirname as dirname2, join as join3 } from "path";
+function isMergeableObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function deepMergeObjects(base, overrides) {
+  const result = { ...base };
+  for (const key of Object.keys(overrides)) {
+    const overrideValue = overrides[key];
+    if (overrideValue === void 0) {
+      continue;
+    }
+    const baseValue = base[key];
+    result[key] = isMergeableObject(baseValue) && isMergeableObject(overrideValue) ? deepMergeObjects(baseValue, overrideValue) : overrideValue;
+  }
+  return result;
+}
+function isToolModifier(entry) {
+  return typeof entry === "string" && (entry.startsWith("+") || entry.startsWith("-"));
+}
+function applyToolModifiers(base, entries) {
+  const tools = [...base];
+  for (const entry of entries) {
+    if (!isToolModifier(entry))
+      continue;
+    const name = entry.slice(1);
+    const index3 = tools.indexOf(name);
+    if (entry.startsWith("+") && index3 === -1 && name)
+      tools.push(name);
+    else if (entry.startsWith("-") && index3 !== -1)
+      tools.splice(index3, 1);
+  }
+  return tools;
+}
+function mergeDefaultTools(base, overrides) {
+  if (overrides === void 0)
+    return base;
+  if (!Array.isArray(base) || !Array.isArray(overrides) || !overrides.every(isToolModifier))
+    return overrides;
+  return [...base, ...overrides];
+}
+function resolveDefaultTools(entries) {
+  const plain = entries.filter((entry) => !isToolModifier(entry));
+  return applyToolModifiers(plain.length > 0 || entries.length === 0 ? plain : DEFAULT_TOOL_NAMES, entries);
+}
+function deepMergeSettings(base, overrides) {
+  const merged = deepMergeObjects(base, overrides);
+  const defaultTools = mergeDefaultTools(base.defaultTools, overrides.defaultTools);
+  return defaultTools === void 0 ? merged : { ...merged, defaultTools };
+}
+function parseTimeoutSetting(value, settingName) {
+  const timeoutMs = parseHttpIdleTimeoutMs(value);
+  if (timeoutMs !== void 0) {
+    return timeoutMs;
+  }
+  if (value !== void 0) {
+    throw new Error(`Invalid ${settingName} setting: ${String(value)}`);
+  }
+  return void 0;
+}
+function toSettingsError(scope, error, path17) {
+  return {
+    scope,
+    ...path17 ? { path: path17 } : {},
+    error: error instanceof Error ? error : new Error(String(error))
+  };
+}
+var import_proper_lockfile, CACHE_WARMING_MODES, DEFAULT_COMPACTION_TOKEN_SETTINGS, DEFAULT_TOOL_NAMES, FileSettingsStorage, InMemorySettingsStorage, SettingsManager;
 var init_settings_manager = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/settings-manager.js"() {
     import_proper_lockfile = __toESM(require_proper_lockfile(), 1);
@@ -33895,9 +33985,1022 @@ var init_settings_manager = __esm({
     init_text();
     init_http_dispatcher();
     init_settings_defaults();
+    CACHE_WARMING_MODES = ["off", "streaming", "idle"];
     DEFAULT_COMPACTION_TOKEN_SETTINGS = {
       reserveTokens: SETTINGS_DEFAULTS.compaction.reserveTokens,
       keepRecentTokens: SETTINGS_DEFAULTS.compaction.keepRecentTokens
+    };
+    DEFAULT_TOOL_NAMES = ["read", "bash", "edit", "write"];
+    FileSettingsStorage = class {
+      globalSettingsPath;
+      projectSettingsPath;
+      constructor(cwd, agentDir) {
+        const resolvedCwd = resolvePath(cwd);
+        const resolvedAgentDir = resolvePath(agentDir);
+        this.globalSettingsPath = join3(resolvedAgentDir, "settings.json");
+        this.projectSettingsPath = join3(resolvedCwd, CONFIG_DIR_NAME, "settings.json");
+      }
+      acquireLockSyncWithRetry(path17) {
+        const maxAttempts = 10;
+        const delayMs = 20;
+        let lastError;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+          try {
+            return import_proper_lockfile.default.lockSync(path17, { realpath: false });
+          } catch (error) {
+            const code = typeof error === "object" && error !== null && "code" in error ? String(error.code) : void 0;
+            if (code !== "ELOCKED" || attempt === maxAttempts) {
+              throw error;
+            }
+            lastError = error;
+            const start = Date.now();
+            while (Date.now() - start < delayMs) {
+            }
+          }
+        }
+        throw lastError ?? new Error("Failed to acquire settings lock");
+      }
+      withLock(scope, fn) {
+        const path17 = scope === "global" ? this.globalSettingsPath : this.projectSettingsPath;
+        const dir = dirname2(path17);
+        let release2;
+        try {
+          const fileExists = existsSync2(path17);
+          if (fileExists) {
+            release2 = this.acquireLockSyncWithRetry(path17);
+          }
+          const current = fileExists ? readFileSync2(path17, "utf-8") : void 0;
+          const next = fn(current);
+          if (next !== void 0) {
+            if (!existsSync2(dir)) {
+              mkdirSync(dir, { recursive: true });
+            }
+            if (!release2) {
+              release2 = this.acquireLockSyncWithRetry(path17);
+            }
+            writeFileSync(path17, next, "utf-8");
+          }
+        } finally {
+          if (release2) {
+            release2();
+          }
+        }
+      }
+    };
+    InMemorySettingsStorage = class {
+      global;
+      project;
+      withLock(scope, fn) {
+        const current = scope === "global" ? this.global : this.project;
+        const next = fn(current);
+        if (next !== void 0) {
+          if (scope === "global") {
+            this.global = next;
+          } else {
+            this.project = next;
+          }
+        }
+      }
+    };
+    SettingsManager = class _SettingsManager {
+      storage;
+      globalSettings;
+      projectSettings;
+      settings;
+      projectTrusted;
+      modifiedFields = /* @__PURE__ */ new Set();
+      // Track global fields modified during session
+      modifiedNestedFields = /* @__PURE__ */ new Map();
+      // Track global nested field modifications
+      modifiedProjectFields = /* @__PURE__ */ new Set();
+      // Track project fields modified during session
+      modifiedProjectNestedFields = /* @__PURE__ */ new Map();
+      // Track project nested field modifications
+      globalSettingsLoadError = null;
+      // Track if global settings file had parse errors
+      projectSettingsLoadError = null;
+      // Track if project settings file had parse errors
+      writeQueue = Promise.resolve();
+      errors;
+      settingsPaths;
+      constructor(storage, initialGlobal, initialProject, globalLoadError = null, projectLoadError = null, initialErrors = [], projectTrusted = true, settingsPaths = {}) {
+        this.storage = storage;
+        this.globalSettings = initialGlobal;
+        this.projectSettings = initialProject;
+        this.projectTrusted = projectTrusted;
+        this.globalSettingsLoadError = globalLoadError;
+        this.projectSettingsLoadError = projectLoadError;
+        this.errors = [...initialErrors];
+        this.settingsPaths = settingsPaths;
+        this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
+      }
+      /** Create a SettingsManager that loads from files */
+      static create(cwd, agentDir = getAgentDir(), options = {}) {
+        const resolvedCwd = resolvePath(cwd);
+        const resolvedAgentDir = resolvePath(agentDir);
+        const storage = new FileSettingsStorage(resolvedCwd, resolvedAgentDir);
+        return _SettingsManager.fromStorageWithPaths(storage, options, {
+          global: join3(resolvedAgentDir, "settings.json"),
+          project: join3(resolvedCwd, CONFIG_DIR_NAME, "settings.json")
+        });
+      }
+      /** Create a SettingsManager from an arbitrary storage backend */
+      static fromStorage(storage, options = {}) {
+        return _SettingsManager.fromStorageWithPaths(storage, options);
+      }
+      /** Create a manager while retaining optional file paths for reported storage errors. */
+      static fromStorageWithPaths(storage, options, settingsPaths = {}) {
+        const projectTrusted = options.projectTrusted ?? true;
+        const globalLoad = _SettingsManager.tryLoadFromStorage(storage, "global");
+        const projectLoad = _SettingsManager.tryLoadFromStorage(storage, "project", projectTrusted);
+        const initialErrors = [];
+        if (globalLoad.error) {
+          initialErrors.push(toSettingsError("global", globalLoad.error, settingsPaths.global));
+        }
+        if (projectLoad.error) {
+          initialErrors.push(toSettingsError("project", projectLoad.error, settingsPaths.project));
+        }
+        return new _SettingsManager(storage, globalLoad.settings, projectLoad.settings, globalLoad.error, projectLoad.error, initialErrors, projectTrusted, settingsPaths);
+      }
+      /** Create an in-memory SettingsManager (no file I/O) */
+      static inMemory(settings2 = {}, options = {}) {
+        const storage = new InMemorySettingsStorage();
+        const initialSettings = _SettingsManager.migrateSettings(structuredClone(settings2));
+        storage.withLock("global", () => JSON.stringify(initialSettings, null, 2));
+        return _SettingsManager.fromStorage(storage, options);
+      }
+      static loadFromStorage(storage, scope, projectTrusted = true) {
+        if (scope === "project" && !projectTrusted) {
+          return {};
+        }
+        let content;
+        storage.withLock(scope, (current) => {
+          content = current;
+          return void 0;
+        });
+        if (!content) {
+          return {};
+        }
+        const settings2 = JSON.parse(stripBom(content));
+        return _SettingsManager.migrateSettings(settings2);
+      }
+      static tryLoadFromStorage(storage, scope, projectTrusted = true) {
+        try {
+          return { settings: _SettingsManager.loadFromStorage(storage, scope, projectTrusted), error: null };
+        } catch (error) {
+          return { settings: {}, error };
+        }
+      }
+      /** Migrate old settings format to new format */
+      static migrateSettings(settings2) {
+        if ("queueMode" in settings2 && !("steeringMode" in settings2)) {
+          settings2.steeringMode = settings2.queueMode;
+          delete settings2.queueMode;
+        }
+        if (!("transport" in settings2) && typeof settings2.websockets === "boolean") {
+          settings2.transport = settings2.websockets ? "websocket" : "sse";
+          delete settings2.websockets;
+        }
+        if (typeof settings2.showCacheMissNotices === "boolean") {
+          const shown = settings2.showCacheMissNotices;
+          const notices = typeof settings2.notices === "object" && settings2.notices !== null ? settings2.notices : {};
+          settings2.notices = {
+            cacheMisses: shown,
+            cacheWarming: shown,
+            compactionCosts: shown,
+            reasoningDrops: shown,
+            ...notices
+          };
+        }
+        delete settings2.showCacheMissNotices;
+        if ("skills" in settings2 && typeof settings2.skills === "object" && settings2.skills !== null && !Array.isArray(settings2.skills)) {
+          const skillsSettings = settings2.skills;
+          if (skillsSettings.enableSkillCommands !== void 0 && settings2.enableSkillCommands === void 0) {
+            settings2.enableSkillCommands = skillsSettings.enableSkillCommands;
+          }
+          if (Array.isArray(skillsSettings.customDirectories) && skillsSettings.customDirectories.length > 0) {
+            settings2.skills = skillsSettings.customDirectories;
+          } else {
+            delete settings2.skills;
+          }
+        }
+        if ("retry" in settings2 && typeof settings2.retry === "object" && settings2.retry !== null && !Array.isArray(settings2.retry)) {
+          const retrySettings = settings2.retry;
+          const providerSettings = typeof retrySettings.provider === "object" && retrySettings.provider !== null ? retrySettings.provider : void 0;
+          if (typeof retrySettings.maxDelayMs === "number" && (providerSettings?.maxRetryDelayMs === void 0 || providerSettings?.maxRetryDelayMs === null)) {
+            retrySettings.provider = {
+              ...providerSettings ?? {},
+              maxRetryDelayMs: retrySettings.maxDelayMs
+            };
+          }
+          delete retrySettings.maxDelayMs;
+        }
+        return settings2;
+      }
+      /** A copy of the effective settings: global and project settings merged, with overrides. */
+      getSettings() {
+        return structuredClone(this.settings);
+      }
+      getGlobalSettings() {
+        return structuredClone(this.globalSettings);
+      }
+      getProjectSettings() {
+        return structuredClone(this.projectSettings);
+      }
+      isProjectTrusted() {
+        return this.projectTrusted;
+      }
+      setProjectTrusted(trusted) {
+        if (this.projectTrusted === trusted) {
+          return;
+        }
+        this.projectTrusted = trusted;
+        this.modifiedProjectFields.clear();
+        this.modifiedProjectNestedFields.clear();
+        if (!trusted) {
+          this.projectSettings = {};
+          this.projectSettingsLoadError = null;
+          this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
+          return;
+        }
+        const projectLoad = _SettingsManager.tryLoadFromStorage(this.storage, "project", trusted);
+        this.projectSettings = projectLoad.settings;
+        this.projectSettingsLoadError = projectLoad.error;
+        if (projectLoad.error) {
+          this.recordError("project", projectLoad.error);
+        }
+        this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
+      }
+      async reload() {
+        await this.writeQueue;
+        const globalLoad = _SettingsManager.tryLoadFromStorage(this.storage, "global");
+        if (!globalLoad.error) {
+          this.globalSettings = globalLoad.settings;
+          this.globalSettingsLoadError = null;
+        } else {
+          this.globalSettingsLoadError = globalLoad.error;
+          this.recordError("global", globalLoad.error);
+        }
+        this.modifiedFields.clear();
+        this.modifiedNestedFields.clear();
+        this.modifiedProjectFields.clear();
+        this.modifiedProjectNestedFields.clear();
+        const projectLoad = _SettingsManager.tryLoadFromStorage(this.storage, "project", this.projectTrusted);
+        if (!projectLoad.error) {
+          this.projectSettings = projectLoad.settings;
+          this.projectSettingsLoadError = null;
+        } else {
+          this.projectSettingsLoadError = projectLoad.error;
+          this.recordError("project", projectLoad.error);
+        }
+        this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
+      }
+      /** Apply additional overrides on top of current settings */
+      applyOverrides(overrides) {
+        this.settings = deepMergeSettings(this.settings, overrides);
+      }
+      /** Mark a global field as modified during this session */
+      markModified(field2, nestedKey) {
+        this.modifiedFields.add(field2);
+        if (nestedKey) {
+          if (!this.modifiedNestedFields.has(field2)) {
+            this.modifiedNestedFields.set(field2, /* @__PURE__ */ new Set());
+          }
+          this.modifiedNestedFields.get(field2).add(nestedKey);
+        }
+      }
+      /** Mark a project field as modified during this session */
+      markProjectModified(field2, nestedKey) {
+        this.modifiedProjectFields.add(field2);
+        if (nestedKey) {
+          if (!this.modifiedProjectNestedFields.has(field2)) {
+            this.modifiedProjectNestedFields.set(field2, /* @__PURE__ */ new Set());
+          }
+          this.modifiedProjectNestedFields.get(field2).add(nestedKey);
+        }
+      }
+      assertProjectTrustedForWrite() {
+        if (!this.projectTrusted) {
+          throw new Error("Project is not trusted; refusing to write project settings");
+        }
+      }
+      recordError(scope, error) {
+        this.errors.push(toSettingsError(scope, error, this.settingsPaths[scope]));
+      }
+      clearModifiedScope(scope) {
+        if (scope === "global") {
+          this.modifiedFields.clear();
+          this.modifiedNestedFields.clear();
+          return;
+        }
+        this.modifiedProjectFields.clear();
+        this.modifiedProjectNestedFields.clear();
+      }
+      enqueueWrite(scope, task) {
+        this.writeQueue = this.writeQueue.then(() => {
+          if (scope === "project") {
+            this.assertProjectTrustedForWrite();
+          }
+          task();
+          this.clearModifiedScope(scope);
+        }).catch((error) => {
+          this.recordError(scope, error);
+        });
+      }
+      cloneModifiedNestedFields(source) {
+        const snapshot = /* @__PURE__ */ new Map();
+        for (const [key, value] of source.entries()) {
+          snapshot.set(key, new Set(value));
+        }
+        return snapshot;
+      }
+      persistScopedSettings(scope, snapshotSettings, modifiedFields, modifiedNestedFields) {
+        this.storage.withLock(scope, (current) => {
+          const currentFileSettings = current ? _SettingsManager.migrateSettings(JSON.parse(stripBom(current))) : {};
+          const mergedSettings = { ...currentFileSettings };
+          for (const field2 of modifiedFields) {
+            const value = snapshotSettings[field2];
+            if (modifiedNestedFields.has(field2) && typeof value === "object" && value !== null) {
+              const nestedModified = modifiedNestedFields.get(field2);
+              const baseNested = currentFileSettings[field2] ?? {};
+              const inMemoryNested = value;
+              const mergedNested = { ...baseNested };
+              for (const nestedKey of nestedModified) {
+                mergedNested[nestedKey] = inMemoryNested[nestedKey];
+              }
+              mergedSettings[field2] = mergedNested;
+            } else {
+              mergedSettings[field2] = value;
+            }
+          }
+          return JSON.stringify(mergedSettings, null, 2);
+        });
+      }
+      save() {
+        this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
+        if (this.globalSettingsLoadError) {
+          return;
+        }
+        const snapshotGlobalSettings = structuredClone(this.globalSettings);
+        const modifiedFields = new Set(this.modifiedFields);
+        const modifiedNestedFields = this.cloneModifiedNestedFields(this.modifiedNestedFields);
+        this.enqueueWrite("global", () => {
+          this.persistScopedSettings("global", snapshotGlobalSettings, modifiedFields, modifiedNestedFields);
+        });
+      }
+      saveProjectSettings(settings2) {
+        this.assertProjectTrustedForWrite();
+        this.projectSettings = structuredClone(settings2);
+        this.settings = deepMergeSettings(this.globalSettings, this.projectSettings);
+        if (this.projectSettingsLoadError) {
+          return;
+        }
+        const snapshotProjectSettings = structuredClone(this.projectSettings);
+        const modifiedFields = new Set(this.modifiedProjectFields);
+        const modifiedNestedFields = this.cloneModifiedNestedFields(this.modifiedProjectNestedFields);
+        this.enqueueWrite("project", () => {
+          this.persistScopedSettings("project", snapshotProjectSettings, modifiedFields, modifiedNestedFields);
+        });
+      }
+      updateProjectSettings(field2, update2) {
+        this.assertProjectTrustedForWrite();
+        const projectSettings = structuredClone(this.projectSettings);
+        update2(projectSettings);
+        this.markProjectModified(field2);
+        this.saveProjectSettings(projectSettings);
+      }
+      async flush() {
+        await this.writeQueue;
+      }
+      drainErrors() {
+        const drained = [...this.errors];
+        this.errors = [];
+        return drained;
+      }
+      getLastChangelogVersion() {
+        return this.settings.lastChangelogVersion;
+      }
+      setLastChangelogVersion(version2) {
+        this.globalSettings.lastChangelogVersion = version2;
+        this.markModified("lastChangelogVersion");
+        this.save();
+      }
+      getExtensionChangelogVersion(key) {
+        return this.settings.extensionChangelogVersions?.[key];
+      }
+      setExtensionChangelogVersion(key, version2) {
+        this.globalSettings.extensionChangelogVersions = {
+          ...this.globalSettings.extensionChangelogVersions ?? {},
+          [key]: version2
+        };
+        this.markModified("extensionChangelogVersions", key);
+        this.save();
+      }
+      getSessionDir() {
+        const sessionDir = this.settings.sessionDir;
+        return sessionDir ? normalizePath(sessionDir) : sessionDir;
+      }
+      getDefaultProvider() {
+        return this.settings.defaultProvider;
+      }
+      getDefaultModel() {
+        return this.settings.defaultModel;
+      }
+      setDefaultProvider(provider2) {
+        this.globalSettings.defaultProvider = provider2;
+        this.markModified("defaultProvider");
+        this.save();
+      }
+      setDefaultModel(modelId) {
+        this.globalSettings.defaultModel = modelId;
+        this.markModified("defaultModel");
+        this.save();
+      }
+      setDefaultModelAndProvider(provider2, modelId) {
+        this.globalSettings.defaultProvider = provider2;
+        this.globalSettings.defaultModel = modelId;
+        this.markModified("defaultProvider");
+        this.markModified("defaultModel");
+        this.save();
+      }
+      getSteeringMode() {
+        return this.settings.steeringMode || SETTINGS_DEFAULTS.steeringMode;
+      }
+      setSteeringMode(mode) {
+        this.globalSettings.steeringMode = mode;
+        this.markModified("steeringMode");
+        this.save();
+      }
+      getFollowUpMode() {
+        return this.settings.followUpMode || SETTINGS_DEFAULTS.followUpMode;
+      }
+      setFollowUpMode(mode) {
+        this.globalSettings.followUpMode = mode;
+        this.markModified("followUpMode");
+        this.save();
+      }
+      getThemeSetting() {
+        const value = this.settings.theme;
+        if (typeof value === "string")
+          return value;
+        return void 0;
+      }
+      getTheme() {
+        const theme2 = this.getThemeSetting();
+        return theme2?.includes("/") ? void 0 : theme2;
+      }
+      setTheme(theme2) {
+        this.globalSettings.theme = theme2;
+        this.markModified("theme");
+        this.save();
+      }
+      getDefaultThinkingLevel() {
+        return this.settings.defaultThinkingLevel;
+      }
+      setDefaultThinkingLevel(level) {
+        this.globalSettings.defaultThinkingLevel = level;
+        this.markModified("defaultThinkingLevel");
+        this.save();
+      }
+      getModelThinkingLevel(provider2, modelId) {
+        return this.settings.modelThinkingLevels?.[`${provider2}/${modelId}`];
+      }
+      getAllModelThinkingLevels() {
+        return { ...this.settings.modelThinkingLevels ?? {} };
+      }
+      setModelThinkingLevel(provider2, modelId, level) {
+        if (!this.globalSettings.modelThinkingLevels) {
+          this.globalSettings.modelThinkingLevels = {};
+        }
+        this.globalSettings.modelThinkingLevels[`${provider2}/${modelId}`] = level;
+        this.markModified("modelThinkingLevels");
+        this.save();
+      }
+      removeModelThinkingLevel(provider2, modelId) {
+        if (!this.globalSettings.modelThinkingLevels)
+          return;
+        delete this.globalSettings.modelThinkingLevels[`${provider2}/${modelId}`];
+        if (Object.keys(this.globalSettings.modelThinkingLevels).length === 0) {
+          delete this.globalSettings.modelThinkingLevels;
+        }
+        this.markModified("modelThinkingLevels");
+        this.save();
+      }
+      getTransport() {
+        return this.settings.transport ?? SETTINGS_DEFAULTS.transport;
+      }
+      setTransport(transport3) {
+        this.globalSettings.transport = transport3;
+        this.markModified("transport");
+        this.save();
+      }
+      getSessionShareDestination() {
+        const destination = this.settings.sessionShareDestination;
+        return destination === "gist" || destination === "radius" ? destination : SETTINGS_DEFAULTS.sessionShareDestination;
+      }
+      setSessionShareDestination(destination) {
+        this.globalSettings.sessionShareDestination = destination;
+        this.markModified("sessionShareDestination");
+        this.save();
+      }
+      getCompactionEnabled() {
+        return this.settings.compaction?.enabled ?? SETTINGS_DEFAULTS.compaction.enabled;
+      }
+      setCompactionEnabled(enabled) {
+        if (!this.globalSettings.compaction) {
+          this.globalSettings.compaction = {};
+        }
+        this.globalSettings.compaction.enabled = enabled;
+        this.markModified("compaction", "enabled");
+        this.save();
+      }
+      getCompactionTokenSetting(field2, model2) {
+        const compaction = this.settings.compaction;
+        const ordinary = compaction?.[field2];
+        if (ordinary !== void 0 && (typeof ordinary !== "number" || !Number.isSafeInteger(ordinary) || ordinary < 0)) {
+          throw new Error(`Invalid compaction.${field2} setting: ${String(ordinary)}. Expected a non-negative safe integer.`);
+        }
+        const modelKey = model2 ? `${model2.provider}/${model2.id}` : void 0;
+        const entry = modelKey !== void 0 ? compaction?.modelOverrides?.[modelKey] : void 0;
+        if (entry !== void 0 && !isMergeableObject(entry)) {
+          throw new Error(`Invalid compaction.modelOverrides["${modelKey}"] setting: ${String(entry)}. Expected an object.`);
+        }
+        const override = entry?.[field2];
+        if (override !== void 0 && (typeof override !== "number" || !Number.isSafeInteger(override) || override < 0)) {
+          throw new Error(`Invalid compaction.modelOverrides["${modelKey}"].${field2} setting: ${String(override)}. Expected a non-negative safe integer.`);
+        }
+        return override ?? ordinary ?? DEFAULT_COMPACTION_TOKEN_SETTINGS[field2];
+      }
+      getCompactionReserveTokens(model2) {
+        return this.getCompactionTokenSetting("reserveTokens", model2);
+      }
+      getCompactionKeepRecentTokens(model2) {
+        return this.getCompactionTokenSetting("keepRecentTokens", model2);
+      }
+      /** Resolve each token setting through model override, ordinary setting, then built-in default. */
+      getCompactionSettings(model2) {
+        return {
+          enabled: this.getCompactionEnabled(),
+          reserveTokens: this.getCompactionReserveTokens(model2),
+          keepRecentTokens: this.getCompactionKeepRecentTokens(model2)
+        };
+      }
+      getBranchSummarySettings() {
+        return {
+          reserveTokens: this.settings.branchSummary?.reserveTokens ?? SETTINGS_DEFAULTS.branchSummary.reserveTokens,
+          skipPrompt: this.settings.branchSummary?.skipPrompt ?? SETTINGS_DEFAULTS.branchSummary.skipPrompt
+        };
+      }
+      getBranchSummarySkipPrompt() {
+        return this.settings.branchSummary?.skipPrompt ?? SETTINGS_DEFAULTS.branchSummary.skipPrompt;
+      }
+      getRetryEnabled() {
+        return this.settings.retry?.enabled ?? SETTINGS_DEFAULTS.retry.enabled;
+      }
+      setRetryEnabled(enabled) {
+        if (!this.globalSettings.retry) {
+          this.globalSettings.retry = {};
+        }
+        this.globalSettings.retry.enabled = enabled;
+        this.markModified("retry", "enabled");
+        this.save();
+      }
+      getRetrySettings() {
+        return {
+          enabled: this.getRetryEnabled(),
+          maxRetries: this.settings.retry?.maxRetries ?? SETTINGS_DEFAULTS.retry.maxRetries,
+          baseDelayMs: this.settings.retry?.baseDelayMs ?? SETTINGS_DEFAULTS.retry.baseDelayMs,
+          maxAgentDelayMs: this.settings.retry?.maxAgentDelayMs ?? SETTINGS_DEFAULTS.retry.maxAgentDelayMs
+        };
+      }
+      getHttpIdleTimeoutMs() {
+        return parseTimeoutSetting(this.settings.httpIdleTimeoutMs, "httpIdleTimeoutMs") ?? DEFAULT_HTTP_IDLE_TIMEOUT_MS;
+      }
+      setHttpIdleTimeoutMs(timeoutMs) {
+        if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+          throw new Error(`Invalid httpIdleTimeoutMs setting: ${String(timeoutMs)}`);
+        }
+        this.globalSettings.httpIdleTimeoutMs = Math.floor(timeoutMs);
+        this.markModified("httpIdleTimeoutMs");
+        this.save();
+      }
+      /** Read from global settings only because warming costs money. */
+      getCacheWarmingMode() {
+        const mode = this.globalSettings.cacheWarming;
+        return mode !== void 0 && CACHE_WARMING_MODES.includes(mode) ? mode : SETTINGS_DEFAULTS.cacheWarming;
+      }
+      setCacheWarmingMode(mode) {
+        this.globalSettings.cacheWarming = mode;
+        this.markModified("cacheWarming");
+        this.save();
+      }
+      getProviderRetrySettings() {
+        return {
+          timeoutMs: this.settings.retry?.provider?.timeoutMs,
+          maxRetries: this.settings.retry?.provider?.maxRetries,
+          maxRetryDelayMs: this.settings.retry?.provider?.maxRetryDelayMs ?? SETTINGS_DEFAULTS.retry.provider.maxRetryDelayMs
+        };
+      }
+      getWebSocketConnectTimeoutMs() {
+        return parseTimeoutSetting(this.settings.websocketConnectTimeoutMs, "websocketConnectTimeoutMs");
+      }
+      getHideThinkingBlock() {
+        return this.settings.hideThinkingBlock ?? SETTINGS_DEFAULTS.hideThinkingBlock;
+      }
+      getExternalEditorCommand() {
+        const configuredEditor = this.settings.externalEditor;
+        if (typeof configuredEditor === "string" && configuredEditor.trim() !== "") {
+          return configuredEditor;
+        }
+        const environmentEditor = process.env.VISUAL || process.env.EDITOR;
+        if (environmentEditor) {
+          return environmentEditor;
+        }
+        return process.platform === "win32" ? "notepad" : "nano";
+      }
+      setHideThinkingBlock(hide) {
+        this.globalSettings.hideThinkingBlock = hide;
+        this.markModified("hideThinkingBlock");
+        this.save();
+      }
+      getShellPath() {
+        const shellPath = this.settings.shellPath;
+        return shellPath ? normalizePath(shellPath) : shellPath;
+      }
+      setShellPath(path17) {
+        this.globalSettings.shellPath = path17;
+        this.markModified("shellPath");
+        this.save();
+      }
+      getQuietStartup() {
+        const value = this.settings.quietStartup;
+        return value === true || value === "header" ? value : SETTINGS_DEFAULTS.quietStartup;
+      }
+      setQuietStartup(quiet) {
+        this.globalSettings.quietStartup = quiet;
+        this.markModified("quietStartup");
+        this.save();
+      }
+      getDefaultProjectTrust() {
+        const value = this.globalSettings.defaultProjectTrust;
+        return value === "always" || value === "never" ? value : SETTINGS_DEFAULTS.defaultProjectTrust;
+      }
+      setDefaultProjectTrust(defaultProjectTrust) {
+        this.globalSettings.defaultProjectTrust = defaultProjectTrust;
+        this.markModified("defaultProjectTrust");
+        this.save();
+      }
+      getShellCommandPrefix() {
+        return this.settings.shellCommandPrefix;
+      }
+      setShellCommandPrefix(prefix) {
+        this.globalSettings.shellCommandPrefix = prefix;
+        this.markModified("shellCommandPrefix");
+        this.save();
+      }
+      getNpmCommand() {
+        return this.settings.npmCommand ? [...this.settings.npmCommand] : void 0;
+      }
+      setNpmCommand(command) {
+        this.globalSettings.npmCommand = command ? [...command] : void 0;
+        this.markModified("npmCommand");
+        this.save();
+      }
+      getCollapseChangelog() {
+        return this.settings.collapseChangelog ?? SETTINGS_DEFAULTS.collapseChangelog;
+      }
+      setCollapseChangelog(collapse) {
+        this.globalSettings.collapseChangelog = collapse;
+        this.markModified("collapseChangelog");
+        this.save();
+      }
+      getEnableAnalytics() {
+        return this.settings.enableAnalytics ?? SETTINGS_DEFAULTS.enableAnalytics;
+      }
+      getTrackingId() {
+        return this.settings.trackingId;
+      }
+      /** Set the analytics opt-in preference; generates a tracking identifier on first opt-in */
+      setEnableAnalytics(enabled) {
+        this.globalSettings.enableAnalytics = enabled;
+        this.markModified("enableAnalytics");
+        if (enabled && !this.globalSettings.trackingId) {
+          this.globalSettings.trackingId = randomUUID();
+          this.markModified("trackingId");
+        }
+        this.save();
+      }
+      /**
+       * Stable ID of this installation, e.g. sent to OpenAI as its agent host ID.
+       * Created on first use. Project settings are ignored so a committed project
+       * settings file cannot give every clone the same ID.
+       */
+      getOrCreateDeviceId() {
+        if (!this.globalSettings.deviceId) {
+          this.globalSettings.deviceId = randomUUID();
+          this.markModified("deviceId");
+          this.save();
+        }
+        return this.globalSettings.deviceId;
+      }
+      getPackages() {
+        return [...this.settings.packages ?? []];
+      }
+      setPackages(packages) {
+        this.globalSettings.packages = packages;
+        this.markModified("packages");
+        this.save();
+      }
+      setProjectPackages(packages) {
+        this.updateProjectSettings("packages", (settings2) => {
+          settings2.packages = packages;
+        });
+      }
+      getExtensionPaths() {
+        return [...this.settings.extensions ?? []];
+      }
+      setExtensionPaths(paths) {
+        this.globalSettings.extensions = paths;
+        this.markModified("extensions");
+        this.save();
+      }
+      setProjectExtensionPaths(paths) {
+        this.updateProjectSettings("extensions", (settings2) => {
+          settings2.extensions = paths;
+        });
+      }
+      getSkillPaths() {
+        return [...this.settings.skills ?? []];
+      }
+      setSkillPaths(paths) {
+        this.globalSettings.skills = paths;
+        this.markModified("skills");
+        this.save();
+      }
+      setProjectSkillPaths(paths) {
+        this.updateProjectSettings("skills", (settings2) => {
+          settings2.skills = paths;
+        });
+      }
+      getPromptTemplatePaths() {
+        return [...this.settings.prompts ?? []];
+      }
+      setPromptTemplatePaths(paths) {
+        this.globalSettings.prompts = paths;
+        this.markModified("prompts");
+        this.save();
+      }
+      setProjectPromptTemplatePaths(paths) {
+        this.updateProjectSettings("prompts", (settings2) => {
+          settings2.prompts = paths;
+        });
+      }
+      getThemePaths() {
+        return [...this.settings.themes ?? []];
+      }
+      setThemePaths(paths) {
+        this.globalSettings.themes = paths;
+        this.markModified("themes");
+        this.save();
+      }
+      setProjectThemePaths(paths) {
+        this.updateProjectSettings("themes", (settings2) => {
+          settings2.themes = paths;
+        });
+      }
+      getEnableSkillCommands() {
+        return this.settings.enableSkillCommands ?? SETTINGS_DEFAULTS.enableSkillCommands;
+      }
+      setEnableSkillCommands(enabled) {
+        this.globalSettings.enableSkillCommands = enabled;
+        this.markModified("enableSkillCommands");
+        this.save();
+      }
+      getThinkingBudgets() {
+        return this.settings.thinkingBudgets;
+      }
+      getTerminalCapabilityOverrides() {
+        const terminal = this.settings.terminal;
+        const images = terminal?.images;
+        return {
+          ...images === "kitty" || images === "iterm2" ? { images } : images === false ? { images: null } : {},
+          ...typeof terminal?.trueColor === "boolean" ? { trueColor: terminal.trueColor } : {},
+          ...typeof terminal?.hyperlinks === "boolean" ? { hyperlinks: terminal.hyperlinks } : {}
+        };
+      }
+      getShowImages() {
+        return this.settings.terminal?.showImages ?? SETTINGS_DEFAULTS.terminal.showImages;
+      }
+      setShowImages(show2) {
+        if (!this.globalSettings.terminal) {
+          this.globalSettings.terminal = {};
+        }
+        this.globalSettings.terminal.showImages = show2;
+        this.markModified("terminal", "showImages");
+        this.save();
+      }
+      getImageWidthCells() {
+        const width = this.settings.terminal?.imageWidthCells;
+        if (typeof width !== "number" || !Number.isFinite(width)) {
+          return SETTINGS_DEFAULTS.terminal.imageWidthCells;
+        }
+        return Math.max(1, Math.floor(width));
+      }
+      setImageWidthCells(width) {
+        if (!this.globalSettings.terminal) {
+          this.globalSettings.terminal = {};
+        }
+        this.globalSettings.terminal.imageWidthCells = Math.max(1, Math.floor(width));
+        this.markModified("terminal", "imageWidthCells");
+        this.save();
+      }
+      getClearOnShrink() {
+        if (this.settings.terminal?.clearOnShrink !== void 0) {
+          return this.settings.terminal.clearOnShrink;
+        }
+        if (process.env.PI_CLEAR_ON_SHRINK === "1")
+          return true;
+        return SETTINGS_DEFAULTS.terminal.clearOnShrink;
+      }
+      setClearOnShrink(enabled) {
+        if (!this.globalSettings.terminal) {
+          this.globalSettings.terminal = {};
+        }
+        this.globalSettings.terminal.clearOnShrink = enabled;
+        this.markModified("terminal", "clearOnShrink");
+        this.save();
+      }
+      getShowTerminalProgress() {
+        return this.settings.terminal?.showTerminalProgress ?? SETTINGS_DEFAULTS.terminal.showTerminalProgress;
+      }
+      setShowTerminalProgress(enabled) {
+        if (!this.globalSettings.terminal) {
+          this.globalSettings.terminal = {};
+        }
+        this.globalSettings.terminal.showTerminalProgress = enabled;
+        this.markModified("terminal", "showTerminalProgress");
+        this.save();
+      }
+      getTuiMode() {
+        return this.settings.tuiMode === "regular" ? "regular" : SETTINGS_DEFAULTS.tuiMode;
+      }
+      setTuiMode(mode) {
+        this.globalSettings.tuiMode = mode;
+        this.markModified("tuiMode");
+        this.save();
+      }
+      getFullscreenExitOutput() {
+        return this.settings.fullscreenExitOutput === "resume-hint" ? "resume-hint" : SETTINGS_DEFAULTS.fullscreenExitOutput;
+      }
+      setFullscreenExitOutput(output) {
+        this.globalSettings.fullscreenExitOutput = output;
+        this.markModified("fullscreenExitOutput");
+        this.save();
+      }
+      getFullscreenScrollbar() {
+        const mode = this.settings.fullscreenScrollbar;
+        return mode === "always" || mode === "hidden" ? mode : SETTINGS_DEFAULTS.fullscreenScrollbar;
+      }
+      setFullscreenScrollbar(mode) {
+        this.globalSettings.fullscreenScrollbar = mode;
+        this.markModified("fullscreenScrollbar");
+        this.save();
+      }
+      getFullscreenCopyOnSelect() {
+        return this.settings.fullscreenCopyOnSelect ?? SETTINGS_DEFAULTS.fullscreenCopyOnSelect;
+      }
+      setFullscreenCopyOnSelect(enabled) {
+        this.globalSettings.fullscreenCopyOnSelect = enabled;
+        this.markModified("fullscreenCopyOnSelect");
+        this.save();
+      }
+      getFullscreenWheelScrollLines() {
+        const lines = this.settings.fullscreenWheelScrollLines;
+        return typeof lines === "number" && Number.isFinite(lines) ? Math.max(1, Math.min(100, Math.floor(lines))) : SETTINGS_DEFAULTS.fullscreenWheelScrollLines;
+      }
+      setFullscreenWheelScrollLines(lines) {
+        this.globalSettings.fullscreenWheelScrollLines = lines === "auto" ? lines : Math.max(1, Math.min(100, Math.floor(lines)));
+        this.markModified("fullscreenWheelScrollLines");
+        this.save();
+      }
+      getImageAutoResize() {
+        return this.settings.images?.autoResize ?? SETTINGS_DEFAULTS.images.autoResize;
+      }
+      setImageAutoResize(enabled) {
+        if (!this.globalSettings.images) {
+          this.globalSettings.images = {};
+        }
+        this.globalSettings.images.autoResize = enabled;
+        this.markModified("images", "autoResize");
+        this.save();
+      }
+      getBlockImages() {
+        return this.settings.images?.blockImages ?? SETTINGS_DEFAULTS.images.blockImages;
+      }
+      setBlockImages(blocked) {
+        if (!this.globalSettings.images) {
+          this.globalSettings.images = {};
+        }
+        this.globalSettings.images.blockImages = blocked;
+        this.markModified("images", "blockImages");
+        this.save();
+      }
+      getEnabledModels() {
+        return this.settings.enabledModels;
+      }
+      /** The resolved `defaultTools` selection, or undefined when no settings layer sets it. */
+      getDefaultTools() {
+        const tools = this.settings.defaultTools;
+        if (tools === void 0)
+          return void 0;
+        return resolveDefaultTools(Array.isArray(tools) ? tools.filter((tool) => typeof tool === "string") : []);
+      }
+      setEnabledModels(patterns) {
+        this.globalSettings.enabledModels = patterns;
+        this.markModified("enabledModels");
+        this.save();
+      }
+      getDoubleEscapeAction() {
+        return this.settings.doubleEscapeAction ?? SETTINGS_DEFAULTS.doubleEscapeAction;
+      }
+      setDoubleEscapeAction(action) {
+        this.globalSettings.doubleEscapeAction = action;
+        this.markModified("doubleEscapeAction");
+        this.save();
+      }
+      getTreeFilterMode() {
+        const mode = this.settings.treeFilterMode;
+        const valid3 = ["default", "no-tools", "user-only", "labeled-only", "all"];
+        return mode && valid3.includes(mode) ? mode : SETTINGS_DEFAULTS.treeFilterMode;
+      }
+      setTreeFilterMode(mode) {
+        this.globalSettings.treeFilterMode = mode;
+        this.markModified("treeFilterMode");
+        this.save();
+      }
+      getShowHardwareCursor() {
+        return this.settings.showHardwareCursor ?? process.env.PI_HARDWARE_CURSOR === "1";
+      }
+      setShowHardwareCursor(enabled) {
+        this.globalSettings.showHardwareCursor = enabled;
+        this.markModified("showHardwareCursor");
+        this.save();
+      }
+      getEditorPaddingX() {
+        return this.settings.editorPaddingX ?? SETTINGS_DEFAULTS.editorPaddingX;
+      }
+      setEditorPaddingX(padding) {
+        this.globalSettings.editorPaddingX = Math.max(0, Math.min(3, Math.floor(padding)));
+        this.markModified("editorPaddingX");
+        this.save();
+      }
+      getOutputPad() {
+        return this.settings.outputPad === 0 ? 0 : SETTINGS_DEFAULTS.outputPad;
+      }
+      setOutputPad(padding) {
+        this.globalSettings.outputPad = padding;
+        this.markModified("outputPad");
+        this.save();
+      }
+      getAutocompleteMaxVisible() {
+        return this.settings.autocompleteMaxVisible ?? SETTINGS_DEFAULTS.autocompleteMaxVisible;
+      }
+      setAutocompleteMaxVisible(maxVisible) {
+        this.globalSettings.autocompleteMaxVisible = Math.max(3, Math.min(20, Math.floor(maxVisible)));
+        this.markModified("autocompleteMaxVisible");
+        this.save();
+      }
+      getCodeBlockIndent() {
+        return this.settings.markdown?.codeBlockIndent ?? SETTINGS_DEFAULTS.markdown.codeBlockIndent;
+      }
+      getMermaidRenderingMode() {
+        const mode = this.settings.markdown?.mermaid;
+        return mode === "off" || mode === "final" ? mode : SETTINGS_DEFAULTS.markdown.mermaid;
+      }
+      setMermaidRenderingMode(mode) {
+        this.globalSettings.markdown ??= {};
+        this.globalSettings.markdown.mermaid = mode;
+        this.markModified("markdown", "mermaid");
+        this.save();
+      }
+      getWarnings() {
+        return { ...this.settings.warnings ?? {} };
+      }
+      setWarnings(warnings) {
+        this.globalSettings.warnings = { ...warnings };
+        this.markModified("warnings");
+        this.save();
+      }
+      /** Which transcript notices to show, with defaults filled in. */
+      getNotices() {
+        return { ...SETTINGS_DEFAULTS.notices, ...this.settings.notices };
+      }
+      /** Show or hide one transcript notice. Writes only that key, so the other notices keep following their defaults. */
+      setNotice(key, shown) {
+        this.globalSettings.notices = { ...this.globalSettings.notices, [key]: shown };
+        this.markModified("notices", key);
+        this.save();
+      }
     };
   }
 });
@@ -34076,9 +35179,9 @@ function lazyStream(model2, setup, observer, signal) {
     observer?.onResult?.(result);
   };
   setup().then((inner) => forwardStream(outer, inner, observer, observeResult)).catch((error) => {
-    const reason = signal?.aborted ? "aborted" : "error";
-    const message = createSetupErrorMessage(model2, error, startedAt, reason);
-    const event = { type: "error", reason, error: message };
+    const reason2 = signal?.aborted ? "aborted" : "error";
+    const message = createSetupErrorMessage(model2, error, startedAt, reason2);
+    const event = { type: "error", reason: reason2, error: message };
     outer.push(event);
     observer?.onEvent?.(event);
     outer.end(message);
@@ -35784,8 +36887,8 @@ function getBunSandboxEnvValue(name) {
   if (procEnvCache === null) {
     procEnvCache = /* @__PURE__ */ new Map();
     try {
-      const { readFileSync: readFileSync24 } = __require("node:fs");
-      const data = readFileSync24("/proc/self/environ", "utf-8");
+      const { readFileSync: readFileSync25 } = __require("node:fs");
+      const data = readFileSync25("/proc/self/environ", "utf-8");
       for (const entry of data.split("\0")) {
         const idx = entry.indexOf("=");
         if (idx > 0) {
@@ -42755,10 +43858,10 @@ async function setupSkills(ctx) {
   for (const skill of session.agent.skills) {
     try {
       const version2 = await client.beta.skills.versions.retrieve(skill.version, { skill_id: skill.skill_id });
-      let dirname25 = path.basename(version2.name.trim());
-      if (dirname25 === "" || dirname25 === "." || dirname25 === "..")
-        dirname25 = skill.skill_id;
-      const dest = path.resolve(skillsRoot, dirname25);
+      let dirname26 = path.basename(version2.name.trim());
+      if (dirname26 === "" || dirname26 === "." || dirname26 === "..")
+        dirname26 = skill.skill_id;
+      const dest = path.resolve(skillsRoot, dirname26);
       if (dest !== skillsRoot && !dest.startsWith(skillsRoot + path.sep)) {
         log.warn("skill name escapes the skills dir; skipping", {
           component: "agent-tool-context",
@@ -43130,10 +44233,10 @@ var init_file_store = __esm({
     O_NONBLOCK = C.O_NONBLOCK ?? 0;
     FileStoreError = /* @__PURE__ */ (() => {
       class FileStoreError2 extends Error {
-        constructor(reason, relPath) {
-          super(`path ${JSON.stringify(relPath)} ${reason}`);
+        constructor(reason2, relPath) {
+          super(`path ${JSON.stringify(relPath)} ${reason2}`);
           this.name = "FileStoreError";
-          this.reason = reason;
+          this.reason = reason2;
           this.relPath = relPath;
         }
       }
@@ -43753,8 +44856,8 @@ var init_memories = __esm({
           __classPrivateFieldGet(this, _SessionMemoryStores_log, "f").warn("memory flush failed", { memory_store_id: store.memoryStoreId, error: String(e2) });
         }
       }, _SessionMemoryStores_recover = /** Rebuild a destroyed folder from the server; sends no deletes, no uploads. */
-      async function _SessionMemoryStores_recover2(store, reason) {
-        __classPrivateFieldGet(this, _SessionMemoryStores_log, "f").warn(`${reason}; re-downloading the memory store folder instead of syncing`, {
+      async function _SessionMemoryStores_recover2(store, reason2) {
+        __classPrivateFieldGet(this, _SessionMemoryStores_log, "f").warn(`${reason2}; re-downloading the memory store folder instead of syncing`, {
           root: store.files.root().path,
           memory_store_id: store.memoryStoreId
         });
@@ -45224,8 +46327,8 @@ var init_worker = __esm({
         get signal() {
           return __classPrivateFieldGet(this, _Lease_ctrl, "f").signal;
         }
-        finish(reason) {
-          __classPrivateFieldSet(this, _Lease_endReason, __classPrivateFieldGet(this, _Lease_endReason, "f") ?? reason, "f");
+        finish(reason2) {
+          __classPrivateFieldSet(this, _Lease_endReason, __classPrivateFieldGet(this, _Lease_endReason, "f") ?? reason2, "f");
           __classPrivateFieldGet(this, _Lease_ctrl, "f").abort();
         }
         /** True once the item belongs to the queue or another worker. */
@@ -55846,8 +56949,8 @@ function convertTools(tools, isOAuthToken2, supportsEagerToolInputStreaming, sup
     };
   });
 }
-function mapStopReason(reason, stopDetails) {
-  switch (reason) {
+function mapStopReason(reason2, stopDetails) {
+  switch (reason2) {
     case "end_turn":
       return { stopReason: "stop" };
     case "max_tokens":
@@ -55867,7 +56970,7 @@ function mapStopReason(reason, stopDetails) {
     case "sensitive":
       return { stopReason: "error", errorMessage: "Provider stopped with: sensitive" };
     default:
-      throw new Error(`Unhandled stop reason: ${reason}`);
+      throw new Error(`Unhandled stop reason: ${reason2}`);
   }
 }
 var claudeCodeVersion, claudeCodeTools, ccToolLookup, toClaudeCodeName, fromClaudeCodeName, FINE_GRAINED_TOOL_STREAMING_BETA, INTERLEAVED_THINKING_BETA, SERVER_SIDE_FALLBACK_BETA, MID_CONVERSATION_OUTPUT_CONFIG_BETA, THINKING_BINDING_CONTROLS_BETA, INLINE_TOOLS_BETA, MESSAGE_THREADS_BETA, DEFERRED_TOOL_PLACEHOLDER, threadState, MAX_THREAD_STATE_ENTRIES, NEW_THREAD_ERRORS, PiAnthropic, federationClient, ANTHROPIC_MESSAGE_EVENTS, stream2, streamSimple, ANTHROPIC_STRICT_UNSUPPORTED_KEYWORDS, ANTHROPIC_STRICT_STRING_FORMATS, isAnthropicStrictUnsupportedKeyword;
@@ -61311,9 +62414,9 @@ function getBufferedLedgerChange(identity, graph, records, changes, node) {
   if (!current) {
     return void 0;
   }
-  const update = { node: current, ownerDelta: 0 };
-  changes.set(identity, update);
-  return update;
+  const update2 = { node: current, ownerDelta: 0 };
+  changes.set(identity, update2);
+  return update2;
 }
 function findBufferedLedgerAffectedOwners(entry, graph, records, changes, work) {
   const affected = /* @__PURE__ */ new Set([entry]);
@@ -61350,11 +62453,11 @@ function updateBufferedLedgerMembershipChanges(owner, next, graph, records, chan
       return false;
     }
     if (!next.has(identity)) {
-      const update = getBufferedLedgerChange(identity, graph, records, changes);
-      if (!update) {
+      const update2 = getBufferedLedgerChange(identity, graph, records, changes);
+      if (!update2) {
         return false;
       }
-      update.ownerDelta -= 1;
+      update2.ownerDelta -= 1;
     }
   }
   for (const identity of next) {
@@ -61363,11 +62466,11 @@ function updateBufferedLedgerMembershipChanges(owner, next, graph, records, chan
       return false;
     }
     if (!owner.identities.has(identity)) {
-      const update = getBufferedLedgerChange(identity, graph, records, changes);
-      if (!update) {
+      const update2 = getBufferedLedgerChange(identity, graph, records, changes);
+      if (!update2) {
         return false;
       }
-      update.ownerDelta += 1;
+      update2.ownerDelta += 1;
     }
   }
   return true;
@@ -61386,9 +62489,9 @@ function collectBufferedLedgerMemberships(entry, graph, affected, records, chang
 }
 function projectBufferedLedgerBytes(currentBytes, entry, graph, isNew, changes, records) {
   let projected = currentBytes - (isNew ? 0 : getBufferedLedgerEntryBytes(entry)) + getBufferedLedgerEntryBytes(graph);
-  for (const [identity, update] of changes) {
+  for (const [identity, update2] of changes) {
     const previous = records.get(identity);
-    const owners = (previous?.owners.size ?? 0) + update.ownerDelta;
+    const owners = (previous?.owners.size ?? 0) + update2.ownerDelta;
     if (owners < 0) {
       return void 0;
     }
@@ -61396,25 +62499,25 @@ function projectBufferedLedgerBytes(currentBytes, entry, graph, isNew, changes, 
       projected -= getBufferedLedgerNodeBytes(previous, previous.owners.size);
     }
     if (owners) {
-      projected += getBufferedLedgerNodeBytes(update.node, owners);
+      projected += getBufferedLedgerNodeBytes(update2.node, owners);
     }
   }
   return Number.isSafeInteger(projected) && projected >= 0 && projected <= MAX_BUFFERED_ITERATOR_BYTES ? projected : void 0;
 }
 function applyBufferedLedgerChanges(records, changes, memberships) {
-  for (const [identity, update] of changes) {
+  for (const [identity, update2] of changes) {
     const previous = records.get(identity);
-    const owners = (previous?.owners.size ?? 0) + update.ownerDelta;
+    const owners = (previous?.owners.size ?? 0) + update2.ownerDelta;
     if (!owners) {
       continue;
     }
     if (previous) {
-      previous.bytes = update.node.bytes;
-      previous.edges = update.node.edges;
+      previous.bytes = update2.node.bytes;
+      previous.edges = update2.node.edges;
     } else {
       records.set(identity, {
-        bytes: update.node.bytes,
-        edges: update.node.edges,
+        bytes: update2.node.bytes,
+        edges: update2.node.edges,
         owners: /* @__PURE__ */ new Set()
       });
     }
@@ -63479,7 +64582,7 @@ function ownSerializedParserObject(holder, key) {
   const { value } = descriptor;
   return typeof value === "object" && value !== null ? value : void 0;
 }
-function observeSerializedChatCompletionParserParams(body, initial, update) {
+function observeSerializedChatCompletionParserParams(body, initial, update2) {
   const originalToolOwners = /* @__PURE__ */ new WeakMap();
   const originalSchemaSignatures = /* @__PURE__ */ new WeakMap();
   if (body.tools) {
@@ -63613,7 +64716,7 @@ function observeSerializedChatCompletionParserParams(body, initial, update) {
       } else {
         delete snapshot.response_format;
       }
-      update(snapshot);
+      update2(snapshot);
       root = void 0;
       tools = void 0;
       responseFormat = void 0;
@@ -71646,10 +72749,10 @@ var init_agent_turn_result_error = __esm({
   "node_modules/openai/lib/beta/agents/agent-turn-result-error.mjs"() {
     init_error3();
     AgentTurnResultError = class extends OpenAIError {
-      constructor(reason, session_id, turn, messages, required_actions = [], cause) {
-        super(`Could not collect the agent turn result: ${reason}`);
+      constructor(reason2, session_id, turn, messages, required_actions = [], cause) {
+        super(`Could not collect the agent turn result: ${reason2}`);
         this.name = "AgentTurnResultError";
-        this.reason = reason;
+        this.reason = reason2;
         this.session_id = session_id;
         this.turn = turn;
         this.messages = messages;
@@ -71707,8 +72810,8 @@ var init_agent_turn_result_collector = __esm({
         }
         __classPrivateFieldGet2(this, _AgentTurnResultCollector_instances, "m", _AgentTurnResultCollector_acceptTurn).call(this, event);
       }
-      error(reason, cause) {
-        return new AgentTurnResultError(reason, __classPrivateFieldGet2(this, _AgentTurnResultCollector_sessionID, "f"), __classPrivateFieldGet2(this, _AgentTurnResultCollector_turn, "f"), __classPrivateFieldGet2(this, _AgentTurnResultCollector_instances, "m", _AgentTurnResultCollector_finalMessages).call(this), __classPrivateFieldGet2(this, _AgentTurnResultCollector_requiredActions, "f"), cause);
+      error(reason2, cause) {
+        return new AgentTurnResultError(reason2, __classPrivateFieldGet2(this, _AgentTurnResultCollector_sessionID, "f"), __classPrivateFieldGet2(this, _AgentTurnResultCollector_turn, "f"), __classPrivateFieldGet2(this, _AgentTurnResultCollector_instances, "m", _AgentTurnResultCollector_finalMessages).call(this), __classPrivateFieldGet2(this, _AgentTurnResultCollector_requiredActions, "f"), cause);
       }
       checkAction(canHandle) {
         if (__classPrivateFieldGet2(this, _AgentTurnResultCollector_sessionFailed, "f") || __classPrivateFieldGet2(this, _AgentTurnResultCollector_turn, "f")?.status === "failed") {
@@ -71915,8 +73018,8 @@ var init_agent_session_stream = __esm({
         __classPrivateFieldSet2(this, _AgentSessionStream_collection, new ResultCollection(() => __classPrivateFieldGet2(this, _AgentSessionStream_instances, "m", _AgentSessionStream_iterate).call(this), (name) => __classPrivateFieldGet2(this, _AgentSessionStream_dispatcher, "f").canHandle(name), sessionID), "f");
       }
       /** Closes local requests without cancelling the turn; an optional reason becomes the abort error's cause. */
-      abort(reason) {
-        this.controller.abort(reason);
+      abort(reason2) {
+        this.controller.abort(reason2);
         __classPrivateFieldGet2(this, _AgentSessionStream_stream, "f")?.controller.abort(this.controller.signal.reason);
         if (!__classPrivateFieldGet2(this, _AgentSessionStream_reading, "f")) {
           void cancelBody(__classPrivateFieldGet2(this, _AgentSessionStream_response, "f"));
@@ -79663,7 +80766,7 @@ var init_Util = __esm({
       if (rejected.length) {
         throw Object.defineProperty(new Error(`${rejected.length} promise(s) failed`), "rejections", {
           configurable: true,
-          value: rejected.map(({ reason }) => reason),
+          value: rejected.map(({ reason: reason2 }) => reason2),
           writable: true
         });
       }
@@ -83316,7 +84419,7 @@ function appendReasoningRemovals(output, transformations) {
     type: "openai_input_transformations",
     timestamp: Date.now(),
     details: {
-      transformations: removals.map(({ type, id, action, reason }) => ({ type, id, action, reason }))
+      transformations: removals.map(({ type, id, action, reason: reason2 }) => ({ type, id, action, reason: reason2 }))
     }
   });
 }
@@ -85671,8 +86774,8 @@ var require_ponyfill_es2018 = __commonJS({
       function promiseResolvedWith(value) {
         return newPromise((resolve14) => resolve14(value));
       }
-      function promiseRejectedWith(reason) {
-        return originalPromiseReject(reason);
+      function promiseRejectedWith(reason2) {
+        return originalPromiseReject(reason2);
       }
       function PerformPromiseThen(promise, onFulfilled, onRejected) {
         return originalPromiseThen.call(promise, onFulfilled, onRejected);
@@ -85820,9 +86923,9 @@ var require_ponyfill_es2018 = __commonJS({
           defaultReaderClosedPromiseInitializeAsRejected(reader, stream12._storedError);
         }
       }
-      function ReadableStreamReaderGenericCancel(reader, reason) {
+      function ReadableStreamReaderGenericCancel(reader, reason2) {
         const stream12 = reader._ownerReadableStream;
-        return ReadableStreamCancel(stream12, reason);
+        return ReadableStreamCancel(stream12, reason2);
       }
       function ReadableStreamReaderGenericRelease(reader) {
         const stream12 = reader._ownerReadableStream;
@@ -85844,25 +86947,25 @@ var require_ponyfill_es2018 = __commonJS({
           reader._closedPromise_reject = reject;
         });
       }
-      function defaultReaderClosedPromiseInitializeAsRejected(reader, reason) {
+      function defaultReaderClosedPromiseInitializeAsRejected(reader, reason2) {
         defaultReaderClosedPromiseInitialize(reader);
-        defaultReaderClosedPromiseReject(reader, reason);
+        defaultReaderClosedPromiseReject(reader, reason2);
       }
       function defaultReaderClosedPromiseInitializeAsResolved(reader) {
         defaultReaderClosedPromiseInitialize(reader);
         defaultReaderClosedPromiseResolve(reader);
       }
-      function defaultReaderClosedPromiseReject(reader, reason) {
+      function defaultReaderClosedPromiseReject(reader, reason2) {
         if (reader._closedPromise_reject === void 0) {
           return;
         }
         setPromiseIsHandledToTrue(reader._closedPromise);
-        reader._closedPromise_reject(reason);
+        reader._closedPromise_reject(reason2);
         reader._closedPromise_resolve = void 0;
         reader._closedPromise_reject = void 0;
       }
-      function defaultReaderClosedPromiseResetToRejected(reader, reason) {
-        defaultReaderClosedPromiseInitializeAsRejected(reader, reason);
+      function defaultReaderClosedPromiseResetToRejected(reader, reason2) {
+        defaultReaderClosedPromiseInitializeAsRejected(reader, reason2);
       }
       function defaultReaderClosedPromiseResolve(reader) {
         if (reader._closedPromise_resolve === void 0) {
@@ -85991,14 +87094,14 @@ var require_ponyfill_es2018 = __commonJS({
         /**
          * If the reader is active, behaves the same as {@link ReadableStream.cancel | stream.cancel(reason)}.
          */
-        cancel(reason = void 0) {
+        cancel(reason2 = void 0) {
           if (!IsReadableStreamDefaultReader(this)) {
             return promiseRejectedWith(defaultReaderBrandCheckException("cancel"));
           }
           if (this._ownerReadableStream === void 0) {
             return promiseRejectedWith(readerLockException("cancel"));
           }
-          return ReadableStreamReaderGenericCancel(this, reason);
+          return ReadableStreamReaderGenericCancel(this, reason2);
         }
         /**
          * Returns a promise that allows access to the next chunk from the stream's internal queue, if available.
@@ -86135,11 +87238,11 @@ var require_ponyfill_es2018 = __commonJS({
               ReadableStreamReaderGenericRelease(reader);
               resolvePromise({ value: void 0, done: true });
             },
-            _errorSteps: (reason) => {
+            _errorSteps: (reason2) => {
               this._ongoingPromise = void 0;
               this._isFinished = true;
               ReadableStreamReaderGenericRelease(reader);
-              rejectPromise(reason);
+              rejectPromise(reason2);
             }
           };
           ReadableStreamDefaultReaderRead(reader, readRequest);
@@ -86473,10 +87576,10 @@ var require_ponyfill_es2018 = __commonJS({
           ReadableByteStreamControllerError(this, e2);
         }
         /** @internal */
-        [CancelSteps](reason) {
+        [CancelSteps](reason2) {
           ReadableByteStreamControllerClearPendingPullIntos(this);
           ResetQueue(this);
-          const result = this._cancelAlgorithm(reason);
+          const result = this._cancelAlgorithm(reason2);
           ReadableByteStreamControllerClearAlgorithms(this);
           return result;
         }
@@ -86997,7 +88100,7 @@ var require_ponyfill_es2018 = __commonJS({
           pullAlgorithm = () => promiseResolvedWith(void 0);
         }
         if (underlyingByteSource.cancel !== void 0) {
-          cancelAlgorithm = (reason) => underlyingByteSource.cancel(reason);
+          cancelAlgorithm = (reason2) => underlyingByteSource.cancel(reason2);
         } else {
           cancelAlgorithm = () => promiseResolvedWith(void 0);
         }
@@ -87093,14 +88196,14 @@ var require_ponyfill_es2018 = __commonJS({
         /**
          * If the reader is active, behaves the same as {@link ReadableStream.cancel | stream.cancel(reason)}.
          */
-        cancel(reason = void 0) {
+        cancel(reason2 = void 0) {
           if (!IsReadableStreamBYOBReader(this)) {
             return promiseRejectedWith(byobReaderBrandCheckException("cancel"));
           }
           if (this._ownerReadableStream === void 0) {
             return promiseRejectedWith(readerLockException("cancel"));
           }
-          return ReadableStreamReaderGenericCancel(this, reason);
+          return ReadableStreamReaderGenericCancel(this, reason2);
         }
         read(view, rawOptions = {}) {
           if (!IsReadableStreamBYOBReader(this)) {
@@ -87266,7 +88369,7 @@ var require_ponyfill_es2018 = __commonJS({
       }
       function convertUnderlyingSinkAbortCallback(fn, original, context) {
         assertFunction(fn, context);
-        return (reason) => promiseCall(fn, original, [reason]);
+        return (reason2) => promiseCall(fn, original, [reason2]);
       }
       function convertUnderlyingSinkCloseCallback(fn, original, context) {
         assertFunction(fn, context);
@@ -87338,14 +88441,14 @@ var require_ponyfill_es2018 = __commonJS({
          * that there was an error doing so. Additionally, it will reject with a `TypeError` (without attempting to cancel
          * the stream) if the stream is currently locked.
          */
-        abort(reason = void 0) {
+        abort(reason2 = void 0) {
           if (!IsWritableStream(this)) {
             return promiseRejectedWith(streamBrandCheckException$2("abort"));
           }
           if (IsWritableStreamLocked(this)) {
             return promiseRejectedWith(new TypeError("Cannot abort a stream that already has a writer"));
           }
-          return WritableStreamAbort(this, reason);
+          return WritableStreamAbort(this, reason2);
         }
         /**
          * Closes the stream. The underlying sink will finish processing any previously-written chunks, before invoking its
@@ -87434,13 +88537,13 @@ var require_ponyfill_es2018 = __commonJS({
         }
         return true;
       }
-      function WritableStreamAbort(stream12, reason) {
+      function WritableStreamAbort(stream12, reason2) {
         var _a8;
         if (stream12._state === "closed" || stream12._state === "errored") {
           return promiseResolvedWith(void 0);
         }
-        stream12._writableStreamController._abortReason = reason;
-        (_a8 = stream12._writableStreamController._abortController) === null || _a8 === void 0 ? void 0 : _a8.abort(reason);
+        stream12._writableStreamController._abortReason = reason2;
+        (_a8 = stream12._writableStreamController._abortController) === null || _a8 === void 0 ? void 0 : _a8.abort(reason2);
         const state3 = stream12._state;
         if (state3 === "closed" || state3 === "errored") {
           return promiseResolvedWith(void 0);
@@ -87451,20 +88554,20 @@ var require_ponyfill_es2018 = __commonJS({
         let wasAlreadyErroring = false;
         if (state3 === "erroring") {
           wasAlreadyErroring = true;
-          reason = void 0;
+          reason2 = void 0;
         }
         const promise = newPromise((resolve14, reject) => {
           stream12._pendingAbortRequest = {
             _promise: void 0,
             _resolve: resolve14,
             _reject: reject,
-            _reason: reason,
+            _reason: reason2,
             _wasAlreadyErroring: wasAlreadyErroring
           };
         });
         stream12._pendingAbortRequest._promise = promise;
         if (!wasAlreadyErroring) {
-          WritableStreamStartErroring(stream12, reason);
+          WritableStreamStartErroring(stream12, reason2);
         }
         return promise;
       }
@@ -87505,13 +88608,13 @@ var require_ponyfill_es2018 = __commonJS({
         }
         WritableStreamFinishErroring(stream12);
       }
-      function WritableStreamStartErroring(stream12, reason) {
+      function WritableStreamStartErroring(stream12, reason2) {
         const controller = stream12._writableStreamController;
         stream12._state = "erroring";
-        stream12._storedError = reason;
+        stream12._storedError = reason2;
         const writer = stream12._writer;
         if (writer !== void 0) {
-          WritableStreamDefaultWriterEnsureReadyPromiseRejected(writer, reason);
+          WritableStreamDefaultWriterEnsureReadyPromiseRejected(writer, reason2);
         }
         if (!WritableStreamHasOperationMarkedInFlight(stream12) && controller._started) {
           WritableStreamFinishErroring(stream12);
@@ -87541,8 +88644,8 @@ var require_ponyfill_es2018 = __commonJS({
           abortRequest._resolve();
           WritableStreamRejectCloseAndClosedPromiseIfNeeded(stream12);
           return null;
-        }, (reason) => {
-          abortRequest._reject(reason);
+        }, (reason2) => {
+          abortRequest._reject(reason2);
           WritableStreamRejectCloseAndClosedPromiseIfNeeded(stream12);
           return null;
         });
@@ -87695,14 +88798,14 @@ var require_ponyfill_es2018 = __commonJS({
         /**
          * If the reader is active, behaves the same as {@link WritableStream.abort | stream.abort(reason)}.
          */
-        abort(reason = void 0) {
+        abort(reason2 = void 0) {
           if (!IsWritableStreamDefaultWriter(this)) {
             return promiseRejectedWith(defaultWriterBrandCheckException("abort"));
           }
           if (this._ownerWritableStream === void 0) {
             return promiseRejectedWith(defaultWriterLockException("abort"));
           }
-          return WritableStreamDefaultWriterAbort(this, reason);
+          return WritableStreamDefaultWriterAbort(this, reason2);
         }
         /**
          * If the reader is active, behaves the same as {@link WritableStream.close | stream.close()}.
@@ -87778,9 +88881,9 @@ var require_ponyfill_es2018 = __commonJS({
         }
         return x3 instanceof WritableStreamDefaultWriter;
       }
-      function WritableStreamDefaultWriterAbort(writer, reason) {
+      function WritableStreamDefaultWriterAbort(writer, reason2) {
         const stream12 = writer._ownerWritableStream;
-        return WritableStreamAbort(stream12, reason);
+        return WritableStreamAbort(stream12, reason2);
       }
       function WritableStreamDefaultWriterClose(writer) {
         const stream12 = writer._ownerWritableStream;
@@ -87899,8 +89002,8 @@ var require_ponyfill_es2018 = __commonJS({
           WritableStreamDefaultControllerError(this, e2);
         }
         /** @internal */
-        [AbortSteps](reason) {
-          const result = this._abortAlgorithm(reason);
+        [AbortSteps](reason2) {
+          const result = this._abortAlgorithm(reason2);
           WritableStreamDefaultControllerClearAlgorithms(this);
           return result;
         }
@@ -87979,7 +89082,7 @@ var require_ponyfill_es2018 = __commonJS({
           closeAlgorithm = () => promiseResolvedWith(void 0);
         }
         if (underlyingSink.abort !== void 0) {
-          abortAlgorithm = (reason) => underlyingSink.abort(reason);
+          abortAlgorithm = (reason2) => underlyingSink.abort(reason2);
         } else {
           abortAlgorithm = () => promiseResolvedWith(void 0);
         }
@@ -88057,8 +89160,8 @@ var require_ponyfill_es2018 = __commonJS({
         uponPromise(sinkClosePromise, () => {
           WritableStreamFinishInFlightClose(stream12);
           return null;
-        }, (reason) => {
-          WritableStreamFinishInFlightCloseWithError(stream12, reason);
+        }, (reason2) => {
+          WritableStreamFinishInFlightCloseWithError(stream12, reason2);
           return null;
         });
       }
@@ -88076,11 +89179,11 @@ var require_ponyfill_es2018 = __commonJS({
           }
           WritableStreamDefaultControllerAdvanceQueueIfNeeded(controller);
           return null;
-        }, (reason) => {
+        }, (reason2) => {
           if (stream12._state === "writable") {
             WritableStreamDefaultControllerClearAlgorithms(controller);
           }
-          WritableStreamFinishInFlightWriteWithError(stream12, reason);
+          WritableStreamFinishInFlightWriteWithError(stream12, reason2);
           return null;
         });
       }
@@ -88112,26 +89215,26 @@ var require_ponyfill_es2018 = __commonJS({
           writer._closedPromiseState = "pending";
         });
       }
-      function defaultWriterClosedPromiseInitializeAsRejected(writer, reason) {
+      function defaultWriterClosedPromiseInitializeAsRejected(writer, reason2) {
         defaultWriterClosedPromiseInitialize(writer);
-        defaultWriterClosedPromiseReject(writer, reason);
+        defaultWriterClosedPromiseReject(writer, reason2);
       }
       function defaultWriterClosedPromiseInitializeAsResolved(writer) {
         defaultWriterClosedPromiseInitialize(writer);
         defaultWriterClosedPromiseResolve(writer);
       }
-      function defaultWriterClosedPromiseReject(writer, reason) {
+      function defaultWriterClosedPromiseReject(writer, reason2) {
         if (writer._closedPromise_reject === void 0) {
           return;
         }
         setPromiseIsHandledToTrue(writer._closedPromise);
-        writer._closedPromise_reject(reason);
+        writer._closedPromise_reject(reason2);
         writer._closedPromise_resolve = void 0;
         writer._closedPromise_reject = void 0;
         writer._closedPromiseState = "rejected";
       }
-      function defaultWriterClosedPromiseResetToRejected(writer, reason) {
-        defaultWriterClosedPromiseInitializeAsRejected(writer, reason);
+      function defaultWriterClosedPromiseResetToRejected(writer, reason2) {
+        defaultWriterClosedPromiseInitializeAsRejected(writer, reason2);
       }
       function defaultWriterClosedPromiseResolve(writer) {
         if (writer._closedPromise_resolve === void 0) {
@@ -88149,20 +89252,20 @@ var require_ponyfill_es2018 = __commonJS({
         });
         writer._readyPromiseState = "pending";
       }
-      function defaultWriterReadyPromiseInitializeAsRejected(writer, reason) {
+      function defaultWriterReadyPromiseInitializeAsRejected(writer, reason2) {
         defaultWriterReadyPromiseInitialize(writer);
-        defaultWriterReadyPromiseReject(writer, reason);
+        defaultWriterReadyPromiseReject(writer, reason2);
       }
       function defaultWriterReadyPromiseInitializeAsResolved(writer) {
         defaultWriterReadyPromiseInitialize(writer);
         defaultWriterReadyPromiseResolve(writer);
       }
-      function defaultWriterReadyPromiseReject(writer, reason) {
+      function defaultWriterReadyPromiseReject(writer, reason2) {
         if (writer._readyPromise_reject === void 0) {
           return;
         }
         setPromiseIsHandledToTrue(writer._readyPromise);
-        writer._readyPromise_reject(reason);
+        writer._readyPromise_reject(reason2);
         writer._readyPromise_resolve = void 0;
         writer._readyPromise_reject = void 0;
         writer._readyPromiseState = "rejected";
@@ -88170,8 +89273,8 @@ var require_ponyfill_es2018 = __commonJS({
       function defaultWriterReadyPromiseReset(writer) {
         defaultWriterReadyPromiseInitialize(writer);
       }
-      function defaultWriterReadyPromiseResetToRejected(writer, reason) {
-        defaultWriterReadyPromiseInitializeAsRejected(writer, reason);
+      function defaultWriterReadyPromiseResetToRejected(writer, reason2) {
+        defaultWriterReadyPromiseInitializeAsRejected(writer, reason2);
       }
       function defaultWriterReadyPromiseResolve(writer) {
         if (writer._readyPromise_resolve === void 0) {
@@ -88428,9 +89531,9 @@ var require_ponyfill_es2018 = __commonJS({
           ReadableStreamDefaultControllerError(this, e2);
         }
         /** @internal */
-        [CancelSteps](reason) {
+        [CancelSteps](reason2) {
           ResetQueue(this);
-          const result = this._cancelAlgorithm(reason);
+          const result = this._cancelAlgorithm(reason2);
           ReadableStreamDefaultControllerClearAlgorithms(this);
           return result;
         }
@@ -88631,7 +89734,7 @@ var require_ponyfill_es2018 = __commonJS({
           pullAlgorithm = () => promiseResolvedWith(void 0);
         }
         if (underlyingSource.cancel !== void 0) {
-          cancelAlgorithm = (reason) => underlyingSource.cancel(reason);
+          cancelAlgorithm = (reason2) => underlyingSource.cancel(reason2);
         } else {
           cancelAlgorithm = () => promiseResolvedWith(void 0);
         }
@@ -88703,9 +89806,9 @@ var require_ponyfill_es2018 = __commonJS({
           ReadableStreamDefaultReaderRead(reader, readRequest);
           return promiseResolvedWith(void 0);
         }
-        function cancel1Algorithm(reason) {
+        function cancel1Algorithm(reason3) {
           canceled1 = true;
-          reason1 = reason;
+          reason1 = reason3;
           if (canceled2) {
             const compositeReason = CreateArrayFromList([reason1, reason2]);
             const cancelResult = ReadableStreamCancel(stream12, compositeReason);
@@ -88713,9 +89816,9 @@ var require_ponyfill_es2018 = __commonJS({
           }
           return cancelPromise;
         }
-        function cancel2Algorithm(reason) {
+        function cancel2Algorithm(reason3) {
           canceled2 = true;
-          reason2 = reason;
+          reason2 = reason3;
           if (canceled1) {
             const compositeReason = CreateArrayFromList([reason1, reason2]);
             const cancelResult = ReadableStreamCancel(stream12, compositeReason);
@@ -88922,9 +90025,9 @@ var require_ponyfill_es2018 = __commonJS({
           }
           return promiseResolvedWith(void 0);
         }
-        function cancel1Algorithm(reason) {
+        function cancel1Algorithm(reason3) {
           canceled1 = true;
-          reason1 = reason;
+          reason1 = reason3;
           if (canceled2) {
             const compositeReason = CreateArrayFromList([reason1, reason2]);
             const cancelResult = ReadableStreamCancel(stream12, compositeReason);
@@ -88932,9 +90035,9 @@ var require_ponyfill_es2018 = __commonJS({
           }
           return cancelPromise;
         }
-        function cancel2Algorithm(reason) {
+        function cancel2Algorithm(reason3) {
           canceled2 = true;
-          reason2 = reason;
+          reason2 = reason3;
           if (canceled1) {
             const compositeReason = CreateArrayFromList([reason1, reason2]);
             const cancelResult = ReadableStreamCancel(stream12, compositeReason);
@@ -88984,7 +90087,7 @@ var require_ponyfill_es2018 = __commonJS({
             }
           });
         }
-        function cancelAlgorithm(reason) {
+        function cancelAlgorithm(reason2) {
           const iterator = iteratorRecord.iterator;
           let returnMethod;
           try {
@@ -88997,7 +90100,7 @@ var require_ponyfill_es2018 = __commonJS({
           }
           let returnResult;
           try {
-            returnResult = reflectCall(returnMethod, iterator, [reason]);
+            returnResult = reflectCall(returnMethod, iterator, [reason2]);
           } catch (e2) {
             return promiseRejectedWith(e2);
           }
@@ -89034,9 +90137,9 @@ var require_ponyfill_es2018 = __commonJS({
             }
           });
         }
-        function cancelAlgorithm(reason) {
+        function cancelAlgorithm(reason2) {
           try {
-            return promiseResolvedWith(reader.cancel(reason));
+            return promiseResolvedWith(reader.cancel(reason2));
           } catch (e2) {
             return promiseRejectedWith(e2);
           }
@@ -89062,7 +90165,7 @@ var require_ponyfill_es2018 = __commonJS({
       }
       function convertUnderlyingSourceCancelCallback(fn, original, context) {
         assertFunction(fn, context);
-        return (reason) => promiseCall(fn, original, [reason]);
+        return (reason2) => promiseCall(fn, original, [reason2]);
       }
       function convertUnderlyingSourcePullCallback(fn, original, context) {
         assertFunction(fn, context);
@@ -89152,14 +90255,14 @@ var require_ponyfill_es2018 = __commonJS({
          * The supplied `reason` argument will be given to the underlying source's {@link UnderlyingSource.cancel | cancel()}
          * method, which might or might not use it.
          */
-        cancel(reason = void 0) {
+        cancel(reason2 = void 0) {
           if (!IsReadableStream(this)) {
             return promiseRejectedWith(streamBrandCheckException$1("cancel"));
           }
           if (IsReadableStreamLocked(this)) {
             return promiseRejectedWith(new TypeError("Cannot cancel a stream that already has a reader"));
           }
-          return ReadableStreamCancel(this, reason);
+          return ReadableStreamCancel(this, reason2);
         }
         getReader(rawOptions = void 0) {
           if (!IsReadableStream(this)) {
@@ -89315,7 +90418,7 @@ var require_ponyfill_es2018 = __commonJS({
         }
         return true;
       }
-      function ReadableStreamCancel(stream12, reason) {
+      function ReadableStreamCancel(stream12, reason2) {
         stream12._disturbed = true;
         if (stream12._state === "closed") {
           return promiseResolvedWith(void 0);
@@ -89332,7 +90435,7 @@ var require_ponyfill_es2018 = __commonJS({
             readIntoRequest._closeSteps(void 0);
           });
         }
-        const sourceCancelPromise = stream12._readableStreamController[CancelSteps](reason);
+        const sourceCancelPromise = stream12._readableStreamController[CancelSteps](reason2);
         return transformPromiseWith(sourceCancelPromise, noop4);
       }
       function ReadableStreamClose(stream12) {
@@ -89509,7 +90612,7 @@ var require_ponyfill_es2018 = __commonJS({
       }
       function convertTransformerCancelCallback(fn, original, context) {
         assertFunction(fn, context);
-        return (reason) => promiseCall(fn, original, [reason]);
+        return (reason2) => promiseCall(fn, original, [reason2]);
       }
       class TransformStream2 {
         constructor(rawTransformer = {}, rawWritableStrategy = {}, rawReadableStrategy = {}) {
@@ -89577,8 +90680,8 @@ var require_ponyfill_es2018 = __commonJS({
         function writeAlgorithm(chunk) {
           return TransformStreamDefaultSinkWriteAlgorithm(stream12, chunk);
         }
-        function abortAlgorithm(reason) {
-          return TransformStreamDefaultSinkAbortAlgorithm(stream12, reason);
+        function abortAlgorithm(reason2) {
+          return TransformStreamDefaultSinkAbortAlgorithm(stream12, reason2);
         }
         function closeAlgorithm() {
           return TransformStreamDefaultSinkCloseAlgorithm(stream12);
@@ -89587,8 +90690,8 @@ var require_ponyfill_es2018 = __commonJS({
         function pullAlgorithm() {
           return TransformStreamDefaultSourcePullAlgorithm(stream12);
         }
-        function cancelAlgorithm(reason) {
-          return TransformStreamDefaultSourceCancelAlgorithm(stream12, reason);
+        function cancelAlgorithm(reason2) {
+          return TransformStreamDefaultSourceCancelAlgorithm(stream12, reason2);
         }
         stream12._readable = CreateReadableStream(startAlgorithm, pullAlgorithm, cancelAlgorithm, readableHighWaterMark, readableSizeAlgorithm);
         stream12._backpressure = void 0;
@@ -89653,11 +90756,11 @@ var require_ponyfill_es2018 = __commonJS({
          * Errors both the readable side and the writable side of the controlled transform stream, making all future
          * interactions with it fail with the given error `e`. Any chunks queued for transformation will be discarded.
          */
-        error(reason = void 0) {
+        error(reason2 = void 0) {
           if (!IsTransformStreamDefaultController(this)) {
             throw defaultControllerBrandCheckException("error");
           }
-          TransformStreamDefaultControllerError(this, reason);
+          TransformStreamDefaultControllerError(this, reason2);
         }
         /**
          * Closes the readable side and errors the writable side of the controlled transform stream. This is useful when the
@@ -89727,7 +90830,7 @@ var require_ponyfill_es2018 = __commonJS({
           flushAlgorithm = () => promiseResolvedWith(void 0);
         }
         if (transformer.cancel !== void 0) {
-          cancelAlgorithm = (reason) => transformer.cancel(reason);
+          cancelAlgorithm = (reason2) => transformer.cancel(reason2);
         } else {
           cancelAlgorithm = () => promiseResolvedWith(void 0);
         }
@@ -89787,7 +90890,7 @@ var require_ponyfill_es2018 = __commonJS({
         }
         return TransformStreamDefaultControllerPerformTransform(controller, chunk);
       }
-      function TransformStreamDefaultSinkAbortAlgorithm(stream12, reason) {
+      function TransformStreamDefaultSinkAbortAlgorithm(stream12, reason2) {
         const controller = stream12._transformStreamController;
         if (controller._finishPromise !== void 0) {
           return controller._finishPromise;
@@ -89797,13 +90900,13 @@ var require_ponyfill_es2018 = __commonJS({
           controller._finishPromise_resolve = resolve14;
           controller._finishPromise_reject = reject;
         });
-        const cancelPromise = controller._cancelAlgorithm(reason);
+        const cancelPromise = controller._cancelAlgorithm(reason2);
         TransformStreamDefaultControllerClearAlgorithms(controller);
         uponPromise(cancelPromise, () => {
           if (readable._state === "errored") {
             defaultControllerFinishPromiseReject(controller, readable._storedError);
           } else {
-            ReadableStreamDefaultControllerError(readable._readableStreamController, reason);
+            ReadableStreamDefaultControllerError(readable._readableStreamController, reason2);
             defaultControllerFinishPromiseResolve(controller);
           }
           return null;
@@ -89845,7 +90948,7 @@ var require_ponyfill_es2018 = __commonJS({
         TransformStreamSetBackpressure(stream12, false);
         return stream12._backpressureChangePromise;
       }
-      function TransformStreamDefaultSourceCancelAlgorithm(stream12, reason) {
+      function TransformStreamDefaultSourceCancelAlgorithm(stream12, reason2) {
         const controller = stream12._transformStreamController;
         if (controller._finishPromise !== void 0) {
           return controller._finishPromise;
@@ -89855,13 +90958,13 @@ var require_ponyfill_es2018 = __commonJS({
           controller._finishPromise_resolve = resolve14;
           controller._finishPromise_reject = reject;
         });
-        const cancelPromise = controller._cancelAlgorithm(reason);
+        const cancelPromise = controller._cancelAlgorithm(reason2);
         TransformStreamDefaultControllerClearAlgorithms(controller);
         uponPromise(cancelPromise, () => {
           if (writable._state === "errored") {
             defaultControllerFinishPromiseReject(controller, writable._storedError);
           } else {
-            WritableStreamDefaultControllerErrorIfNeeded(writable._writableStreamController, reason);
+            WritableStreamDefaultControllerErrorIfNeeded(writable._writableStreamController, reason2);
             TransformStreamUnblockWrite(stream12);
             defaultControllerFinishPromiseResolve(controller);
           }
@@ -89885,12 +90988,12 @@ var require_ponyfill_es2018 = __commonJS({
         controller._finishPromise_resolve = void 0;
         controller._finishPromise_reject = void 0;
       }
-      function defaultControllerFinishPromiseReject(controller, reason) {
+      function defaultControllerFinishPromiseReject(controller, reason2) {
         if (controller._finishPromise_reject === void 0) {
           return;
         }
         setPromiseIsHandledToTrue(controller._finishPromise);
-        controller._finishPromise_reject(reason);
+        controller._finishPromise_reject(reason2);
         controller._finishPromise_resolve = void 0;
         controller._finishPromise_reject = void 0;
       }
@@ -92098,7 +93201,7 @@ var require_gaxios = __commonJS({
     var retry_js_1 = require_retry6();
     var stream_1 = __require("stream");
     var interceptor_js_1 = require_interceptor();
-    var randomUUID11 = async () => globalThis.crypto?.randomUUID() || (await import("crypto")).randomUUID();
+    var randomUUID12 = async () => globalThis.crypto?.randomUUID() || (await import("crypto")).randomUUID();
     var HTTP_STATUS_NO_CONTENT = 204;
     var Gaxios = class {
       agentCache = /* @__PURE__ */ new Map();
@@ -92371,7 +93474,7 @@ var require_gaxios = __commonJS({
          */
         ["Blob", "File", "FormData"].includes(opts.data?.constructor?.name || "");
         if (opts.multipart?.length) {
-          const boundary = await randomUUID11();
+          const boundary = await randomUUID12();
           preparedHeaders.set("content-type", `multipart/related; boundary=${boundary}`);
           opts.body = stream_1.Readable.from(this.getMultipartRequest(opts.multipart, boundary));
         } else if (shouldDirectlyPassData) {
@@ -105352,21 +106455,21 @@ var require_websocket2 = __commonJS({
         process.nextTick(cb, err);
       }
     }
-    function receiverOnConclude(code, reason) {
+    function receiverOnConclude(code, reason2) {
       const websocket = this[kWebSocket];
       websocket._closeFrameReceived = true;
       websocket._closeCode = code;
-      if (reason.length === 0) {
+      if (reason2.length === 0) {
         websocket._closeMessage = EMPTY_BUFFER;
       } else {
-        websocket._closeMessage = Buffer.allocUnsafeSlow(reason.length);
-        websocket._closeMessage.set(reason);
+        websocket._closeMessage = Buffer.allocUnsafeSlow(reason2.length);
+        websocket._closeMessage.set(reason2);
       }
       if (websocket._socket[kWebSocket] === void 0) return;
       websocket._socket.removeListener("data", socketOnData);
       process.nextTick(resume, websocket._socket);
       if (code === 1005) websocket.close();
-      else websocket.close(code, reason);
+      else websocket.close(code, reason2);
     }
     function receiverOnDrain() {
       const websocket = this[kWebSocket];
@@ -120715,7 +121818,7 @@ function mergeSafetyRatings(prevList, currList) {
   }
   return order.map((cat) => byCategory.get(cat));
 }
-function isMergeableObject(val) {
+function isMergeableObject2(val) {
   if (typeof val !== "object" || val === null || Array.isArray(val)) {
     return false;
   }
@@ -120862,7 +121965,7 @@ function mergeResponseObjects(prev, curr, isCandidate = false, isUsageMetadata =
       } else {
         mergedData[fieldName] = [...prevVal, ...currVal];
       }
-    } else if (isMergeableObject(prevVal) && isMergeableObject(currVal)) {
+    } else if (isMergeableObject2(prevVal) && isMergeableObject2(currVal)) {
       mergedData[fieldName] = mergeResponseObjects(prevVal, currVal, false, fieldName === "usageMetadata" || isUsageMetadata);
     } else {
       mergedData[fieldName] = currVal;
@@ -127185,7 +128288,7 @@ var init_node3 = __esm({
               await upstream.cancel(e2);
             }
           },
-          cancel: (reason) => upstream.cancel(reason)
+          cancel: (reason2) => upstream.cancel(reason2)
         });
       }
       [Symbol.asyncIterator](options) {
@@ -133147,8 +134250,8 @@ function formatGooglePromptBlockError(providerName, feedback) {
   }
   return details.join(". ");
 }
-function mapStopReason3(reason) {
-  switch (reason) {
+function mapStopReason3(reason2) {
+  switch (reason2) {
     case FinishReason.STOP:
       return "stop";
     case FinishReason.MAX_TOKENS:
@@ -133178,7 +134281,7 @@ function mapStopReason3(reason) {
     case FinishReason.MODEL_ARMOR:
       return "error";
     default: {
-      const _exhaustive = reason;
+      const _exhaustive = reason2;
       throw new Error(`Unhandled stop reason: ${_exhaustive}`);
     }
   }
@@ -134617,10 +135720,10 @@ function mapToolChoice2(choice) {
     function: { name: choice.function.name }
   };
 }
-function mapChatStopReason(reason) {
-  if (reason === null)
+function mapChatStopReason(reason2) {
+  if (reason2 === null)
     return { stopReason: "stop" };
-  switch (reason) {
+  switch (reason2) {
     case "stop":
       return { stopReason: "stop" };
     case "length":
@@ -134629,7 +135732,7 @@ function mapChatStopReason(reason) {
     case "tool_calls":
       return { stopReason: "toolUse" };
     default:
-      return { stopReason: "error", errorMessage: `Provider stopped with: ${reason}` };
+      return { stopReason: "error", errorMessage: `Provider stopped with: ${reason2}` };
   }
 }
 var MISTRAL_TOOL_CALL_ID_LENGTH, MAX_MISTRAL_ERROR_BODY_CHARS, stream6, streamSimple5, MistralHttpError, MISTRAL_STREAM_DONE;
@@ -135290,9 +136393,9 @@ function isWebSocketReusable(socket) {
 function isWebSocketSessionExpired(entry) {
   return Date.now() - entry.createdAt >= SESSION_WEBSOCKET_MAX_AGE_MS;
 }
-function closeWebSocketSilently(socket, code = 1e3, reason = "done") {
+function closeWebSocketSilently(socket, code = 1e3, reason2 = "done") {
   try {
-    socket.close(code, reason);
+    socket.close(code, reason2);
   } catch {
   }
 }
@@ -135488,16 +136591,16 @@ function extractWebSocketError(event) {
 function extractWebSocketCloseError(event) {
   if (event && typeof event === "object") {
     const code = "code" in event ? event.code : void 0;
-    const reason = "reason" in event ? event.reason : void 0;
+    const reason2 = "reason" in event ? event.reason : void 0;
     const wasClean = "wasClean" in event ? event.wasClean : void 0;
     const codeText = typeof code === "number" ? ` ${code}` : "";
-    let reasonText = typeof reason === "string" && reason.length > 0 ? ` ${reason}` : "";
+    let reasonText = typeof reason2 === "string" && reason2.length > 0 ? ` ${reason2}` : "";
     if (!reasonText && code === WEBSOCKET_MESSAGE_TOO_BIG_CLOSE_CODE) {
       reasonText = " message too big";
     }
     return new WebSocketCloseError(`WebSocket closed${codeText}${reasonText}`.trim(), {
       code: typeof code === "number" ? code : void 0,
-      reason: typeof reason === "string" && reason.length > 0 ? reason : void 0,
+      reason: typeof reason2 === "string" && reason2.length > 0 ? reason2 : void 0,
       wasClean: typeof wasClean === "boolean" ? wasClean : void 0
     });
   }
@@ -136894,10 +137997,10 @@ function parseChunkUsage(rawUsage, model2) {
   }
   return usage;
 }
-function mapStopReason4(reason) {
-  if (reason === null)
+function mapStopReason4(reason2) {
+  if (reason2 === null)
     return { stopReason: "stop" };
-  switch (reason) {
+  switch (reason2) {
     case "stop":
     case "end":
       return { stopReason: "stop" };
@@ -136913,7 +138016,7 @@ function mapStopReason4(reason) {
     default:
       return {
         stopReason: "error",
-        errorMessage: `Provider finish_reason: ${reason}`
+        errorMessage: `Provider finish_reason: ${reason2}`
       };
   }
 }
@@ -137905,7 +139008,7 @@ async function* readPiMessagesEvents(stream12) {
   }
 }
 function createErrorEvent(model2, error, aborted) {
-  const reason = aborted ? "aborted" : "error";
+  const reason2 = aborted ? "aborted" : "error";
   const assistantMessage = {
     role: "assistant",
     content: [],
@@ -137913,14 +139016,14 @@ function createErrorEvent(model2, error, aborted) {
     provider: model2.provider,
     model: model2.id,
     usage: createEmptyUsage(),
-    stopReason: reason,
+    stopReason: reason2,
     errorMessage: error instanceof Error ? error.message : String(error),
     timestamp: Date.now()
   };
   if (!aborted && error instanceof PiMessagesResponseError) {
     appendAssistantMessageDiagnostic(assistantMessage, createAssistantMessageDiagnostic("pi_messages_response_failure", error, error.diagnosticDetails));
   }
-  return { type: "error", reason, error: assistantMessage };
+  return { type: "error", reason: reason2, error: assistantMessage };
 }
 function resolveCacheRetention4(cacheRetention, env2) {
   if (cacheRetention) {
@@ -145767,15 +146870,15 @@ function getKittyImagePlacement(line) {
     commandControls = line.slice(commandStart + KITTY_PREFIX.length, controlsEnd);
   }
   const controls = match3[1].split(",").filter((control) => KITTY_PLACEMENT_CONTROL_KEYS.has(control.split("=", 1)[0] ?? ""));
-  const sequence2 = `\x1B_Ga=p,q=2,${controls.join(",")}\x1B\\`;
+  const sequence3 = `\x1B_Ga=p,q=2,${controls.join(",")}\x1B\\`;
   return {
     imageId: metadata.imageId,
     transmissionGeneration: metadata.transmissionGeneration,
     transmissionBytes: transmissionEnd - match3.index,
     estimatedDecodedBytes: metadata.widthPx * metadata.heightPx * 4,
     rows: getKittyImageRowsFromControls(match3[1], metadata.rows),
-    sequence: sequence2,
-    replacementLine: `${line.slice(0, match3.index)}${sequence2}${line.slice(transmissionEnd)}`
+    sequence: sequence3,
+    replacementLine: `${line.slice(0, match3.index)}${sequence3}${line.slice(transmissionEnd)}`
   };
 }
 function cropKittyImageLine(line, hiddenRows, visibleRows) {
@@ -148857,17 +149960,17 @@ var init_v_stack = __esm({
 
 // node_modules/@earendil-works/pi-tui/dist/native-module-path.js
 import { createRequire as createRequire2 } from "node:module";
-import { dirname as dirname3, join as join4 } from "node:path";
+import { dirname as dirname4, join as join5 } from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 function getNativeModuleCandidates(nativePath, options = {}) {
-  const moduleDir = dirname3(fileURLToPath3(options.moduleUrl ?? import.meta.url));
+  const moduleDir = dirname4(fileURLToPath3(options.moduleUrl ?? import.meta.url));
   const candidates = [];
   try {
     const packageEntry = (options.resolvePackage ?? moduleRequire.resolve)(TUI_PACKAGE_NAME);
-    candidates.push(join4(dirname3(packageEntry), "..", nativePath));
+    candidates.push(join5(dirname4(packageEntry), "..", nativePath));
   } catch {
   }
-  candidates.push(join4(moduleDir, "..", nativePath), join4(moduleDir, nativePath), join4(dirname3(options.execPath ?? process.execPath), nativePath));
+  candidates.push(join5(moduleDir, "..", nativePath), join5(moduleDir, nativePath), join5(dirname4(options.execPath ?? process.execPath), nativePath));
   return Array.from(new Set(candidates));
 }
 var moduleRequire, TUI_PACKAGE_NAME;
@@ -151468,7 +152571,7 @@ var require_core = __commonJS({
       return match3 && match3.index === 0;
     }
     var BACKREF_RE = /\[(?:[^\\\]]|\\.)*\]|\(\??|\\([1-9][0-9]*)|\\./;
-    function join49(regexps, separator = "|") {
+    function join50(regexps, separator = "|") {
       let numCaptures = 0;
       return regexps.map((regex) => {
         numCaptures += 1;
@@ -151772,7 +152875,7 @@ var require_core = __commonJS({
             this.exec = () => null;
           }
           const terminators = this.regexes.map((el) => el[1]);
-          this.matcherRe = langRe(join49(terminators), true);
+          this.matcherRe = langRe(join50(terminators), true);
           this.lastIndex = 0;
         }
         /** @param {string} s */
@@ -166523,7 +167626,7 @@ var init_tool_result_images = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/auth-guidance.js
-import { join as join9 } from "node:path";
+import { join as join10 } from "node:path";
 var init_auth_guidance = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/auth-guidance.js"() {
     init_config();
@@ -166557,9 +167660,9 @@ import { randomBytes } from "node:crypto";
 import { createWriteStream as createWriteStream2 } from "node:fs";
 import { rm, writeFile as writeFile2 } from "node:fs/promises";
 import { tmpdir as tmpdir2 } from "node:os";
-import { join as join10 } from "node:path";
+import { join as join11 } from "node:path";
 function createOutputFilePath(prefix, extension2) {
-  return join10(tmpdir2(), `${prefix}-${randomBytes(8).toString("hex")}${extension2}`);
+  return join11(tmpdir2(), `${prefix}-${randomBytes(8).toString("hex")}${extension2}`);
 }
 async function writeOutputFile(prefix, extension2, data) {
   const path17 = createOutputFilePath(prefix, extension2);
@@ -166575,7 +167678,7 @@ var init_output_files = __esm({
 
 // node_modules/@earendil-works/pi-coding-agent/dist/utils/shell.js
 import { accessSync as accessSync2, constants as constants3 } from "node:fs";
-import { delimiter as delimiter2, join as join11, win32 as win323 } from "node:path";
+import { delimiter as delimiter2, join as join12, win32 as win323 } from "node:path";
 import { spawn as spawn2, spawnSync } from "child_process";
 function isLegacyWslBashPath(path17) {
   const normalized = win323.normalize(path17).toLowerCase();
@@ -167406,7 +168509,7 @@ var init_client3 = __esm({
           this.cancelPending(id, new McpTimeoutError(entry.timeoutMs), entry.cancellable, "Request timed out");
         }, entry.timeoutMs);
       }
-      cancelPending(id, error, notifyServer, reason) {
+      cancelPending(id, error, notifyServer, reason2) {
         const entry = this.pending.get(id);
         if (!entry)
           return;
@@ -167416,7 +168519,7 @@ var init_client3 = __esm({
           void this.transport.send({
             jsonrpc: "2.0",
             method: "notifications/cancelled",
-            params: { requestId: id, ...reason ? { reason } : {} }
+            params: { requestId: id, ...reason2 ? { reason: reason2 } : {} }
           }).catch((sendError) => this.emitError(sendError));
         }
       }
@@ -167682,8 +168785,8 @@ async function blockToContent(server, block, options) {
       const path17 = await options.saveOutput(data, extensionOf(uri));
       return [{ type: "text", text: `[Binary resource ${uri} (${kind}) saved to ${path17}]` }];
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      return [{ type: "text", text: `[Binary resource ${uri} (${kind}) could not be saved: ${reason}]` }];
+      const reason2 = error instanceof Error ? error.message : String(error);
+      return [{ type: "text", text: `[Binary resource ${uri} (${kind}) could not be saved: ${reason2}]` }];
     }
   }
   return toLlmContent({ content: [block] });
@@ -168541,11 +169644,11 @@ var init_streamable_http = __esm({
         }
         if (this.closed)
           return;
-        const reason = failure === void 0 ? "stream ended without a response" : toError(failure).message;
+        const reason2 = failure === void 0 ? "stream ended without a response" : toError(failure).message;
         this.emitMessage({
           jsonrpc: "2.0",
           id: requestId,
-          error: { code: JSON_RPC_ERROR_CODES.internalError, message: `MCP response stream failed: ${reason}` }
+          error: { code: JSON_RPC_ERROR_CODES.internalError, message: `MCP response stream failed: ${reason2}` }
         });
       }
       startGetStream() {
@@ -168779,7 +169882,7 @@ var init_mcp_servers = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/pi-manifest.js
-import { readFileSync as readFileSync3 } from "node:fs";
+import { readFileSync as readFileSync4 } from "node:fs";
 var init_pi_manifest = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/pi-manifest.js"() {
     init_text();
@@ -169907,8 +171010,8 @@ var init_prompt_templates = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/session-export.js
-import { existsSync as existsSync4, mkdirSync as mkdirSync2, writeFileSync as writeFileSync2 } from "node:fs";
-import { dirname as dirname6 } from "node:path";
+import { existsSync as existsSync5, mkdirSync as mkdirSync3, writeFileSync as writeFileSync3 } from "node:fs";
+import { dirname as dirname7 } from "node:path";
 var init_session_export = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/session-export.js"() {
     init_paths();
@@ -180579,7 +181682,7 @@ var init_mime = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/tools/renderers/read.js
-import { basename as basename5, dirname as dirname7, isAbsolute as isAbsolute5, relative as relative2, resolve as resolvePath3, sep as sep4 } from "node:path";
+import { basename as basename5, dirname as dirname8, isAbsolute as isAbsolute5, relative as relative2, resolve as resolvePath3, sep as sep4 } from "node:path";
 var init_read = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/tools/renderers/read.js"() {
     init_dist7();
@@ -180673,8 +181776,8 @@ var init_virtual_models = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js
-import { readFileSync as readFileSync4 } from "node:fs";
-import { basename as basename6, dirname as dirname8 } from "node:path";
+import { readFileSync as readFileSync5 } from "node:fs";
+import { basename as basename6, dirname as dirname9 } from "node:path";
 var init_agent_session = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js"() {
     init_dist4();
@@ -180761,8 +181864,8 @@ var init_abort4 = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js
-import { existsSync as existsSync5, mkdirSync as mkdirSync3, readFileSync as readFileSync5, writeFileSync as writeFileSync3 } from "fs";
-import { dirname as dirname9, join as join13 } from "path";
+import { existsSync as existsSync6, mkdirSync as mkdirSync4, readFileSync as readFileSync6, writeFileSync as writeFileSync4 } from "fs";
+import { dirname as dirname10, join as join14 } from "path";
 import { setTimeout as sleep6 } from "timers/promises";
 function getRetryableLockErrorCode(error) {
   const code = error instanceof Error && "code" in error ? error.code : void 0;
@@ -180785,18 +181888,18 @@ var init_auth_storage = __esm({
     AUTH_FILE_WRITE_OPTIONS = { encoding: "utf-8", mode: 384 };
     FileAuthStorageBackend = class {
       authPath;
-      constructor(authPath = join13(getAgentDir(), "auth.json")) {
+      constructor(authPath = join14(getAgentDir(), "auth.json")) {
         this.authPath = normalizePath(authPath);
       }
       ensureParentDir() {
-        const dir = dirname9(this.authPath);
-        if (!existsSync5(dir)) {
-          mkdirSync3(dir, { recursive: true, mode: 448 });
+        const dir = dirname10(this.authPath);
+        if (!existsSync6(dir)) {
+          mkdirSync4(dir, { recursive: true, mode: 448 });
         }
       }
       ensureFileExists() {
-        if (!existsSync5(this.authPath)) {
-          writeFileSync3(this.authPath, "{}", AUTH_FILE_WRITE_OPTIONS);
+        if (!existsSync6(this.authPath)) {
+          writeFileSync4(this.authPath, "{}", AUTH_FILE_WRITE_OPTIONS);
         }
       }
       acquireLockSyncWithRetry(path17) {
@@ -180820,10 +181923,10 @@ var init_auth_storage = __esm({
         let release2;
         try {
           release2 = this.acquireLockSyncWithRetry(this.authPath);
-          const current = existsSync5(this.authPath) ? readFileSync5(this.authPath, "utf-8") : void 0;
+          const current = existsSync6(this.authPath) ? readFileSync6(this.authPath, "utf-8") : void 0;
           const { result, next } = fn(current);
           if (next !== void 0) {
-            writeFileSync3(this.authPath, next, AUTH_FILE_WRITE_OPTIONS);
+            writeFileSync4(this.authPath, next, AUTH_FILE_WRITE_OPTIONS);
           }
           return result;
         } finally {
@@ -180890,12 +181993,12 @@ var init_auth_storage = __esm({
           });
           throwIfCompromised();
           options?.signal?.throwIfAborted();
-          const current = existsSync5(this.authPath) ? readFileSync5(this.authPath, "utf-8") : void 0;
+          const current = existsSync6(this.authPath) ? readFileSync6(this.authPath, "utf-8") : void 0;
           const { result, next } = await fn(current);
           throwIfCompromised();
           options?.signal?.throwIfAborted();
           if (next !== void 0) {
-            writeFileSync3(this.authPath, next, AUTH_FILE_WRITE_OPTIONS);
+            writeFileSync4(this.authPath, next, AUTH_FILE_WRITE_OPTIONS);
           }
           throwIfCompromised();
           return result;
@@ -188104,7 +189207,7 @@ var init_model_config = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/models-store.js
-import { join as join14 } from "node:path";
+import { join as join15 } from "node:path";
 var init_models_store2 = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/models-store.js"() {
     init_config();
@@ -188133,7 +189236,7 @@ var init_runtime_credentials = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js
-import { dirname as dirname10, join as join15 } from "node:path";
+import { dirname as dirname11, join as join16 } from "node:path";
 var init_model_runtime = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/model-runtime.js"() {
     init_config();
@@ -191248,9 +192351,9 @@ var init_output_guard = __esm({
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.js
 import { createHash as createHash3 } from "node:crypto";
-import { chmodSync, existsSync as existsSync6, globSync, mkdirSync as mkdirSync4, readdirSync as readdirSync3, readFileSync as readFileSync6, realpathSync as realpathSync3, rmSync, statSync as statSync5, writeFileSync as writeFileSync4 } from "node:fs";
+import { chmodSync, existsSync as existsSync7, globSync, mkdirSync as mkdirSync5, readdirSync as readdirSync3, readFileSync as readFileSync7, realpathSync as realpathSync3, rmSync, statSync as statSync5, writeFileSync as writeFileSync5 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
-import { basename as basename7, dirname as dirname11, isAbsolute as isAbsolute6, join as join16, relative as relative3, resolve as resolve5, sep as sep5 } from "node:path";
+import { basename as basename7, dirname as dirname12, isAbsolute as isAbsolute6, join as join17, relative as relative3, resolve as resolve5, sep as sep5 } from "node:path";
 var import_ignore2, import_semver;
 var init_package_manager = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/package-manager.js"() {
@@ -191276,8 +192379,8 @@ var init_footer_data_provider = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.js
-import { existsSync as existsSync7, readdirSync as readdirSync4, readFileSync as readFileSync7, statSync as statSync6 } from "node:fs";
-import { basename as basename8, dirname as dirname12, join as join17, resolve as resolve6, sep as sep6 } from "node:path";
+import { existsSync as existsSync8, readdirSync as readdirSync4, readFileSync as readFileSync8, statSync as statSync6 } from "node:fs";
+import { basename as basename8, dirname as dirname13, join as join18, resolve as resolve6, sep as sep6 } from "node:path";
 var init_resource_loader = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/resource-loader.js"() {
     init_dist7();
@@ -191311,14 +192414,14 @@ var init_client_identity = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/session-cwd.js
-import { existsSync as existsSync8 } from "node:fs";
+import { existsSync as existsSync9 } from "node:fs";
 var init_session_cwd = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/session-cwd.js"() {
   }
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-services.js
-import { join as join18 } from "node:path";
+import { join as join19 } from "node:path";
 var init_agent_session_services = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-services.js"() {
     init_config();
@@ -191331,8 +192434,8 @@ var init_agent_session_services = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js
-import { constants as constants6, copyFileSync, existsSync as existsSync9, mkdirSync as mkdirSync5, rmSync as rmSync2 } from "node:fs";
-import { basename as basename9, join as join19, parse as parse2 } from "node:path";
+import { constants as constants6, copyFileSync, existsSync as existsSync10, mkdirSync as mkdirSync6, rmSync as rmSync2 } from "node:fs";
+import { basename as basename9, join as join20, parse as parse2 } from "node:path";
 var init_agent_session_runtime = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session-runtime.js"() {
     init_paths();
@@ -191344,7 +192447,7 @@ var init_agent_session_runtime = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js
-import { join as join20 } from "node:path";
+import { join as join21 } from "node:path";
 var init_sdk2 = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/sdk.js"() {
     init_dist4();
@@ -191372,9 +192475,9 @@ var init_sdk2 = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/trust-manager.js
-import { existsSync as existsSync10, mkdirSync as mkdirSync6, readFileSync as readFileSync8, writeFileSync as writeFileSync5 } from "node:fs";
+import { existsSync as existsSync11, mkdirSync as mkdirSync7, readFileSync as readFileSync9, writeFileSync as writeFileSync6 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
-import { dirname as dirname13, join as join21 } from "node:path";
+import { dirname as dirname14, join as join22 } from "node:path";
 var import_proper_lockfile3;
 var init_trust_manager = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/trust-manager.js"() {
@@ -191921,8 +193024,8 @@ var init_execution = __esm({
         return this.promise;
       }
       onAbort = () => {
-        const reason = this.signal?.reason;
-        this.finish({ kind: "aborted", message: reason instanceof Error ? reason.message : "Execution aborted" });
+        const reason2 = this.signal?.reason;
+        this.finish({ kind: "aborted", message: reason2 instanceof Error ? reason2.message : "Execution aborted" });
       };
       post(message) {
         if (this.channel)
@@ -193493,8 +194596,8 @@ async function executeCodemode(toolCallId, input, signal, onUpdate, ctx, options
   const waitedMs = performance.now() - waitStartedAt;
   if (admission !== "reserved") {
     const waited = ((performance.now() - startedAt) / 1e3).toFixed(1);
-    const reason = signal?.reason;
-    const error = admission === "aborted" ? `Script aborted: ${reason instanceof Error ? reason.message : "Execution aborted"}` : deadline <= CODEMODE_WORKER_WAIT_MS ? `Script timed out: Execution timed out after ${deadline} ms while waiting for a free codemode worker` : `No codemode worker became free within ${CODEMODE_WORKER_WAIT_MS / 1e3} seconds. All ${maxCodemodeWorkers()} workers, shared by every session in this process, are held by other scripts. Retry after they finish.`;
+    const reason2 = signal?.reason;
+    const error = admission === "aborted" ? `Script aborted: ${reason2 instanceof Error ? reason2.message : "Execution aborted"}` : deadline <= CODEMODE_WORKER_WAIT_MS ? `Script timed out: Execution timed out after ${deadline} ms while waiting for a free codemode worker` : `No codemode worker became free within ${CODEMODE_WORKER_WAIT_MS / 1e3} seconds. All ${maxCodemodeWorkers()} workers, shared by every session in this process, are held by other scripts. Retry after they finish.`;
     return {
       content: [
         { type: "text", text: `Script failed
@@ -193889,7 +194992,7 @@ var init_renderer = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/extensions/codemode/tool.js
-import { join as join22 } from "node:path";
+import { join as join23 } from "node:path";
 function describeGlobals(models) {
   const lines = [
     "Globals:",
@@ -194111,7 +195214,7 @@ var init_tool2 = __esm({
         "Use codemode to batch independent tool calls (Promise.allSettled), chain them, or filter large output, instead of many separate calls."
       ]
     };
-    CODEMODE_DOCS_PATH = join22(getDocsPath(), "codemode.md");
+    CODEMODE_DOCS_PATH = join23(getDocsPath(), "codemode.md");
     DESCRIPTION_INTRO = `Run JavaScript that calls other tools. The input is raw JavaScript (not JSON, no code fence), run as an async function body in a QuickJS sandbox: top-level \`await\` and \`return\` work. No Node, file system, network, or timers.
 - \`await tools.<name>({ ...args })\` resolves to a string, or an object if the tool's declaration says so, and rejects with an Error on failure. A tool whose declaration returns an object resolves on failure too when it returned that object; check its fields. Calls still running when the script ends are cancelled.
 - Optional first line: \`// @options: {"max_output_tokens": 10000, "timeout_ms": 60000}\``;
@@ -194166,18 +195269,18 @@ var init_open_browser = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/config.js
-import { existsSync as existsSync11, mkdirSync as mkdirSync7, readFileSync as readFileSync9, writeFileSync as writeFileSync6 } from "node:fs";
-import { dirname as dirname14, join as join23 } from "node:path";
+import { existsSync as existsSync12, mkdirSync as mkdirSync8, readFileSync as readFileSync10, writeFileSync as writeFileSync7 } from "node:fs";
+import { dirname as dirname15, join as join24 } from "node:path";
 function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function readConfigFile(path17, scope, state3) {
   const { servers, errors } = state3;
-  if (!existsSync11(path17))
+  if (!existsSync12(path17))
     return;
   let parsed;
   try {
-    parsed = JSON.parse(stripBom(readFileSync9(path17, "utf8")));
+    parsed = JSON.parse(stripBom(readFileSync10(path17, "utf8")));
   } catch (error) {
     errors.push(`${path17}: ${error instanceof Error ? error.message : String(error)}`);
     return;
@@ -194226,8 +195329,8 @@ function readConfigFile(path17, scope, state3) {
 }
 function loadMcpConfig(options) {
   const state3 = { servers: /* @__PURE__ */ new Map(), errors: [] };
-  readConfigFile(join23(options.agentDir, "mcp.json"), "global", state3);
-  const projectConfig = options.projectTrusted ? join23(options.cwd, CONFIG_DIR_NAME, "mcp.json") : void 0;
+  readConfigFile(join24(options.agentDir, "mcp.json"), "global", state3);
+  const projectConfig = options.projectTrusted ? join24(options.cwd, CONFIG_DIR_NAME, "mcp.json") : void 0;
   if (projectConfig)
     readConfigFile(projectConfig, "project", state3);
   return {
@@ -194263,7 +195366,7 @@ function updateMcpServerConfig(path17, name, patch, options = {}) {
   });
 }
 function editMcpServers(path17, edit) {
-  const text2 = existsSync11(path17) ? stripBom(readFileSync9(path17, "utf8")) : void 0;
+  const text2 = existsSync12(path17) ? stripBom(readFileSync10(path17, "utf8")) : void 0;
   const parsed = text2 === void 0 ? {} : JSON.parse(text2);
   if (!isRecord5(parsed) || parsed.mcpServers !== void 0 && !isRecord5(parsed.mcpServers)) {
     throw new Error(`${path17}: expected an object with an "mcpServers" object`);
@@ -194272,8 +195375,8 @@ function editMcpServers(path17, edit) {
   if (!edit(servers, parsed))
     return;
   const indent = text2 && /^([ \t]+)\S/m.exec(text2)?.[1] || "  ";
-  mkdirSync7(dirname14(path17), { recursive: true });
-  writeFileSync6(path17, `${JSON.stringify(parsed, null, indent)}
+  mkdirSync8(dirname15(path17), { recursive: true });
+  writeFileSync7(path17, `${JSON.stringify(parsed, null, indent)}
 `);
 }
 var OVERRIDE_KEYS;
@@ -194761,9 +195864,9 @@ var init_provider2 = __esm({
         await this.writes;
         return this.own(await this.store.load());
       }
-      async update(update) {
+      async update(update2) {
         this.writes = this.writes.then(async () => {
-          await this.store.save(update(this.own(await this.store.load())));
+          await this.store.save(update2(this.own(await this.store.load())));
         });
         await this.writes;
       }
@@ -195987,8 +197090,8 @@ var init_oauth_page = __esm({
 
 // node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/oauth.js
 import { createHash as createHash5 } from "node:crypto";
-import { mkdirSync as mkdirSync8 } from "node:fs";
-import { join as join24 } from "node:path";
+import { mkdirSync as mkdirSync9 } from "node:fs";
+import { join as join25 } from "node:path";
 function parseStates(content) {
   if (!content?.trim())
     return {};
@@ -196058,7 +197161,7 @@ var init_oauth2 = __esm({
       /** Directory for the refresh lock files. Without one, refreshes are only serialized in this process. */
       lockDir;
       constructor(backend, lockDir) {
-        this.backend = backend ?? new FileAuthStorageBackend(join24(getAgentDir(), "mcp-auth.json"));
+        this.backend = backend ?? new FileAuthStorageBackend(join25(getAgentDir(), "mcp-auth.json"));
         this.lockDir = backend ? lockDir : getAgentDir();
       }
       forServer(name, serverUrl) {
@@ -196087,9 +197190,9 @@ var init_oauth2 = __esm({
       async withRefreshLock(key, fn) {
         if (!this.lockDir)
           return fn();
-        mkdirSync8(this.lockDir, { recursive: true, mode: 448 });
+        mkdirSync9(this.lockDir, { recursive: true, mode: 448 });
         const hash2 = createHash5("sha256").update(key).digest("hex").slice(0, 16);
-        const release2 = await import_proper_lockfile4.default.lock(join24(this.lockDir, `mcp-auth-refresh-${hash2}`), {
+        const release2 = await import_proper_lockfile4.default.lock(join25(this.lockDir, `mcp-auth-refresh-${hash2}`), {
           realpath: false,
           stale: REFRESH_LOCK_STALE_MS,
           retries: {
@@ -196130,10 +197233,10 @@ var init_oauth2 = __esm({
           return { result: true, next: serializeStates(states) };
         });
       }
-      write(update) {
+      write(update2) {
         this.backend.withLock((current) => {
           const states = parseStates(current);
-          update(states);
+          update2(states);
           return { result: void 0, next: serializeStates(states) };
         });
       }
@@ -196147,8 +197250,8 @@ var init_oauth2 = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/log.js
-import { appendFileSync as appendFileSync3, mkdirSync as mkdirSync9, renameSync, statSync as statSync7 } from "node:fs";
-import { dirname as dirname15 } from "node:path";
+import { appendFileSync as appendFileSync3, mkdirSync as mkdirSync10, renameSync, statSync as statSync7 } from "node:fs";
+import { dirname as dirname16 } from "node:path";
 function isRecord6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -196183,7 +197286,7 @@ var init_log3 = __esm({
         const line = formatMcpLogMessage(server, params);
         try {
           if (this.size === void 0) {
-            mkdirSync9(dirname15(this.path), { recursive: true });
+            mkdirSync10(dirname16(this.path), { recursive: true });
             this.size = this.currentSize();
           }
           if (this.size > MAX_LOG_BYTES) {
@@ -196218,7 +197321,7 @@ __export(runtime_exports, {
   signInMcpServer: () => signInMcpServer
 });
 import { homedir as homedir6 } from "node:os";
-import { basename as basename10, join as join25, resolve as resolve7 } from "node:path";
+import { basename as basename10, join as join26, resolve as resolve7 } from "node:path";
 import { setTimeout as sleep7 } from "node:timers/promises";
 import { pathToFileURL as pathToFileURL3 } from "node:url";
 function errorMessage4(error) {
@@ -196244,7 +197347,7 @@ function expandHome(value) {
   if (value === "~")
     return homedir6();
   if (value.startsWith("~/") || process.platform === "win32" && value.startsWith("~\\")) {
-    return join25(homedir6(), value.slice(2));
+    return join26(homedir6(), value.slice(2));
   }
   return value;
 }
@@ -196635,13 +197738,13 @@ var init_clipboard_command = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/utils/wsl.js
-import { readFileSync as readFileSync10 } from "node:fs";
+import { readFileSync as readFileSync11 } from "node:fs";
 function isWSL(env2 = process.env) {
   if (env2.WSL_DISTRO_NAME || env2.WSLENV) {
     return true;
   }
   try {
-    const release2 = readFileSync10("/proc/version", "utf-8");
+    const release2 = readFileSync11("/proc/version", "utf-8");
     return /microsoft|wsl/i.test(release2);
   } catch {
     return false;
@@ -196653,10 +197756,10 @@ var init_wsl = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/utils/clipboard.js
-import { randomUUID as randomUUID2 } from "node:crypto";
-import { unlinkSync, writeFileSync as writeFileSync7 } from "node:fs";
+import { randomUUID as randomUUID3 } from "node:crypto";
+import { unlinkSync, writeFileSync as writeFileSync8 } from "node:fs";
 import { platform, tmpdir as tmpdir3 } from "node:os";
-import { join as join26 } from "node:path";
+import { join as join27 } from "node:path";
 function isRemoteSession(env2) {
   return Boolean(env2.SSH_CONNECTION || env2.SSH_CLIENT || env2.MOSH_CONNECTION || env2.PI_CLIPBOARD_OSC52 === "1");
 }
@@ -196669,9 +197772,9 @@ function emitOsc52(text2) {
   return true;
 }
 async function copyViaWindowsClipboard(text2) {
-  const tmpFile = join26(tmpdir3(), `pi-wsl-clip-${randomUUID2()}.txt`);
+  const tmpFile = join27(tmpdir3(), `pi-wsl-clip-${randomUUID3()}.txt`);
   try {
-    writeFileSync7(tmpFile, text2, { encoding: "utf8", mode: 384 });
+    writeFileSync8(tmpFile, text2, { encoding: "utf8", mode: 384 });
     const winPath = (await runClipboardCommand("wslpath", ["-w", tmpFile], { timeoutMs: 1e3 }))?.toString("utf8").trim();
     if (!winPath)
       return false;
@@ -197018,7 +198121,7 @@ var init_ui = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/index.js
-import { join as join27, resolve as resolve8 } from "node:path";
+import { join as join28, resolve as resolve8 } from "node:path";
 function errorMessage5(error) {
   return error instanceof Error ? error.message : String(error);
 }
@@ -197185,7 +198288,7 @@ function createMcpExtension(options = {}) {
       return credentials;
     };
     const getServerLog = (runtime) => {
-      serverLog ??= new runtime.McpServerLog(options.logPath ?? join27(getAgentDir(), "mcp.log"));
+      serverLog ??= new runtime.McpServerLog(options.logPath ?? join28(getAgentDir(), "mcp.log"));
       return serverLog;
     };
     const toolOwners = /* @__PURE__ */ new Map();
@@ -197312,8 +198415,8 @@ function createMcpExtension(options = {}) {
       if (warnedUnreachable)
         return;
       warnedUnreachable = true;
-      const reason = needsCodemode && hasCodemode && !autoEnableCodemode ? " (autoEnableCodemode is false)" : "";
-      ctx.ui.notify(`MCP tools are only reachable from the codemode or tool_search tool, but neither is active${reason}; they cannot be called.`, "warning");
+      const reason2 = needsCodemode && hasCodemode && !autoEnableCodemode ? " (autoEnableCodemode is false)" : "";
+      ctx.ui.notify(`MCP tools are only reachable from the codemode or tool_search tool, but neither is active${reason2}; they cannot be called.`, "warning");
     };
     const tokensAtSignIn = /* @__PURE__ */ new Map();
     const storedTokens = (connection) => {
@@ -198496,7 +199599,7 @@ var init_session_selector_search = __esm({
 
 // node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/session-selector.js
 import { spawnSync as spawnSync3 } from "node:child_process";
-import { existsSync as existsSync12 } from "node:fs";
+import { existsSync as existsSync13 } from "node:fs";
 import { unlink } from "node:fs/promises";
 var init_session_selector = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/session-selector.js"() {
@@ -198546,7 +199649,7 @@ var init_client4 = __esm({
 // node_modules/@earendil-works/pi-coding-agent/dist/extensions/llama/huggingface.js
 import { readFile as readFile5 } from "node:fs/promises";
 import { homedir as homedir7 } from "node:os";
-import { join as join28 } from "node:path";
+import { join as join29 } from "node:path";
 var init_huggingface3 = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/extensions/llama/huggingface.js"() {
   }
@@ -198619,8 +199722,8 @@ var init_cache_stats = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/core/crash-log.js
-import { mkdirSync as mkdirSync10, readFileSync as readFileSync11, rmSync as rmSync3, writeFileSync as writeFileSync8 } from "node:fs";
-import { dirname as dirname16, join as join29 } from "node:path";
+import { mkdirSync as mkdirSync11, readFileSync as readFileSync12, rmSync as rmSync3, writeFileSync as writeFileSync9 } from "node:fs";
+import { dirname as dirname17, join as join30 } from "node:path";
 var MAX_AGE;
 var init_crash_log = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/core/crash-log.js"() {
@@ -198732,9 +199835,9 @@ var init_bordered_loader = __esm({
 
 // node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/external-editor.js
 import { spawn as spawn7 } from "node:child_process";
-import { mkdtempSync, readFileSync as readFileSync12, rmSync as rmSync4, writeFileSync as writeFileSync9 } from "node:fs";
+import { mkdtempSync, readFileSync as readFileSync13, rmSync as rmSync4, writeFileSync as writeFileSync10 } from "node:fs";
 import { tmpdir as tmpdir4 } from "node:os";
-import { join as join30 } from "node:path";
+import { join as join31 } from "node:path";
 var init_external_editor = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/external-editor.js"() {
     init_text();
@@ -199388,7 +200491,7 @@ var init_theme_schema = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/config-selector.js
-import { basename as basename12, dirname as dirname18, join as join34, relative as relative6 } from "node:path";
+import { basename as basename12, dirname as dirname19, join as join35, relative as relative6 } from "node:path";
 var init_config_selector = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/config-selector.js"() {
     init_dist7();
@@ -199413,9 +200516,9 @@ var init_config_selector2 = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/utils/windows-self-update.js
-import { randomUUID as randomUUID6 } from "node:crypto";
-import { copyFileSync as copyFileSync2, existsSync as existsSync14, mkdirSync as mkdirSync12, renameSync as renameSync2, rmSync as rmSync7 } from "node:fs";
-import { basename as basename13, dirname as dirname19, join as join35, relative as relative7, resolve as resolve12, toNamespacedPath } from "node:path";
+import { randomUUID as randomUUID7 } from "node:crypto";
+import { copyFileSync as copyFileSync2, existsSync as existsSync15, mkdirSync as mkdirSync13, renameSync as renameSync2, rmSync as rmSync7 } from "node:fs";
+import { basename as basename13, dirname as dirname20, join as join36, relative as relative7, resolve as resolve12, toNamespacedPath } from "node:path";
 var init_windows_self_update = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/utils/windows-self-update.js"() {
     init_paths();
@@ -199423,8 +200526,8 @@ var init_windows_self_update = __esm({
 });
 
 // node_modules/@earendil-works/pi-coding-agent/dist/package-manager-cli.js
-import { existsSync as existsSync15, mkdirSync as mkdirSync13, mkdtempSync as mkdtempSync3, readdirSync as readdirSync5, readFileSync as readFileSync16, renameSync as renameSync3, rmSync as rmSync8, writeFileSync as writeFileSync11 } from "node:fs";
-import { delimiter as delimiter3, dirname as dirname20, join as join36, resolve as resolve13 } from "node:path";
+import { existsSync as existsSync16, mkdirSync as mkdirSync14, mkdtempSync as mkdtempSync3, readdirSync as readdirSync5, readFileSync as readFileSync17, renameSync as renameSync3, rmSync as rmSync8, writeFileSync as writeFileSync12 } from "node:fs";
+import { delimiter as delimiter3, dirname as dirname21, join as join37, resolve as resolve13 } from "node:path";
 var import_proper_lockfile5, CONFIG_COMMAND_USAGE;
 var init_package_manager_cli = __esm({
   "node_modules/@earendil-works/pi-coding-agent/dist/package-manager-cli.js"() {
@@ -199599,7 +200702,7 @@ var init_dist11 = __esm({
 });
 
 // node_modules/@narumitw/pi-accounts/src/storage.ts
-import { randomUUID as randomUUID7 } from "node:crypto";
+import { randomUUID as randomUUID8 } from "node:crypto";
 import {
   chmodSync as chmodSync2,
   closeSync,
@@ -199608,9 +200711,9 @@ import {
   fstatSync,
   lstatSync,
   mkdir as mkdir2,
-  mkdirSync as mkdirSync14,
+  mkdirSync as mkdirSync15,
   openSync,
-  readFileSync as readFileSync17,
+  readFileSync as readFileSync18,
   realpath as realpath3,
   realpathSync as realpathSync4,
   renameSync as renameSync4,
@@ -199621,9 +200724,9 @@ import {
   statSync as statSync8,
   utimes,
   utimesSync,
-  writeFileSync as writeFileSync12
+  writeFileSync as writeFileSync13
 } from "node:fs";
-import { dirname as dirname21 } from "node:path";
+import { dirname as dirname22 } from "node:path";
 function createLockfileFsAdapter(source) {
   return {
     mkdir: source.mkdir,
@@ -199662,7 +200765,7 @@ function readPrivateRegularFile(filePath) {
       throw new Error(`Accounts path must be a regular file: ${filePath}`);
     }
     fchmodSync(descriptor, 384);
-    return readFileSync17(descriptor, "utf8");
+    return readFileSync18(descriptor, "utf8");
   } finally {
     if (descriptor !== void 0) closeSync(descriptor);
   }
@@ -199703,7 +200806,7 @@ var init_storage = __esm({
     syncSleepState = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     LOCKFILE_FS_ADAPTER = createLockfileFsAdapter({
       mkdir: mkdir2,
-      mkdirSync: mkdirSync14,
+      mkdirSync: mkdirSync15,
       realpath: realpath3,
       realpathSync: realpathSync4,
       rmdir,
@@ -199804,8 +200907,8 @@ var init_storage = __esm({
         return pathEntryExists(this.filePath);
       }
       ensureParentDirectory() {
-        const parent = dirname21(this.filePath);
-        mkdirSync14(parent, { recursive: true, mode: 448 });
+        const parent = dirname22(this.filePath);
+        mkdirSync15(parent, { recursive: true, mode: 448 });
         chmodSync2(parent, 448);
       }
       async acquireLockAsync(onCompromised, signal) {
@@ -199848,9 +200951,9 @@ var init_storage = __esm({
         }
       }
       writePrivate(contents) {
-        const tempPath = `${this.filePath}.${randomUUID7()}.tmp`;
+        const tempPath = `${this.filePath}.${randomUUID8()}.tmp`;
         try {
-          writeFileSync12(tempPath, contents, {
+          writeFileSync13(tempPath, contents, {
             ...PRIVATE_FILE_WRITE_OPTIONS,
             flag: "wx"
           });
@@ -199948,6 +201051,9 @@ function createBuiltinProviderAdapters(options = {}) {
     supportsApiKey: adapter.id !== "openai-codex"
   }));
 }
+function createLoginOptions(cwd) {
+  return { getDeviceId: () => SettingsManager.create(cwd, getAgentDir()).getOrCreateDeviceId() };
+}
 function createLazyProviderOwnedOAuth(providerId, loader) {
   const load = () => loadProviderOwnedOAuth(providerId, loader);
   return {
@@ -200004,10 +201110,10 @@ import {
   lstatSync as lstatSync2,
   openSync as openSync3,
   readdirSync as readdirSync6,
-  readFileSync as readFileSync19,
+  readFileSync as readFileSync20,
   rmSync as rmSync10
 } from "node:fs";
-import { basename as basename14, dirname as dirname22, join as join37 } from "node:path";
+import { basename as basename14, dirname as dirname23, join as join38 } from "node:path";
 function normalizeApiKeyCredential(key) {
   if (!key.trim() || /[\s\p{Cc}\p{Cf}]/u.test(key)) {
     throw new Error("API key must be non-empty and contain no whitespace or control characters.");
@@ -200191,8 +201297,8 @@ function migrateReleasedCodexData(raw) {
 }
 function createDefaultBackend() {
   const agentDir = getAgentDir();
-  const canonical = join37(agentDir, ACCOUNTS_FILE);
-  const legacyCandidates = [join37(agentDir, LEGACY_CODEX_ACCOUNTS_FILE), join37(agentDir, OLDEST_CODEX_ACCOUNTS_FILE)];
+  const canonical = join38(agentDir, ACCOUNTS_FILE);
+  const legacyCandidates = [join38(agentDir, LEGACY_CODEX_ACCOUNTS_FILE), join38(agentDir, OLDEST_CODEX_ACCOUNTS_FILE)];
   pendingMigrationNotice = void 0;
   for (const legacy of legacyCandidates) {
     if (!pathEntryExists2(legacy) && !pathEntryExists2(canonical)) continue;
@@ -200224,7 +201330,7 @@ function migrateLegacyCodexAccountsFileSync(legacyPath, canonicalPath) {
   });
 }
 function cleanupStaleMigrationTemps(canonicalPath) {
-  const parent = dirname22(canonicalPath);
+  const parent = dirname23(canonicalPath);
   const prefix = `.${basename14(canonicalPath)}.`;
   let names2;
   try {
@@ -200235,7 +201341,7 @@ function cleanupStaleMigrationTemps(canonicalPath) {
   }
   for (const name of names2) {
     if (!name.startsWith(prefix) || !name.endsWith(".tmp")) continue;
-    const candidate = join37(parent, name);
+    const candidate = join38(parent, name);
     try {
       const info = lstatSync2(candidate);
       if (Date.now() - info.mtimeMs >= MIGRATION_TEMP_STALE_MS) rmSync10(candidate, { force: true });
@@ -200273,7 +201379,7 @@ function readPrivateRegularFile2(filePath) {
       throw new Error(`Accounts path must be a regular file: ${filePath}`);
     }
     fchmodSync2(descriptor, 384);
-    return readFileSync19(descriptor, "utf8");
+    return readFileSync20(descriptor, "utf8");
   } finally {
     if (descriptor !== void 0) closeSync3(descriptor);
   }
@@ -200421,7 +201527,7 @@ __export(activity_exports, {
   resolveAccount: () => resolveAccount
 });
 import { appendFile, open as open5, rename as rename2, stat as stat6, unlink as unlink2 } from "node:fs/promises";
-import { join as join46 } from "node:path";
+import { join as join47 } from "node:path";
 function resolveAccount(providerId, lookup) {
   if (lookup.isPool(providerId)) return { provider: "anthropic", account: lookup.poolAccount(providerId) ?? lookup.accounts("anthropic").active };
   const native = NATIVE[providerId];
@@ -200488,31 +201594,31 @@ var init_activity = __esm({
     PREFIXES = { anthropic: "anthropic", codex: "openai-codex", xai: "xai", copilot: "github-copilot" };
     NATIVE = { anthropic: "anthropic", "openai-codex": "openai-codex", codex: "openai-codex", xai: "xai", "github-copilot": "github-copilot", copilot: "github-copilot" };
     MAX_BYTES = 8 * 1024 * 1024;
-    activityPath = (dir = getAgentDir()) => join46(dir, "pi-multi-account-activity.jsonl");
+    activityPath = (dir = getAgentDir()) => join47(dir, "pi-multi-account-activity.jsonl");
   }
 });
 
 // src/cli.ts
 init_dist11();
-import { readFileSync as readFileSync23 } from "node:fs";
+import { readFileSync as readFileSync24 } from "node:fs";
 import { parseArgs as parseArgs2 } from "node:util";
 
 // src/core/engine.ts
 init_dist3();
 init_all();
 import { createHash as createHash10 } from "node:crypto";
-import { join as join44 } from "node:path";
+import { join as join45 } from "node:path";
 
 // src/account-store.ts
 init_dist11();
 import { constants as constants10 } from "node:fs";
 import { createHash as createHash6 } from "node:crypto";
 import { open as open4 } from "node:fs/promises";
-import { join as join38 } from "node:path";
+import { join as join39 } from "node:path";
 
 // src/core/storage.ts
 init_storage();
-import { constants as constants8, openSync as openSync2, fstatSync as fstatSync2, readFileSync as readFileSync18, closeSync as closeSync2 } from "node:fs";
+import { constants as constants8, openSync as openSync2, fstatSync as fstatSync2, readFileSync as readFileSync19, closeSync as closeSync2 } from "node:fs";
 function readJson(path17, missing) {
   let fd;
   try {
@@ -200524,7 +201630,7 @@ function readJson(path17, missing) {
   try {
     if (!fstatSync2(fd).isFile()) throw new Error(`Not a regular file: ${path17}`);
     try {
-      return JSON.parse(readFileSync18(fd, "utf8"));
+      return JSON.parse(readFileSync19(fd, "utf8"));
     } catch {
       throw new Error(`Invalid JSON file: ${path17}`);
     }
@@ -200532,7 +201638,7 @@ function readJson(path17, missing) {
     closeSync2(fd);
   }
 }
-async function updateJson(path17, missing, update) {
+async function updateJson(path17, missing, update2) {
   return new FileAccountStorageBackend(path17).withLockAsync(async (raw) => {
     let current = missing;
     if (raw !== void 0) {
@@ -200542,7 +201648,7 @@ async function updateJson(path17, missing, update) {
         throw new Error(`Invalid JSON file: ${path17}`);
       }
     }
-    const { value, result } = await update(current);
+    const { value, result } = await update2(current);
     return { result, next: `${JSON.stringify(value, null, 2)}
 ` };
   });
@@ -200599,7 +201705,7 @@ init_account_store();
 init_oauth3();
 init_storage();
 var LocklessReadAccountStore = class extends AccountStore {
-  constructor(filePath = join38(getAgentDir(), ACCOUNTS_FILE), backend) {
+  constructor(filePath = join39(getAgentDir(), ACCOUNTS_FILE), backend) {
     super(backend ?? new FileAccountStorageBackend(filePath));
     this.filePath = filePath;
   }
@@ -200939,7 +202045,7 @@ function probeCliVersion(command) {
 
 // src/core/catalog.ts
 import { createHash as createHash7 } from "node:crypto";
-import { join as join39 } from "node:path";
+import { join as join40 } from "node:path";
 import { statSync as statSync9 } from "node:fs";
 init_storage();
 var CODEX_FLOOR = "0.170.0";
@@ -200999,7 +202105,7 @@ async function fetchText(url, init, request2, limit3) {
 var ModelCatalog = class {
   constructor(agentDir, request2 = fetch) {
     this.request = request2;
-    this.path = join39(agentDir, "pi-multi-account-catalog.json");
+    this.path = join40(agentDir, "pi-multi-account-catalog.json");
     this.file = this.read();
     for (const [id, entry] of Object.entries(this.file.published ?? {}))
       if (entry && isCliVersion(entry.version)) published.set(id, highestVersion(entry.version, published.get(id)));
@@ -201249,10 +202355,10 @@ function parseModels(provider2, body, base, metadata = {}) {
 
 // src/debug-log.ts
 init_dist11();
-import { appendFileSync as appendFileSync4, mkdirSync as mkdirSync15, renameSync as renameSync5, statSync as statSync10 } from "node:fs";
+import { appendFileSync as appendFileSync4, mkdirSync as mkdirSync16, renameSync as renameSync5, statSync as statSync10 } from "node:fs";
 import { createHash as createHash8, randomBytes as randomBytes2 } from "node:crypto";
 import { hostname } from "node:os";
-import { dirname as dirname23, join as join40 } from "node:path";
+import { dirname as dirname24, join as join41 } from "node:path";
 var MAX_LOG_BYTES2 = 4 * 1024 * 1024;
 var RUNTIME_ID = randomBytes2(3).toString("hex");
 var cachedLevel;
@@ -201269,7 +202375,7 @@ function logLevel() {
   return cachedLevel;
 }
 function logPath() {
-  cachedPath ??= process.env.PI_MULTI_ACCOUNT_LOG_FILE || join40(getAgentDir(), "pi-multi-account.log");
+  cachedPath ??= process.env.PI_MULTI_ACCOUNT_LOG_FILE || join41(getAgentDir(), "pi-multi-account.log");
   return cachedPath;
 }
 function fingerprint(secret) {
@@ -201312,7 +202418,7 @@ function write(level, event, fields) {
     appendFileSync4(path17, line, "utf8");
   } catch {
     try {
-      mkdirSync15(dirname23(path17), { recursive: true });
+      mkdirSync16(dirname24(path17), { recursive: true });
       appendFileSync4(path17, line, "utf8");
     } catch {
       sinkBroken = true;
@@ -201673,8 +202779,8 @@ var StoreObserver = class {
    * the matching change as our own rather than as a foreign writer; any other
    * change in the same read is still reported as foreign.
    */
-  expectSelfChange(reason) {
-    this.pendingSelfReasons.push(reason);
+  expectSelfChange(reason2) {
+    this.pendingSelfReasons.push(reason2);
   }
   /**
    * Diff the freshly read state against what we last saw and log the result.
@@ -201735,10 +202841,10 @@ var suspectCredentials = /* @__PURE__ */ new Set();
 function suspectKey(providerId, accountName) {
   return `${providerId}:${accountName}`;
 }
-function markCredentialSuspect(providerId, accountName, reason) {
+function markCredentialSuspect(providerId, accountName, reason2) {
   if (suspectCredentials.has(suspectKey(providerId, accountName))) return;
   suspectCredentials.add(suspectKey(providerId, accountName));
-  logInfo("credential.suspect", { provider: providerId, account: accountName, reason });
+  logInfo("credential.suspect", { provider: providerId, account: accountName, reason: reason2 });
 }
 function isCredentialSuspect(providerId, accountName) {
   return suspectCredentials.has(suspectKey(providerId, accountName));
@@ -201877,15 +202983,15 @@ async function refreshAccountCredentialOnce(store, provider2, accountName, crede
 
 // src/codex-catalog.ts
 init_dist11();
-import { randomUUID as randomUUID8 } from "node:crypto";
-import { readFileSync as readFileSync21 } from "node:fs";
+import { randomUUID as randomUUID9 } from "node:crypto";
+import { readFileSync as readFileSync22 } from "node:fs";
 import { mkdir as mkdir3, rename, rm as rm2, writeFile as writeFile4 } from "node:fs/promises";
-import { dirname as dirname24, join as join42 } from "node:path";
+import { dirname as dirname25, join as join43 } from "node:path";
 
 // src/codex-shared.ts
 init_dist11();
-import { readFileSync as readFileSync20 } from "node:fs";
-import { join as join41 } from "node:path";
+import { readFileSync as readFileSync21 } from "node:fs";
+import { join as join42 } from "node:path";
 var REFRESH_SKEW_MS3 = 5 * 60 * 1e3;
 
 // src/codex-catalog.ts
@@ -201896,12 +203002,12 @@ function applyContextWindows(models, windows) {
   return models.map((model2) => ({ ...model2, contextWindow: windows.get(model2.id) ?? model2.contextWindow }));
 }
 function catalogCacheFile() {
-  return join42(getAgentDir(), "pi-multi-account-codex-catalog.json");
+  return join43(getAgentDir(), "pi-multi-account-codex-catalog.json");
 }
 function readCachedCatalogs(file = catalogCacheFile()) {
   const catalogs = /* @__PURE__ */ new Map();
   try {
-    const raw = JSON.parse(readFileSync21(file, "utf8"));
+    const raw = JSON.parse(readFileSync22(file, "utf8"));
     for (const [accountId, entry] of Object.entries(raw.accounts ?? {})) {
       const windows = new Map(
         Object.entries(entry.windows ?? {}).filter((pair2) => positiveInteger(pair2[1]))
@@ -201915,15 +203021,15 @@ function readCachedCatalogs(file = catalogCacheFile()) {
 
 // src/core/provider-defs.ts
 init_compat();
-import { readFileSync as readFileSync22 } from "node:fs";
-import { join as join43 } from "node:path";
+import { readFileSync as readFileSync23 } from "node:fs";
+import { join as join44 } from "node:path";
 var PROVIDER_APIS = ["anthropic-messages", "openai-completions", "openai-responses"];
 var TRANSPORTS = {
   "anthropic-messages": streamSimple10,
   "openai-responses": streamSimple10,
   "openai-completions": streamSimple10
 };
-var providerDefsPath = (agentDir) => join43(agentDir, "pi-multi-account-providers.json");
+var providerDefsPath = (agentDir) => join44(agentDir, "pi-multi-account-providers.json");
 var ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 var BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github-copilot"];
 var BUILTIN_ALIAS = /^(anthropic|codex|xai|copilot)-/;
@@ -202019,18 +203125,18 @@ function parseProviderDefs(raw) {
 function readProviderDefs(agentDir) {
   let text2;
   try {
-    text2 = readFileSync22(providerDefsPath(agentDir), "utf8");
+    text2 = readFileSync23(providerDefsPath(agentDir), "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { version: 1, providers: [] };
     throw error;
   }
   return parseProviderDefs(JSON.parse(text2));
 }
-async function mutate(agentDir, update) {
+async function mutate(agentDir, update2) {
   await updateJson(
     providerDefsPath(agentDir),
     { version: 1, providers: [] },
-    (current) => Promise.resolve({ value: parseProviderDefs(update(parseProviderDefs(current))), result: void 0 })
+    (current) => Promise.resolve({ value: parseProviderDefs(update2(parseProviderDefs(current))), result: void 0 })
   );
 }
 async function addProviderDef(agentDir, definition) {
@@ -202102,9 +203208,9 @@ var accountProviderId = (provider2, account) => `${ACTIVE[provider2] ?? provider
 var PmaEngine = class {
   constructor(agentDir, options = {}) {
     this.agentDir = agentDir;
-    this.store = options.store ?? new LocklessReadAccountStore(join44(agentDir, "pi-accounts.json"));
+    this.store = options.store ?? new LocklessReadAccountStore(join45(agentDir, "pi-accounts.json"));
     this.catalog = new ModelCatalog(agentDir, options.fetch);
-    this.models = createModels({ credentials: nativeCredentials(join44(agentDir, "auth.json")) });
+    this.models = createModels({ credentials: nativeCredentials(join45(agentDir, "auth.json")) });
     this.baseline = new Map((options.providers ?? builtinProviders()).map((p) => [p.id, p]));
     this.definitions = readProviderDefs(agentDir).providers;
     for (const p of this.baseline.values()) {
@@ -202180,7 +203286,7 @@ var PmaEngine = class {
   }
   nativeSnapshot(id) {
     if (!["anthropic", "openai-codex", "xai", "github-copilot"].includes(id)) return void 0;
-    const stored = readJson(join44(this.agentDir, "auth.json"), {})[id];
+    const stored = readJson(join45(this.agentDir, "auth.json"), {})[id];
     const env2 = { anthropic: "ANTHROPIC_API_KEY", xai: "XAI_API_KEY", "github-copilot": "COPILOT_GITHUB_TOKEN" }[id];
     const token = stored?.access ?? stored?.key ?? (env2 ? process.env[env2] : void 0);
     if (!token) return void 0;
@@ -202350,7 +203456,7 @@ var PmaEngine = class {
     const base = this.baseModels(provider2);
     if (provider2 === "openai-codex") {
       const accountId = chatgptAccountId(stored.access);
-      const legacy = accountId ? readCachedCatalogs(join44(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : void 0;
+      const legacy = accountId ? readCachedCatalogs(join45(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : void 0;
       if (legacy) return applyContextWindows(base, legacy.windows);
     }
     return base;
@@ -202381,7 +203487,7 @@ var PmaEngine = class {
         }
       })
     );
-    const native = readJson(join44(this.agentDir, "auth.json"), {});
+    const native = readJson(join45(this.agentDir, "auth.json"), {});
     await Promise.all(
       this.dynamicProviders.map(async (p) => {
         if (options.refreshTokens === false && native[p.id]?.type === "oauth" && native[p.id].expires <= Date.now() + REFRESH_SKEW_MS2)
@@ -202444,6 +203550,12 @@ init_oauth3();
 // node_modules/@narumitw/pi-accounts/src/runtime-auth.ts
 init_oauth3();
 var REFRESH_SKEW_MS4 = 5 * 60 * 1e3;
+function redactTokenText(text2, exactSecrets = []) {
+  const secrets = [...new Set(exactSecrets.filter(Boolean))].sort((a, b2) => b2.length - a.length);
+  const exact = secrets.length ? new RegExp(secrets.map((secret) => escapeRegExp2(secret)).join("|"), "g") : void 0;
+  return (exact ? text2.replace(exact, "<redacted>") : text2).replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer <redacted>").replace(/"(access|refresh|access_token|refresh_token|token)"\s*:\s*"[^"]+"/gi, '"$1":"<redacted>"').replace(/\b(access|refresh)[_-][A-Za-z0-9._~+/=-]+/gi, "$1-<redacted>");
+}
+var escapeRegExp2 = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // node_modules/@narumitw/pi-accounts/src/session-selection.ts
 init_account_store();
@@ -202464,7 +203576,7 @@ function isDefaultPiLoginName(value) {
 
 // src/core/routes.ts
 init_dist3();
-import { join as join45 } from "node:path";
+import { join as join46 } from "node:path";
 var REASONING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 var findRoute = (routes, name) => routes.find((r2) => r2.id === name) ?? routes.find((r2) => r2.aliases?.includes(name));
 var RETRY_BASE_MS2 = () => {
@@ -202484,7 +203596,7 @@ var sleep8 = (ms, signal) => new Promise((resolve14, reject) => {
   };
   signal?.addEventListener("abort", abort, { once: true });
 });
-var routesPath = (dir) => join45(dir, "pi-multi-account-routes.json");
+var routesPath = (dir) => join46(dir, "pi-multi-account-routes.json");
 function parseTarget(reference) {
   const slash = reference.indexOf("/");
   if (slash < 1) throw new Error("Use provider[@account]/model for each target");
@@ -202897,8 +204009,8 @@ async function accountUsages(engine, signal) {
 
 // src/gateway/access.ts
 import { createHash as createHash11, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
-import { appendFileSync as appendFileSync5, mkdirSync as mkdirSync16, openSync as openSync4, closeSync as closeSync4, fstatSync as fstatSync4, fchmodSync as fchmodSync3, readSync, constants as constants11 } from "node:fs";
-import { join as join47 } from "node:path";
+import { appendFileSync as appendFileSync5, mkdirSync as mkdirSync17, openSync as openSync4, closeSync as closeSync4, fstatSync as fstatSync4, fchmodSync as fchmodSync3, readSync, constants as constants11 } from "node:fs";
+import { join as join48 } from "node:path";
 var GatewayError = class extends Error {
   constructor(status, message, code = "gateway_error") {
     super(message);
@@ -202908,7 +204020,7 @@ var GatewayError = class extends Error {
   status;
   code;
 };
-var keysPath = (dir) => join47(dir, "pi-multi-account-gateway.json");
+var keysPath = (dir) => join48(dir, "pi-multi-account-gateway.json");
 function validateKeys(raw) {
   if (!record(raw) || raw.version !== 1 || !Array.isArray(raw.keys)) throw new Error("Invalid gateway keys file");
   const ids = /* @__PURE__ */ new Set();
@@ -202967,8 +204079,8 @@ var GatewayUsage = class {
   recent = [];
   path;
   constructor(dir) {
-    mkdirSync16(dir, { recursive: true, mode: 448 });
-    this.path = join47(dir, "pi-multi-account-usage.jsonl");
+    mkdirSync17(dir, { recursive: true, mode: 448 });
+    this.path = join48(dir, "pi-multi-account-usage.jsonl");
     this.fd = openSync4(this.path, constants11.O_RDWR | constants11.O_APPEND | constants11.O_CREAT | (constants11.O_NOFOLLOW ?? 0), 384);
     try {
       if (!fstatSync4(this.fd).isFile()) throw new Error("Usage ledger must be a regular file");
@@ -203079,11 +204191,11 @@ var GatewayUsage = class {
 import { createServer as createServer2 } from "node:http";
 import { hostname as hostname2 } from "node:os";
 import { isIP as isIP2 } from "node:net";
-import { randomUUID as randomUUID10, createHash as createHash12 } from "node:crypto";
-import { join as join48 } from "node:path";
+import { randomUUID as randomUUID11, createHash as createHash12 } from "node:crypto";
+import { join as join49 } from "node:path";
 
 // src/gateway/protocols.ts
-import { randomUUID as randomUUID9 } from "node:crypto";
+import { randomUUID as randomUUID10 } from "node:crypto";
 var protocolOf = (api) => api === "anthropic-messages" ? "messages" : api === "openai-completions" ? "chat" : ["openai-responses", "openai-codex-responses", "azure-openai-responses"].includes(api) ? "responses" : void 0;
 var object2 = (value) => {
   if (!record(value)) throw new GatewayError(400, "Expected a JSON object", "invalid_request_error");
@@ -203428,7 +204540,7 @@ function responseItems(m3, id) {
     }
   );
 }
-function encodeResponse(proto, m3, model2, id = randomUUID9().replaceAll("-", "")) {
+function encodeResponse(proto, m3, model2, id = randomUUID10().replaceAll("-", "")) {
   if (proto === "messages")
     return {
       id: `msg_${id}`,
@@ -203491,7 +204603,7 @@ var ProtocolEncoder = class {
   proto;
   model;
   includeUsage;
-  id = randomUUID9().replaceAll("-", "");
+  id = randomUUID10().replaceAll("-", "");
   sequence = 0;
   created = Math.floor(Date.now() / 1e3);
   started = false;
@@ -203887,18 +204999,18 @@ function vendorReason(status, body) {
 }
 async function relayNative(response, options) {
   if (!response.ok) {
-    let reason = "";
+    let reason2 = "";
     try {
-      reason = (await response.text()).slice(0, 600).replace(/\s+/g, " ");
+      reason2 = (await response.text()).slice(0, 600).replace(/\s+/g, " ");
     } catch {
       await response.body?.cancel().catch(() => void 0);
     }
-    if (reason && process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`upstream ${response.status}: ${reason}`);
+    if (reason2 && process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`upstream ${response.status}: ${reason2}`);
     const retry2 = response.headers.get("retry-after");
     const seconds2 = retry2 ? Number(retry2) || Math.ceil((Date.parse(retry2) - Date.now()) / 1e3) : void 0;
     throw new UpstreamFailure(
       response.status,
-      `Upstream request failed${vendorReason(response.status, reason)}`,
+      `Upstream request failed${vendorReason(response.status, reason2)}`,
       seconds2 !== void 0 && Number.isFinite(seconds2) && seconds2 > 0 ? seconds2 : void 0
     );
   }
@@ -203971,8 +205083,8 @@ function alive(pid) {
   }
 }
 async function claim(dir) {
-  const path17 = join48(dir, "pi-multi-account-gateway-owner.json");
-  const mine = { pid: process.pid, host: hostname2(), nonce: randomUUID10() };
+  const path17 = join49(dir, "pi-multi-account-gateway-owner.json");
+  const mine = { pid: process.pid, host: hostname2(), nonce: randomUUID11() };
   await updateJson(path17, null, async (owner) => {
     if (owner !== null && (!record(owner) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || owner.host !== mine.host || alive(owner.pid)))
       throw new Error(
@@ -204634,7 +205746,7 @@ async function main2(argv) {
 `);
     } else if (action === "add") {
       const input = rest.join(" ");
-      const text2 = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync23(input, "utf8")).trim();
+      const text2 = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync24(input, "utf8")).trim();
       if (!text2) throw new Error("provider add needs a definition: a file path, - for stdin, or the JSON itself");
       const added = await addProviderDef(dir, JSON.parse(text2));
       process.stdout.write(`added ${added.id} (${added.api}, ${added.models.length} models)
@@ -204686,9 +205798,132 @@ async function main2(argv) {
   clearInterval(interval);
   await handle.close();
 }
+
+// src/web-login.ts
+init_account_store();
+init_oauth3();
+var WEB_LOGIN_PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"];
+var flows = /* @__PURE__ */ new Map();
+var sequence2 = 0;
+var KEEP_FINISHED_MS = 10 * 6e4;
+var ABANDON_MS = 15 * 6e4;
+function sweep(now = Date.now()) {
+  for (const [id, flow] of flows) if (flow.finishedAt !== void 0 && now - flow.finishedAt > KEEP_FINISHED_MS) flows.delete(id);
+}
+function update(flow, patch) {
+  flow.view = { ...flow.view, ...patch };
+}
+function reason(error) {
+  return redactTokenText(error instanceof Error ? error.message : String(error)).replace(/\b(sk-ant-[a-z0-9]+-|sk-|xai-|gh[opsu]_)[A-Za-z0-9_-]{8,}/gi, "$1<redacted>").replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+/g, "<redacted jwt>").slice(0, 300);
+}
+async function startLogin(request2) {
+  sweep();
+  if (!WEB_LOGIN_PROVIDERS.includes(request2.provider) && request2.adapter === void 0) throw new Error(`sign-in for ${request2.provider} is only in a session's /accounts`);
+  const parsed = parseAccountName(request2.name);
+  if (!parsed.ok) throw new Error(parsed.error);
+  if (isDefaultPiLoginName(parsed.name)) throw new Error(`"default" is pi's own login; use /login in a session`);
+  for (const flow2 of flows.values())
+    if (flow2.view.status === "running" && flow2.view.provider === request2.provider && flow2.view.name === parsed.name) return flow2.view;
+  const adapter = request2.adapter ?? patchedProviders().find((candidate) => candidate.id === request2.provider);
+  if (adapter === void 0) throw new Error(`unknown provider "${request2.provider}"`);
+  const store = new LocklessReadAccountStore();
+  const existing = getOwnCredential((await store.readProviderAsync(adapter.id)).accounts, parsed.name);
+  if (request2.mode === "renew" && existing === void 0) throw new Error(`no ${adapter.id} account "${parsed.name}" to sign in again`);
+  if (request2.mode === "add" && existing !== void 0) throw new Error(`${adapter.id} already has an account "${parsed.name}"; sign it in again from its row`);
+  const id = `login-${String(++sequence2)}-${String(Date.now())}`;
+  const controller = new AbortController();
+  const flow = { view: { id, provider: adapter.id, name: parsed.name, mode: request2.mode, status: "running", progress: "starting\u2026" }, controller };
+  flows.set(id, flow);
+  const abandon = setTimeout(() => {
+    controller.abort(new Error("no answer for 15 minutes"));
+  }, ABANDON_MS);
+  abandon.unref?.();
+  void (async () => {
+    try {
+      const aborted = new Promise((_2, reject) => {
+        controller.signal.addEventListener("abort", () => {
+          reject(controller.signal.reason instanceof Error ? controller.signal.reason : new Error("cancelled"));
+        }, { once: true });
+      });
+      const credential = await Promise.race([aborted, adapter.oauth.login(
+        {
+          signal: controller.signal,
+          notify: (event) => {
+            if (event.type === "auth_url") update(flow, { url: event.url, ...event.instructions === void 0 ? {} : { instructions: event.instructions }, progress: void 0 });
+            else if (event.type === "device_code") update(flow, { device: { code: event.userCode, uri: event.verificationUri }, progress: void 0 });
+            else if (event.type === "progress") update(flow, { progress: event.message });
+            else if (event.type === "info") update(flow, { info: event.message });
+          },
+          prompt: (prompt) => new Promise((resolve14, reject) => {
+            const shown = prompt.type === "select" ? { kind: "select", message: prompt.message, options: prompt.options } : { kind: prompt.type, message: prompt.message, ...prompt.placeholder === void 0 ? {} : { placeholder: prompt.placeholder } };
+            update(flow, { prompt: shown });
+            const clear = () => {
+              flow.answer = void 0;
+              flow.reject = void 0;
+              if (flow.view.prompt === shown) update(flow, { prompt: void 0 });
+            };
+            flow.answer = (text2) => {
+              clear();
+              resolve14(text2);
+            };
+            flow.reject = (error) => {
+              clear();
+              reject(error);
+            };
+            prompt.signal?.addEventListener("abort", () => {
+              clear();
+              reject(new Error("answered elsewhere"));
+            }, { once: true });
+          })
+        },
+        createLoginOptions(request2.cwd ?? process.cwd())
+      )]);
+      controller.signal.throwIfAborted();
+      const previous = (await store.readProviderAsync(adapter.id)).accounts[parsed.name];
+      const saved = preserveCredentialMetadata(
+        previous?.type === "oauth" ? previous : { type: "oauth", access: "", refresh: "", expires: 0 },
+        normalizeStoredCredential(credential, parsed.name)
+      );
+      await store.updateProvider(adapter.id, (state3) => ({ ...state3, accounts: defineOwn(state3.accounts, parsed.name, saved) }));
+      update(flow, { status: "done", prompt: void 0, progress: void 0, url: void 0, device: void 0 });
+    } catch (error) {
+      const cancelled = controller.signal.aborted && controller.signal.reason instanceof Error && controller.signal.reason.message === "cancelled";
+      update(flow, { status: cancelled ? "cancelled" : "failed", prompt: void 0, progress: void 0, ...cancelled ? {} : { error: reason(controller.signal.aborted ? controller.signal.reason : error) } });
+    } finally {
+      clearTimeout(abandon);
+      flow.finishedAt = Date.now();
+    }
+  })();
+  return flow.view;
+}
+function loginState(id) {
+  sweep();
+  const flow = flows.get(id);
+  if (flow === void 0) throw new Error("this sign-in is no longer known; start it again");
+  return flow.view;
+}
+function answerLogin(id, text2) {
+  const flow = flows.get(id);
+  if (flow === void 0) throw new Error("this sign-in is no longer known; start it again");
+  if (flow.answer === void 0) throw new Error("this sign-in is not waiting for an answer");
+  flow.answer(text2.trim());
+  return flow.view;
+}
+function cancelLogin(id) {
+  const flow = flows.get(id);
+  if (flow === void 0) throw new Error("this sign-in is no longer known");
+  if (flow.view.status === "running") {
+    flow.reject?.(new Error("cancelled"));
+    flow.controller.abort(new Error("cancelled"));
+  }
+  return flow.view;
+}
 export {
-  liveToken,
-  main2 as main
+  answerLogin,
+  cancelLogin,
+  loginState,
+  main2 as main,
+  startLogin
 };
 /*! Bundled license information:
 

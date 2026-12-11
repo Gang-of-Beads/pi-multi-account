@@ -280,3 +280,28 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 		mock.timers.reset();
 	}
 }
+
+// Sign-in operations check what the page sends before the sign-in module sees it.
+{
+	const seen: unknown[] = [];
+	const module = {
+		startLogin: async (request: unknown) => { seen.push(["start", request]); return { id: "login-1-1" }; },
+		loginState: (id: string) => { seen.push(["state", id]); return { id }; },
+		answerLogin: (id: string, text: string) => { seen.push(["answer", id, text]); return { id }; },
+		cancelLogin: (id: string) => { seen.push(["cancel", id]); return { id }; },
+	};
+	const api = operationsFor(cli({}).run, "/tmp", async () => module);
+	await api["accounts.login.start"]!({ provider: "anthropic", name: "work", mode: "renew" }, { signal });
+	await assert.rejects(api["accounts.login.start"]!({ provider: "anthropic", name: "work", mode: "steal" }, { signal }), /mode is/);
+	await assert.rejects(api["accounts.login.start"]!({ provider: "nope", name: "work", mode: "add" }, { signal }), /unknown provider/);
+	await assert.rejects(api["accounts.login.start"]!({ provider: "anthropic", name: "--x", mode: "add" }, { signal }), /account name/);
+	await api["accounts.login.state"]!({ id: "login-1-1" }, { signal });
+	await assert.rejects(api["accounts.login.state"]!({ id: "../etc" }, { signal }), /sign-in id/);
+	await api["accounts.login.answer"]!({ id: "login-1-1", text: "" }, { signal });
+	await assert.rejects(api["accounts.login.answer"]!({ id: "login-1-1" }, { signal }), /answer is needed/);
+	await assert.rejects(api["accounts.login.answer"]!({ id: "login-1-1", text: "x".repeat(9000) }, { signal }), /answer is needed/);
+	await api["accounts.login.cancel"]!({ id: "login-1-1" }, { signal });
+	assert.deepEqual(seen, [["start", { provider: "anthropic", name: "work", mode: "renew" }], ["state", "login-1-1"], ["answer", "login-1-1", ""], ["cancel", "login-1-1"]], "only valid requests reach the module; a blank answer is one (Copilot's default)");
+	await assert.rejects(operationsFor(cli({}).run, "/tmp")["accounts.login.start"]!({ provider: "anthropic", name: "w", mode: "add" }, { signal }), /not available/);
+	console.log("ok: sign-in operations validate what the page sends");
+}

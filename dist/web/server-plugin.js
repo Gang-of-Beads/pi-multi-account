@@ -2,6 +2,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
+import { pathToFileURL } from "node:url";
 
 // web/accountsList.ts
 function windowLabel(id, windowSeconds) {
@@ -261,7 +262,12 @@ function runnerFor(context) {
     return { stdout: answer.stdout, stderr: answer.stderr, code: answer.exitCode ?? 0 };
   };
 }
-function operationsFor(run, agentDir = agentDirOf({})) {
+function operationsFor(run, agentDir = agentDirOf({}), login = () => Promise.reject(new Error("sign-in is not available on this host"))) {
+  const idOf = (input) => {
+    const id = stringField(input, "id");
+    if (id === void 0 || !/^login-\d+-\d+$/.test(id)) throw new Error("a sign-in id is needed");
+    return id;
+  };
   const write = (args) => async (input, { signal }) => {
     const { stdout, stderr, code } = await run(args(input), signal);
     if (code !== 0) throw new Error(stderr.trim() || "the change was refused");
@@ -308,6 +314,19 @@ ${await tail(join(agentDir, file))}`;
         Date.now()
       );
     },
+    // Sign-in runs in the daemon; the page starts it, reads where it stands, answers, or cancels.
+    "accounts.login.start": async (input) => {
+      const mode = stringField(input, "mode");
+      if (mode !== "add" && mode !== "renew") throw new Error('mode is "add" or "renew"');
+      return await (await login()).startLogin({ provider: providerOf(input), name: nameOf(input), mode });
+    },
+    "accounts.login.state": async (input) => (await login()).loginState(idOf(input)),
+    "accounts.login.answer": async (input) => {
+      const text = stringField(input, "text");
+      if (text === void 0 || text.length > 8192) throw new Error("an answer is needed");
+      return (await login()).answerLogin(idOf(input), text);
+    },
+    "accounts.login.cancel": async (input) => (await login()).cancelLogin(idOf(input)),
     "accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
     "accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
     // Every subscription at once (no provider), one provider's, or one account's.
@@ -337,7 +356,9 @@ var plugin = {
   activate: (context) => {
     const run = runnerFor(context);
     startQuotaSampler(run);
-    return { operations: operationsFor(run, agentDirOf(process.env)) };
+    let loaded;
+    const login = () => loaded ??= import(pathToFileURL(join(context.packageRoot, "dist", "cli.js")).href);
+    return { operations: operationsFor(run, agentDirOf(process.env), login) };
   }
 };
 var server_plugin_default = plugin;

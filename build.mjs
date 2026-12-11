@@ -17,6 +17,8 @@ if (pkg.piWeb.plugins[0].module !== module) {
 }
 await esbuild.build({ ...shared, entryPoints: ["web/pi-web-plugin.ts"], outfile: module, platform: "browser" });
 await esbuild.build({ ...shared, entryPoints: ["web/server-plugin.ts"], outfile: "dist/web/server-plugin.js", platform: "node" });
+// One bundle for the bin and the page's sign-in (which the daemon loads in-process): the two share
+// nearly every library, and PI WEB caps a plugin package at 16 MB.
 // The bin is run by npm, outside pi, where the peer packages are not guaranteed to be installed: it
 // carries them. `src/` stays for pi's own loader, which has them.
-await esbuild.build({ ...shared, entryPoints: ["src/cli.ts"], outfile: "dist/cli.js", platform: "node", external: ["node:*"], banner: { js: "#!/usr/bin/env node\nimport { createRequire as __cr } from \"node:module\";\nconst require = __cr(import.meta.url);" } });
+await esbuild.build({ ...shared, entryPoints: ["src/cli-bundle.ts"], outfile: "dist/cli.js", platform: "node", external: ["node:*"], banner: { js: "#!/usr/bin/env node\nimport { createRequire as __cr } from \"node:module\";\nconst require = __cr(import.meta.url);" } });

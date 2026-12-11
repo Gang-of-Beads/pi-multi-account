@@ -105,6 +105,40 @@ export function usageViews(answer: unknown): Map<string, UsageView> {
 	return views;
 }
 
+/** Sign-in methods that do not need a browser on the daemon's own machine. */
+const HEADLESS = /copy_code|device_code|manual|headless/;
+
+/** Whether the page is open on another device than the one running PI WEB (a browser login returns to localhost there). */
+function remote(): boolean {
+	const host = (globalThis as { location?: { hostname?: string } }).location?.hostname ?? "localhost";
+	return !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(host);
+}
+
+/** What the daemon reports of a sign-in (src/web-login.ts `LoginView`). */
+interface LoginView {
+	readonly id: string;
+	readonly status: "running" | "done" | "failed" | "cancelled";
+	readonly url?: string;
+	readonly instructions?: string;
+	readonly device?: { readonly code: string; readonly uri: string };
+	readonly prompt?: { readonly kind: string; readonly message: string; readonly placeholder?: string; readonly options?: readonly { readonly id: string; readonly label: string }[] };
+	readonly progress?: string;
+	readonly info?: string;
+	readonly error?: string;
+}
+
+/** A sign-in on the page: naming it (a new account), running, or showing how it ended. */
+export interface LoginState {
+	provider: string;
+	mode: "add" | "renew";
+	name?: string;
+	/** What the reader is typing: the new account's name, then the code or URL a prompt asks for. */
+	draft: string;
+	view?: LoginView;
+	error?: string;
+	poll?: ReturnType<typeof setInterval>;
+}
+
 /** What the page keeps between draws: the last list, per-row notes and busy keys, open panels. */
 interface PageState {
 	families: ProviderRows[];
@@ -116,6 +150,8 @@ interface PageState {
 	history?: History;
 	scale: "hours" | "days";
 	dimension: Dimension;
+	/** The sign-in being set up or running; one at a time. */
+	login?: LoginState;
 	notes: Map<string, string>;
 	busy: Set<string>;
 	open: Set<string>;
@@ -209,6 +245,126 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			state.reading = false;
 		}
 	};
+	/** The provider's label as the page shows it. */
+	const labelOf = (provider: string): string => state.families.find((family) => family.provider === provider)?.label ?? provider;
+	const stopPolling = (): void => {
+		if (state.login?.poll !== undefined) clearInterval(state.login.poll);
+		if (state.login !== undefined) state.login.poll = undefined;
+	};
+	/** Follow a running sign-in once a second until it ends; then the list and that provider's usage are read again. */
+	const follow = (): void => {
+		const login = state.login;
+		if (login === undefined || login.view === undefined || login.poll !== undefined) return;
+		const id = login.view.id;
+		const tick: ReturnType<typeof setInterval> = setInterval(() => {
+			void call(CHANNELS.loginState, { id })
+				.then((answer) => {
+					if (state.login !== login) return;
+					login.view = answer as LoginView;
+					if (login.view.status !== "running") {
+						stopPolling();
+						if (login.view.status === "done") void read().then(() => readUsage(login.provider));
+					}
+					redraw();
+				})
+				.catch((error: unknown) => {
+					if (state.login !== login) return;
+					login.error = error instanceof Error ? error.message : "the sign-in could not be read";
+					stopPolling();
+					redraw();
+				});
+		}, 1000);
+		login.poll = tick;
+		(tick as unknown as { unref?: () => void }).unref?.();
+	};
+	const startLogin = async (login: LoginState): Promise<void> => {
+		login.error = undefined;
+		redraw();
+		try {
+			login.view = (await call(CHANNELS.loginStart, { provider: login.provider, name: login.name, mode: login.mode })) as LoginView;
+			login.draft = "";
+			follow();
+		} catch (error) {
+			login.error = error instanceof Error ? error.message : "the sign-in could not start";
+		}
+		redraw();
+	};
+	const closeLogin = (): void => {
+		const login = state.login;
+		stopPolling();
+		state.login = undefined;
+		if (login?.view?.status === "running") void call(CHANNELS.loginCancel, { id: login.view.id }).catch(() => undefined);
+		redraw();
+	};
+	const button = (label: string, run: () => void, options: { primary?: boolean; tone?: "danger"; disabled?: boolean } = {}) =>
+		host.renderButton({ label, run, primary: options.primary === true, ...(options.tone === undefined ? {} : { tone: options.tone }), disabled: options.disabled === true });
+	const field = (login: LoginState, placeholder: string, secret = false) => html`<input
+		type=${secret ? "password" : "text"}
+		autocomplete="off"
+		spellcheck="false"
+		.value=${login.draft}
+		placeholder=${placeholder}
+		@input=${(event: Event): void => { login.draft = (event.target as HTMLInputElement).value; }}
+		style="width:100%;box-sizing:border-box;min-height:36px;padding:6px 10px;border:1px solid var(--pi-border);border-radius:var(--pi-radius-md,8px);background:var(--pi-surface);color:var(--pi-text);font:inherit"
+	/>`;
+	/** The panel of a sign-in: what to do next, in the reader's words. */
+	const loginBody = (): unknown => {
+		const login = state.login;
+		if (login === undefined) return "";
+		const muted = "color:var(--pi-muted);font-size:var(--pi-text-xs,12px)";
+		const row = (...items: unknown[]) => html`<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">${items}</div>`;
+		const errorLine = login.error === undefined ? "" : html`<p style="margin:0;color:var(--pi-danger)">${login.error}</p>`;
+		// Naming a new account.
+		if (login.view === undefined)
+			return html`<div style="display:grid;gap:8px;padding:4px 0 8px">
+				<label style=${muted}>Name for the new ${labelOf(login.provider)} account (letters, digits, . _ -)</label>
+				${field(login, "e.g. work")}
+				${errorLine}
+				${row(button("Start sign-in", () => { login.name = login.draft.trim(); void startLogin(login); }, { primary: true }), button("Cancel", closeLogin))}
+			</div>`;
+		const view = login.view;
+		if (view.status === "done")
+			return html`<div style="display:grid;gap:8px;padding:4px 0 8px"><p style="margin:0">Signed in. ${login.name} is saved${login.mode === "add" ? "; open its row to use it" : " and keeps its place in the fallback"}.</p>${row(button("Close", closeLogin, { primary: true }))}</div>`;
+		if (view.status !== "running")
+			return html`<div style="display:grid;gap:8px;padding:4px 0 8px"><p style="margin:0;color:var(--pi-danger)">${view.status === "cancelled" ? "Cancelled." : `Sign-in failed: ${view.error ?? "no reason given"}`}</p>${row(button("Try again", () => { login.view = undefined; if (login.mode === "renew" || login.name !== undefined) void startLogin(login); else redraw(); }, { primary: true }), button("Close", closeLogin))}</div>`;
+		const prompt = view.prompt;
+		return html`<div style="display:grid;gap:10px;padding:4px 0 8px">
+			${view.url === undefined ? "" : html`<div style="display:grid;gap:6px">
+				<span style=${muted}>1. Open the sign-in page and approve.</span>
+				<a href=${view.url} target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;justify-content:center;min-height:36px;padding:0 14px;border-radius:var(--pi-radius-md,8px);background:var(--pi-accent);color:var(--pi-on-accent,#fff);text-decoration:none;font-weight:600;width:max-content">Open sign-in page ↗</a>
+				${view.instructions === undefined ? "" : html`<span style=${muted}>${view.instructions}</span>`}
+			</div>`}
+			${view.device === undefined ? "" : html`<div style="display:grid;gap:6px">
+				<span style=${muted}>Enter this code at the verification page:</span>
+				<code style="font-size:1.4em;letter-spacing:.12em;user-select:all">${view.device.code}</code>
+				<a href=${view.device.uri} target="_blank" rel="noopener noreferrer" style="color:var(--pi-accent)">${view.device.uri} ↗</a>
+			</div>`}
+			${prompt === undefined ? "" : prompt.kind === "select" && prompt.options !== undefined
+				? html`<div style="display:grid;gap:6px"><span>${prompt.message}</span>${row(...prompt.options.map((option) => button(option.label, () => { void answer(option.id); }, { primary: remote() && HEADLESS.test(option.id) })))}${remote() && prompt.options.some((option) => HEADLESS.test(option.id)) ? html`<span style=${muted}>This page is open away from the machine running PI WEB, where a browser login would return; the headless option works from here.</span>` : ""}</div>`
+				: html`<div style="display:grid;gap:6px">
+					<span style=${muted}>${view.url === undefined ? "" : "2. "}${prompt.message}</span>
+					${field(login, prompt.placeholder ?? (prompt.kind === "manual_code" ? "paste the code, or the whole address you were sent to" : ""), prompt.kind === "secret")}
+					${row(button("Submit", () => { void answer(login.draft); }, { primary: true }))}
+				</div>`}
+			${view.progress === undefined ? "" : html`<span style=${muted}>${view.progress}</span>`}
+			${view.info === undefined ? "" : html`<span style=${muted}>${view.info}</span>`}
+			${errorLine}
+			${row(button("Cancel", closeLogin))}
+		</div>`;
+	};
+	const answer = async (text: string): Promise<void> => {
+		const login = state.login;
+		// A plain text prompt may take a blank answer (Copilot: blank means github.com); a code may not.
+		if (login?.view === undefined || (text.trim() === "" && login.view.prompt?.kind !== "text")) return;
+		try {
+			login.view = (await call(CHANNELS.loginAnswer, { id: login.view.id, text })) as LoginView;
+			login.draft = "";
+			login.error = undefined;
+		} catch (error) {
+			login.error = error instanceof Error ? error.message : "the answer was not taken";
+		}
+		redraw();
+	};
 	const controls = {
 		activate: (provider: string, name: string): void => {
 			// The old answer described the previous credential; drop it rather than let it outrank the row.
@@ -220,6 +376,27 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			void askRemove(provider, name);
 		},
 		refreshUsage: (provider: string): void => { void readUsage(provider); },
+		signIn: (provider: string, name?: string): void => {
+			// One sign-in at a time; a new press replaces one that has not started or has ended.
+			if (state.login?.view?.status === "running") return;
+			stopPolling();
+			state.login = { provider, mode: name === undefined ? "add" : "renew", ...(name === undefined ? {} : { name }), draft: "" };
+			if (name !== undefined) void startLogin(state.login);
+			context.host.requestRender();
+		},
+		login: () => {
+			const login = state.login;
+			if (login === undefined) return undefined;
+			const status = login.view === undefined
+				? { label: login.error === undefined ? "name it" : "check the name", tone: "neutral" as const }
+				: login.view.status === "done"
+					? { label: "signed in", tone: "good" as const }
+					: login.view.status === "running"
+						? { label: login.view.prompt !== undefined ? "waiting for you" : "in progress", tone: "attention" as const }
+						: { label: login.view.status, tone: "problem" as const };
+			return { provider: login.provider, ...(login.name === undefined ? {} : { name: login.name }), status };
+		},
+		loginBody,
 		usage: (provider: string, name: string): UsageView | undefined => state.usage.get(`${provider}/${name}`),
 		note: (provider: string, name: string): string | undefined => state.notes.get(`${provider}/${name}`),
 		busy: (key: string): boolean => state.busy.has(key),
@@ -313,6 +490,7 @@ const plugin: PiWebPlugin = {
 			dispose: (): void => {
 				if (state.ticking !== undefined) clearInterval(state.ticking);
 				state.ticking = undefined;
+				if (state.login?.poll !== undefined) clearInterval(state.login.poll);
 			},
 			contributions: {
 				globalPanels: [{

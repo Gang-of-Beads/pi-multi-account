@@ -2,6 +2,7 @@ import type { JsonValue, PiWebServerPlugin, ServerPluginActivationContext } from
 import { readFileSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { historyOf } from "./history.js";
 import { join } from "node:path";
 
@@ -207,7 +208,24 @@ function runnerFor(context: ServerPluginActivationContext): CliRunner {
 	};
 }
 
-export function operationsFor(run: CliRunner, agentDir: string = agentDirOf({})): Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<JsonValue>> {
+/** The sign-in surface of `dist/cli.js`, loaded on first use. */
+export interface LoginModule {
+	startLogin(request: { provider: string; name: string; mode: "add" | "renew" }): Promise<unknown>;
+	loginState(id: string): unknown;
+	answerLogin(id: string, text: string): unknown;
+	cancelLogin(id: string): unknown;
+}
+
+export function operationsFor(
+	run: CliRunner,
+	agentDir: string = agentDirOf({}),
+	login: () => Promise<LoginModule> = () => Promise.reject(new Error("sign-in is not available on this host")),
+): Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<JsonValue>> {
+	const idOf = (input: unknown): string => {
+		const id = stringField(input, "id");
+		if (id === undefined || !/^login-\d+-\d+$/.test(id)) throw new Error("a sign-in id is needed");
+		return id;
+	};
 	const write = (args: (input: unknown) => string[]) => async (input: unknown, { signal }: { signal: AbortSignal }): Promise<JsonValue> => {
 		const { stdout, stderr, code } = await run(args(input), signal);
 		if (code !== 0) throw new Error(stderr.trim() || "the change was refused");
@@ -257,6 +275,19 @@ export function operationsFor(run: CliRunner, agentDir: string = agentDirOf({}))
 				Date.now(),
 			) as unknown as JsonValue;
 		},
+		// Sign-in runs in the daemon; the page starts it, reads where it stands, answers, or cancels.
+		"accounts.login.start": async (input): Promise<JsonValue> => {
+			const mode = stringField(input, "mode");
+			if (mode !== "add" && mode !== "renew") throw new Error('mode is "add" or "renew"');
+			return (await (await login()).startLogin({ provider: providerOf(input), name: nameOf(input), mode })) as JsonValue;
+		},
+		"accounts.login.state": async (input): Promise<JsonValue> => (await login()).loginState(idOf(input)) as JsonValue,
+		"accounts.login.answer": async (input): Promise<JsonValue> => {
+			const text = stringField(input, "text");
+			if (text === undefined || text.length > 8192) throw new Error("an answer is needed");
+			return (await login()).answerLogin(idOf(input), text) as JsonValue;
+		},
+		"accounts.login.cancel": async (input): Promise<JsonValue> => (await login()).cancelLogin(idOf(input)) as JsonValue,
 		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
 		"accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
 		// Every subscription at once (no provider), one provider's, or one account's.
@@ -294,7 +325,10 @@ const plugin: PiWebServerPlugin = {
 	activate: (context) => {
 		const run = runnerFor(context);
 		startQuotaSampler(run);
-		return { operations: operationsFor(run, agentDirOf(process.env)) };
+		// Loaded once, on the first sign-in: it is large and most page loads never need it.
+		let loaded: Promise<LoginModule> | undefined;
+		const login = (): Promise<LoginModule> => (loaded ??= import(pathToFileURL(join(context.packageRoot, "dist", "cli.js")).href) as Promise<LoginModule>);
+		return { operations: operationsFor(run, agentDirOf(process.env), login) };
 	},
 };
 
