@@ -36887,8 +36887,8 @@ function getBunSandboxEnvValue(name) {
   if (procEnvCache === null) {
     procEnvCache = /* @__PURE__ */ new Map();
     try {
-      const { readFileSync: readFileSync25 } = __require("node:fs");
-      const data = readFileSync25("/proc/self/environ", "utf-8");
+      const { readFileSync: readFileSync26 } = __require("node:fs");
+      const data = readFileSync26("/proc/self/environ", "utf-8");
       for (const entry of data.split("\0")) {
         const idx = entry.indexOf("=");
         if (idx > 0) {
@@ -152571,7 +152571,7 @@ var require_core = __commonJS({
       return match3 && match3.index === 0;
     }
     var BACKREF_RE = /\[(?:[^\\\]]|\\.)*\]|\(\??|\\([1-9][0-9]*)|\\./;
-    function join51(regexps, separator = "|") {
+    function join52(regexps, separator = "|") {
       let numCaptures = 0;
       return regexps.map((regex) => {
         numCaptures += 1;
@@ -152875,7 +152875,7 @@ var require_core = __commonJS({
             this.exec = () => null;
           }
           const terminators = this.regexes.map((el) => el[1]);
-          this.matcherRe = langRe(join51(terminators), true);
+          this.matcherRe = langRe(join52(terminators), true);
           this.lastIndex = 0;
         }
         /** @param {string} s */
@@ -201524,7 +201524,7 @@ __export(activity_exports, {
   resolveAccount: () => resolveAccount
 });
 import { appendFile, open as open5, rename as rename2, stat as stat6, unlink as unlink2 } from "node:fs/promises";
-import { join as join47 } from "node:path";
+import { join as join48 } from "node:path";
 function resolveAccount(providerId, lookup) {
   if (lookup.isPool(providerId)) return { provider: "anthropic", account: lookup.poolAccount(providerId) ?? lookup.accounts("anthropic").active };
   const native = NATIVE[providerId];
@@ -201591,20 +201591,20 @@ var init_activity = __esm({
     PREFIXES = { anthropic: "anthropic", codex: "openai-codex", xai: "xai", copilot: "github-copilot" };
     NATIVE = { anthropic: "anthropic", "openai-codex": "openai-codex", codex: "openai-codex", xai: "xai", "github-copilot": "github-copilot", copilot: "github-copilot" };
     MAX_BYTES = 8 * 1024 * 1024;
-    activityPath = (dir = getAgentDir()) => join47(dir, "pi-multi-account-activity.jsonl");
+    activityPath = (dir = getAgentDir()) => join48(dir, "pi-multi-account-activity.jsonl");
   }
 });
 
 // src/cli.ts
 init_dist11();
-import { readFileSync as readFileSync24 } from "node:fs";
+import { readFileSync as readFileSync25 } from "node:fs";
 import { parseArgs as parseArgs2 } from "node:util";
 
 // src/core/engine.ts
 init_dist3();
 init_all();
 import { createHash as createHash10 } from "node:crypto";
-import { join as join45 } from "node:path";
+import { join as join46 } from "node:path";
 
 // src/account-store.ts
 init_dist11();
@@ -202700,6 +202700,11 @@ function withExtraModels(base, extras = EXTRA_ANTHROPIC_MODELS) {
   return [...base, ...extras.filter((model2) => !known.has(model2.id))];
 }
 
+// src/refresh.ts
+init_dist11();
+import { readFileSync as readFileSync21, writeFileSync as writeFileSync14 } from "node:fs";
+import { join as join42 } from "node:path";
+
 // src/core/credentials.ts
 init_account_store();
 function isApiKeyCredential(credential) {
@@ -202847,6 +202852,27 @@ function isCredentialSuspect(providerId, accountName) {
   return suspectCredentials.has(suspectKey(providerId, accountName));
 }
 var refreshFailures = /* @__PURE__ */ new Map();
+var persistedRefreshFailures;
+var refreshFailuresPath = () => join42(getAgentDir(), "pi-multi-account-refresh-failures.json");
+function persistedFailures(now) {
+  if (persistedRefreshFailures !== void 0) return persistedRefreshFailures;
+  const loaded = /* @__PURE__ */ new Map();
+  try {
+    for (const [key, failure] of Object.entries(JSON.parse(readFileSync21(refreshFailuresPath(), "utf8")))) {
+      if (failure.nextAttemptAt > now) loaded.set(key, failure);
+    }
+  } catch {
+  }
+  persistedRefreshFailures = loaded;
+  return loaded;
+}
+function persistRefreshFailures() {
+  try {
+    writeFileSync14(refreshFailuresPath(), JSON.stringify(Object.fromEntries(persistedFailures(Date.now()))));
+  } catch (error) {
+    logDebug("refresh.failures_unwritten", { detail: errorMessage6(error) });
+  }
+}
 var RETRY_BASE_MS = 60 * 1e3;
 var RETRY_MAX_MS = 15 * 60 * 1e3;
 var RELOGIN_RETRY_MS = 6 * 60 * 60 * 1e3;
@@ -202873,6 +202899,8 @@ function recordRefreshFailure(providerId, accountName, error, credential, now = 
     credential: fingerprint(credential?.access)
   };
   refreshFailures.set(key, failure);
+  persistedFailures(now).set(key, failure);
+  persistRefreshFailures();
   const fields = {
     provider: providerId,
     account: accountName,
@@ -202886,8 +202914,21 @@ function recordRefreshFailure(providerId, accountName, error, credential, now = 
   else logError("refresh.failed", fields);
 }
 function clearRefreshFailure(providerId, accountName) {
-  if (!refreshFailures.delete(refreshFailureKey(providerId, accountName))) return;
+  const key = refreshFailureKey(providerId, accountName);
+  if (persistedFailures(Date.now()).delete(key)) persistRefreshFailures();
+  if (!refreshFailures.delete(key)) return;
   logInfo("refresh.recovered", { provider: providerId, account: accountName });
+}
+function refreshBlockedUntil(providerId, accountName, credential, now) {
+  const key = refreshFailureKey(providerId, accountName);
+  const failure = refreshFailures.get(key) ?? persistedFailures(now).get(key);
+  if (!failure) return void 0;
+  if (failure.credential !== fingerprint(credential.access)) return void 0;
+  return failure.nextAttemptAt > now ? failure.nextAttemptAt : void 0;
+}
+function refreshFailureDetail(providerId, accountName) {
+  const key = refreshFailureKey(providerId, accountName);
+  return (refreshFailures.get(key) ?? persistedFailures(Date.now()).get(key))?.detail;
 }
 var inFlightRefreshes = /* @__PURE__ */ new WeakMap();
 async function refreshAccountCredential(store, provider2, accountName, credential, now = Date.now(), options = {}) {
@@ -202944,19 +202985,21 @@ async function refreshAccountCredentialOnce(store, provider2, accountName, crede
     });
   } catch (error) {
     const detail = conciseRefreshFailure(error);
-    if (isEndpointTrouble(errorMessage6(error)) && current.expires > now) {
-      if (options.force === true) {
-        markCredentialSuspect(provider2.id, accountName, `refresh deferred: ${detail.slice(0, 80)}`);
+    const reason2 = isEndpointTrouble(errorMessage6(error)) ? "endpoint" : "rejected";
+    recordRefreshFailure(provider2.id, accountName, error, current, now);
+    if (current.expires > now) {
+      if (options.force === true || reason2 === "rejected") {
+        markCredentialSuspect(provider2.id, accountName, `refresh ${reason2}: ${detail.slice(0, 80)}`);
       }
       logInfo("refresh.deferred", {
         provider: provider2.id,
         account: accountName,
+        reason: reason2,
         detail,
         expiresInMs: current.expires - now
       });
       return current;
     }
-    recordRefreshFailure(provider2.id, accountName, error, current, now);
     throw sanitizeRefreshError(provider2.id, accountName, error);
   }
   try {
@@ -202981,14 +203024,14 @@ async function refreshAccountCredentialOnce(store, provider2, accountName, crede
 // src/codex-catalog.ts
 init_dist11();
 import { randomUUID as randomUUID9 } from "node:crypto";
-import { readFileSync as readFileSync22 } from "node:fs";
+import { readFileSync as readFileSync23 } from "node:fs";
 import { mkdir as mkdir3, rename, rm as rm2, writeFile as writeFile4 } from "node:fs/promises";
-import { dirname as dirname25, join as join43 } from "node:path";
+import { dirname as dirname25, join as join44 } from "node:path";
 
 // src/codex-shared.ts
 init_dist11();
-import { readFileSync as readFileSync21 } from "node:fs";
-import { join as join42 } from "node:path";
+import { readFileSync as readFileSync22 } from "node:fs";
+import { join as join43 } from "node:path";
 var REFRESH_SKEW_MS3 = 5 * 60 * 1e3;
 
 // src/codex-catalog.ts
@@ -202999,12 +203042,12 @@ function applyContextWindows(models, windows) {
   return models.map((model2) => ({ ...model2, contextWindow: windows.get(model2.id) ?? model2.contextWindow }));
 }
 function catalogCacheFile() {
-  return join43(getAgentDir(), "pi-multi-account-codex-catalog.json");
+  return join44(getAgentDir(), "pi-multi-account-codex-catalog.json");
 }
 function readCachedCatalogs(file = catalogCacheFile()) {
   const catalogs = /* @__PURE__ */ new Map();
   try {
-    const raw = JSON.parse(readFileSync22(file, "utf8"));
+    const raw = JSON.parse(readFileSync23(file, "utf8"));
     for (const [accountId, entry] of Object.entries(raw.accounts ?? {})) {
       const windows = new Map(
         Object.entries(entry.windows ?? {}).filter((pair2) => positiveInteger(pair2[1]))
@@ -203018,15 +203061,15 @@ function readCachedCatalogs(file = catalogCacheFile()) {
 
 // src/core/provider-defs.ts
 init_compat();
-import { readFileSync as readFileSync23 } from "node:fs";
-import { join as join44 } from "node:path";
+import { readFileSync as readFileSync24 } from "node:fs";
+import { join as join45 } from "node:path";
 var PROVIDER_APIS = ["anthropic-messages", "openai-completions", "openai-responses"];
 var TRANSPORTS = {
   "anthropic-messages": streamSimple10,
   "openai-responses": streamSimple10,
   "openai-completions": streamSimple10
 };
-var providerDefsPath = (agentDir) => join44(agentDir, "pi-multi-account-providers.json");
+var providerDefsPath = (agentDir) => join45(agentDir, "pi-multi-account-providers.json");
 var ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 var BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github-copilot"];
 var BUILTIN_ALIAS = /^(anthropic|codex|xai|copilot)-/;
@@ -203122,7 +203165,7 @@ function parseProviderDefs(raw) {
 function readProviderDefs(agentDir) {
   let text2;
   try {
-    text2 = readFileSync23(providerDefsPath(agentDir), "utf8");
+    text2 = readFileSync24(providerDefsPath(agentDir), "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return { version: 1, providers: [] };
     throw error;
@@ -203205,9 +203248,9 @@ var accountProviderId = (provider2, account) => `${ACTIVE[provider2] ?? provider
 var PmaEngine = class {
   constructor(agentDir, options = {}) {
     this.agentDir = agentDir;
-    this.store = options.store ?? new LocklessReadAccountStore(join45(agentDir, "pi-accounts.json"));
+    this.store = options.store ?? new LocklessReadAccountStore(join46(agentDir, "pi-accounts.json"));
     this.catalog = new ModelCatalog(agentDir, options.fetch);
-    this.models = createModels({ credentials: nativeCredentials(join45(agentDir, "auth.json")) });
+    this.models = createModels({ credentials: nativeCredentials(join46(agentDir, "auth.json")) });
     this.baseline = new Map((options.providers ?? builtinProviders()).map((p) => [p.id, p]));
     this.definitions = readProviderDefs(agentDir).providers;
     for (const p of this.baseline.values()) {
@@ -203283,7 +203326,7 @@ var PmaEngine = class {
   }
   nativeSnapshot(id) {
     if (!["anthropic", "openai-codex", "xai", "github-copilot"].includes(id)) return void 0;
-    const stored = readJson(join45(this.agentDir, "auth.json"), {})[id];
+    const stored = readJson(join46(this.agentDir, "auth.json"), {})[id];
     const env2 = { anthropic: "ANTHROPIC_API_KEY", xai: "XAI_API_KEY", "github-copilot": "COPILOT_GITHUB_TOKEN" }[id];
     const token = stored?.access ?? stored?.key ?? (env2 ? process.env[env2] : void 0);
     if (!token) return void 0;
@@ -203419,10 +203462,12 @@ var PmaEngine = class {
     const found = await this.account(provider2, pinned);
     if (!found) return void 0;
     const adapter = patchedProviders().find((p) => p.id === provider2);
-    if (adapter && found.credential.type === "oauth" && (isCredentialSuspect(provider2, found.name) || found.credential.expires <= Date.now() + REFRESH_SKEW_MS2)) {
-      found.credential = await refreshAccountCredential(this.store, adapter, found.name, found.credential, Date.now(), {
-        force: isCredentialSuspect(provider2, found.name)
-      });
+    const suspect = isCredentialSuspect(provider2, found.name);
+    const credential = found.credential;
+    if (adapter && credential.type === "oauth" && (suspect || credential.expires <= Date.now() + REFRESH_SKEW_MS2)) {
+      const blocked = refreshBlockedUntil(provider2, found.name, credential, Date.now());
+      if (blocked === void 0 || credential.expires <= Date.now())
+        found.credential = await refreshAccountCredential(this.store, adapter, found.name, credential, Date.now(), { force: suspect });
     }
     signal.throwIfAborted();
     return found;
@@ -203453,7 +203498,7 @@ var PmaEngine = class {
     const base = this.baseModels(provider2);
     if (provider2 === "openai-codex") {
       const accountId = chatgptAccountId(stored.access);
-      const legacy = accountId ? readCachedCatalogs(join45(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : void 0;
+      const legacy = accountId ? readCachedCatalogs(join46(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : void 0;
       if (legacy) return applyContextWindows(base, legacy.windows);
     }
     return base;
@@ -203484,7 +203529,7 @@ var PmaEngine = class {
         }
       })
     );
-    const native = readJson(join45(this.agentDir, "auth.json"), {});
+    const native = readJson(join46(this.agentDir, "auth.json"), {});
     await Promise.all(
       this.dynamicProviders.map(async (p) => {
         if (options.refreshTokens === false && native[p.id]?.type === "oauth" && native[p.id].expires <= Date.now() + REFRESH_SKEW_MS2)
@@ -203573,7 +203618,7 @@ function isDefaultPiLoginName(value) {
 
 // src/core/routes.ts
 init_dist3();
-import { join as join46 } from "node:path";
+import { join as join47 } from "node:path";
 var REASONING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 var findRoute = (routes, name) => routes.find((r2) => r2.id === name) ?? routes.find((r2) => r2.aliases?.includes(name));
 var RETRY_BASE_MS2 = () => {
@@ -203593,7 +203638,7 @@ var sleep8 = (ms, signal) => new Promise((resolve14, reject) => {
   };
   signal?.addEventListener("abort", abort, { once: true });
 });
-var routesPath = (dir) => join46(dir, "pi-multi-account-routes.json");
+var routesPath = (dir) => join47(dir, "pi-multi-account-routes.json");
 function parseTarget(reference) {
   const slash = reference.indexOf("/");
   if (slash < 1) throw new Error("Use provider[@account]/model for each target");
@@ -204007,7 +204052,7 @@ async function accountUsages(engine, signal) {
 // src/gateway/access.ts
 import { createHash as createHash11, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
 import { appendFileSync as appendFileSync5, mkdirSync as mkdirSync17, openSync as openSync4, closeSync as closeSync4, fstatSync as fstatSync4, fchmodSync as fchmodSync3, readSync, constants as constants11 } from "node:fs";
-import { join as join48 } from "node:path";
+import { join as join49 } from "node:path";
 var GatewayError = class extends Error {
   constructor(status, message, code = "gateway_error") {
     super(message);
@@ -204017,7 +204062,7 @@ var GatewayError = class extends Error {
   status;
   code;
 };
-var keysPath = (dir) => join48(dir, "pi-multi-account-gateway.json");
+var keysPath = (dir) => join49(dir, "pi-multi-account-gateway.json");
 function validateKeys(raw) {
   if (!record(raw) || raw.version !== 1 || !Array.isArray(raw.keys)) throw new Error("Invalid gateway keys file");
   const ids = /* @__PURE__ */ new Set();
@@ -204077,7 +204122,7 @@ var GatewayUsage = class {
   path;
   constructor(dir) {
     mkdirSync17(dir, { recursive: true, mode: 448 });
-    this.path = join48(dir, "pi-multi-account-usage.jsonl");
+    this.path = join49(dir, "pi-multi-account-usage.jsonl");
     this.fd = openSync4(this.path, constants11.O_RDWR | constants11.O_APPEND | constants11.O_CREAT | (constants11.O_NOFOLLOW ?? 0), 384);
     try {
       if (!fstatSync4(this.fd).isFile()) throw new Error("Usage ledger must be a regular file");
@@ -204189,7 +204234,7 @@ import { createServer as createServer2 } from "node:http";
 import { hostname as hostname2 } from "node:os";
 import { isIP as isIP2 } from "node:net";
 import { randomUUID as randomUUID11, createHash as createHash12 } from "node:crypto";
-import { join as join49 } from "node:path";
+import { join as join50 } from "node:path";
 
 // src/gateway/protocols.ts
 import { randomUUID as randomUUID10 } from "node:crypto";
@@ -205080,7 +205125,7 @@ function alive(pid) {
   }
 }
 async function claim(dir) {
-  const path17 = join49(dir, "pi-multi-account-gateway-owner.json");
+  const path17 = join50(dir, "pi-multi-account-gateway-owner.json");
   const mine = { pid: process.pid, host: hostname2(), nonce: randomUUID11() };
   await updateJson(path17, null, async (owner) => {
     if (owner !== null && (!record(owner) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || owner.host !== mine.host || alive(owner.pid)))
@@ -205569,11 +205614,15 @@ var HELP = `pi-multi-account
 Shared data directory: Pi's agent dir, or --agent-dir <path>.
 The gateway never executes tools or starts an agent session.
 `;
+var USAGE_RENEW_SKEW_MS = 20 * 6e4;
 async function liveToken(store, provider2, name, credential, renew, adapter = patchedProviders().find((candidate) => candidate.id === provider2)) {
-  if (!renew || !backgroundRefreshEnabled() || credential.expires === void 0 || credential.expires > Date.now() + 6e4) return { token: credential.access };
+  if (!renew || !backgroundRefreshEnabled() || credential.expires === void 0 || credential.expires > Date.now() + USAGE_RENEW_SKEW_MS) return { token: credential.access };
   if (adapter === void 0) return { token: credential.access };
+  if (refreshBlockedUntil(provider2, name, credential, Date.now()) !== void 0) {
+    return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(refreshFailureDetail(provider2, name) ?? "") ? " (invalid_grant)" : ""}` };
+  }
   try {
-    return { token: (await refreshAccountCredential(store, adapter, name, credential)).access };
+    return { token: (await refreshAccountCredential(store, adapter, name, credential, void 0, { force: true })).access };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(detail) ? " (invalid_grant)" : ""}` };
@@ -205743,7 +205792,7 @@ async function main2(argv) {
 `);
     } else if (action === "add") {
       const input = rest.join(" ");
-      const text2 = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync24(input, "utf8")).trim();
+      const text2 = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync25(input, "utf8")).trim();
       if (!text2) throw new Error("provider add needs a definition: a file path, - for stdin, or the JSON itself");
       const added = await addProviderDef(dir, JSON.parse(text2));
       process.stdout.write(`added ${added.id} (${added.api}, ${added.models.length} models)
@@ -205800,7 +205849,7 @@ async function main2(argv) {
 init_account_store();
 init_dist11();
 init_account_store();
-import { join as join50 } from "node:path";
+import { join as join51 } from "node:path";
 var WEB_LOGIN_PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"];
 var flows = /* @__PURE__ */ new Map();
 var starting = /* @__PURE__ */ new Set();
@@ -205845,7 +205894,7 @@ async function startLogin(request2) {
   return flow.view;
 }
 function storeOf(agentDir) {
-  return new LocklessReadAccountStore(join50(agentDir, ACCOUNTS_FILE));
+  return new LocklessReadAccountStore(join51(agentDir, ACCOUNTS_FILE));
 }
 function run(flow, adapter, name, request2) {
   const controller = flow.controller;

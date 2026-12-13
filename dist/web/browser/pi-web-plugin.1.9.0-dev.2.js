@@ -14,7 +14,6 @@ var CHANNELS = {
   revision: "accounts.revision"
 };
 var SIGNIN_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"]);
-var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
 var RETIRED = /* @__PURE__ */ new Set(["google-antigravity"]);
 function windowKind(id) {
   if (/^(extra_usage|on_demand)$/.test(id)) return "overage";
@@ -51,7 +50,7 @@ function resetWords(now, resetAt) {
 function usageWords(now, usage) {
   if (usage === void 0) return void 0;
   if (usage.kind === "loading") return "reading usage\u2026";
-  if (usage.kind === "failed") return `usage: ${usage.error}`;
+  if (usage.kind === "failed") return /renewal failed/.test(usage.error) ? "refresh refused" : usage.error;
   if (usage.windows.length === 0) return "no allowance reported";
   return usage.windows.map((window) => `${window.label} ${String(window.leftPercent)}% left${window.leftPercent === 0 && window.resetAt !== void 0 ? `, ${resetWords(now, window.resetAt)}` : ""}`).join(" \xB7 ");
 }
@@ -127,6 +126,8 @@ function accountStatus(provider, account, controls) {
   if (account === void 0) return void 0;
   return statusFromUsage(account.kind === "oauth" ? controls.usage(provider, account.name) : void 0) ?? statusOf(account);
 }
+var TAG = { "needs sign-in": "sign-in", "limit reached": "limit", "on extra usage": "extra", "rate limited": "rate-limited", "not signed in": "not signed in" };
+var tagged = (name, status) => status === void 0 ? name : `${name} (${TAG[status.label] ?? status.label})`;
 var usable = (status) => status !== void 0 && status.tone !== "problem" && status.label !== "limit reached";
 function routingRows(families, routing, controls) {
   const rows = [];
@@ -134,16 +135,16 @@ function routingRows(families, routing, controls) {
   for (const pool of pools) {
     const family = families.find((candidate) => candidate.provider === pool.provider);
     if (family?.error !== void 0) {
-      rows.push({ id: `pool:${pool.name}`, title: `${pool.name}/*`, detail: `aggregate: accounts could not be read (${family.error})`, status: { label: "unknown", tone: "neutral" } });
+      rows.push({ id: `pool:${pool.name}`, title: `${pool.name}/*`, detail: `accounts could not be read (${family.error})`, status: { label: "unknown", tone: "neutral" } });
       continue;
     }
     const members = pool.order.map((name) => ({ name, status: accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls) }));
     const ready = members.filter((member) => usable(member.status)).length;
-    const chain = members.map((member) => member.status !== void 0 && (!usable(member.status) || member.status.label === "on extra usage") ? `${member.name} (${member.status.label})` : member.name).join(" \u2192 ");
+    const chain = members.map((member) => member.status !== void 0 && (!usable(member.status) || member.status.label === "on extra usage") ? tagged(member.name, member.status) : member.name).join(" \u2192 ");
     rows.push({
       id: `pool:${pool.name}`,
       title: `${pool.name}/*`,
-      detail: pool.order.length === 0 ? "aggregate with no account to try" : `aggregate: ${chain}`,
+      detail: pool.order.length === 0 ? "no account to try" : chain,
       status: pool.order.length === 0 ? { label: "empty", tone: "problem" } : ready === 0 ? { label: "none usable", tone: "problem" } : ready < pool.order.length ? { label: `${String(ready)} of ${String(pool.order.length)} usable`, tone: "attention" } : pool.order.length === 1 ? { label: "1 account, no fallback", tone: "attention" } : { label: `${String(pool.order.length)} accounts, fails over`, tone: "good" }
     });
   }
@@ -159,8 +160,8 @@ function routingRows(families, routing, controls) {
         const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin");
         const status = accountStatus(family.provider, active, controls);
         const name = active === void 0 ? "pi login" : active.kind === "builtin" ? "pi login" : active.name;
-        return usable(status) && status?.label !== "not signed in" ? name : `${name} (${status?.label ?? "unknown"})`;
-      })()} only \xB7 each account is also its own provider`,
+        return usable(status) && status?.label !== "not signed in" ? name : tagged(name, status ?? { label: "unknown", tone: "neutral" });
+      })()} only`,
       status: { label: "no fallback", tone: "neutral" }
     });
   }
@@ -168,7 +169,8 @@ function routingRows(families, routing, controls) {
     rows.push({
       id: `route:${route.id}`,
       title: `pma/${route.id}`,
-      detail: `route, ${route.mode}: ${route.targets.join(" \u2192 ")}`
+      detail: route.targets.join(" \u2192 "),
+      value: route.mode === "order" ? "route" : `route \xB7 ${route.mode}`
     });
   return rows;
 }
@@ -178,9 +180,14 @@ function accountsListModel(families, now, controls, readState = { reading: false
   const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
   if (anyStored) {
     const summary = controls.spendSummary();
+    const reading = controls.readingUsage();
     groups.push({
       id: "usage",
       heading: "Overview",
+      // One refresh for every allowance on the page: they are read in one call anyway.
+      headingAction: { id: "usage:refresh", label: reading ? "Reading\u2026" : "Refresh usage", disabled: reading, run: () => {
+        controls.refreshUsage();
+      } },
       rows: [{
         id: "usage:chart",
         title: summary === void 0 ? "Usage" : `Usage \xB7 ${summary.window}`,
@@ -196,6 +203,7 @@ function accountsListModel(families, now, controls, readState = { reading: false
   const loginsOnly = [];
   const notSetUp = [];
   const canAdd = [];
+  const offers = [];
   for (const family of families) {
     const stored = family.accounts.filter((account) => account.kind !== "builtin");
     const login = family.accounts.find((account) => account.kind === "builtin");
@@ -206,12 +214,13 @@ function accountsListModel(families, now, controls, readState = { reading: false
     if (stored.length === 0) {
       const piLogin = family.accounts.find((account) => account.kind === "builtin");
       const flow = signing !== void 0 && signing.provider === family.provider ? { status: signing.status, expansion: { expanded: true, onToggle: () => void 0, body: () => controls.loginBody() } } : void 0;
-      const add = flow ?? (SIGNIN_PROVIDERS.has(family.provider) ? { action: { label: "Sign in", run: () => {
+      const add = flow ?? (SIGNIN_PROVIDERS.has(family.provider) ? { action: { label: "Add account", run: () => {
         controls.signIn(family.provider);
       } } } : {});
       if (piLogin?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" }, ...add });
       else if (RETIRED.has(family.provider)) continue;
-      else if ("action" in add || "expansion" in add) canAdd.push({ id: `${family.provider}/add`, title: family.label, ..."expansion" in add ? {} : { value: "not set up" }, ...add });
+      else if (flow !== void 0) canAdd.push({ id: `${family.provider}/add`, title: family.label, ...flow });
+      else if ("action" in add) offers.push({ provider: family.provider, label: family.label });
       else notSetUp.push(family.label);
       continue;
     }
@@ -230,20 +239,31 @@ function accountsListModel(families, now, controls, readState = { reading: false
       ...adding ? [{ id: `${family.provider}/new`, title: signing.name ?? "New account", status: signing.status, expansion: { expanded: true, onToggle: () => void 0, body: () => controls.loginBody() } }] : [],
       ...login !== void 0 && (login.signedIn === true || login.active) ? [accountRow(family.provider, login, now, controls, void 0)] : []
     ];
-    const refreshing = stored.some((account) => controls.usage(family.provider, account.name)?.kind === "loading");
     groups.push({
       id: family.provider,
       heading: family.label,
       rows,
-      ...SIGNIN_PROVIDERS.has(family.provider) ? { actions: [{ id: `add:${family.provider}`, label: "Add account", run: () => {
+      ...SIGNIN_PROVIDERS.has(family.provider) ? { headingAction: { id: `add:${family.provider}`, label: "Add account", disabled: adding, run: () => {
         controls.signIn(family.provider);
-      } }] } : {},
-      ...USAGE_PROVIDERS.has(family.provider) && stored.some((account) => account.kind === "oauth") ? { headingAction: { id: `usage:${family.provider}`, label: refreshing ? "Reading\u2026" : "Refresh usage", disabled: refreshing, run: () => {
-        controls.refreshUsage(family.provider);
       } } } : {}
     });
   }
   if (loginsOnly.length > 0) groups.push({ id: "logins", heading: "pi's own logins", rows: loginsOnly });
+  if (offers.length > 0)
+    canAdd.push({
+      id: "add:providers",
+      title: `${String(offers.length)} not set up`,
+      detail: offers.map((offer) => offer.label).join(", "),
+      expansion: {
+        expanded: controls.expanded("add:providers"),
+        onToggle: () => {
+          controls.toggle("add:providers");
+        },
+        body: () => controls.body("add:providers", "", "", offers.map((offer) => ({ id: offer.provider, label: `Sign in to ${offer.label}`, run: () => {
+          controls.signIn(offer.provider);
+        } })))
+      }
+    });
   if (canAdd.length > 0) groups.push({ id: "add", heading: "Other providers", rows: canAdd });
   return {
     // A failed read keeps what it found and says so; an empty one names the way out.
@@ -256,7 +276,8 @@ function accountsListModel(families, now, controls, readState = { reading: false
     },
     groups,
     notes: [
-      ...notSetUp.length > 0 ? [`Not set up: ${notSetUp.join(", ")}.`] : [],
+      ...notSetUp.length > 0 ? [`${notSetUp.join(", ")}: not set up; ${notSetUp.length === 1 ? "it signs" : "they sign"} in from a session's /accounts.`] : [],
+      ...routes.some((row) => row.id.startsWith("active:")) ? ["A provider without an aggregate answers with its active account; every account is also its own provider (e.g. codex-work)."] : [],
       anyStored ? "Open a row to switch to it, sign it in again or remove it." : "No accounts on this machine yet. Sign one in from its provider's row."
     ]
   };
@@ -264,7 +285,9 @@ function accountsListModel(families, now, controls, readState = { reading: false
 
 // web/charts.ts
 var by = (dimension) => (bucket) => bucket[dimension] ?? {};
-var PALETTE = ["#5b8def", "#e0a03b", "#4cb782", "#d0587e", "#9b6be0", "#3bb5c4", "#c9864a", "#7f8c9a"];
+var PALETTE = ["#52a8ff", "#4ac26b", "#f5b544", "#bf7af0", "#f75f8f", "#0ac7b4", "#ff990a", "#8f8f8f"];
+var NEUTRAL = "color-mix(in srgb, var(--pi-text) 78%, transparent)";
+var TRACK = "color-mix(in srgb, var(--pi-text) 10%, transparent)";
 var colourOf = (index) => PALETTE[index % PALETTE.length];
 function compact(n) {
   if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
@@ -283,7 +306,7 @@ function stackedBars(buckets, series, width, height, pick = by("accounts")) {
   const totals = buckets.map((bucket) => series.reduce((sum, key) => sum + (pick(bucket)[key]?.tokens ?? 0), 0));
   const max = Math.max(0, ...totals);
   const slot = buckets.length === 0 ? 0 : width / buckets.length;
-  const gap = Math.min(2, slot * 0.2);
+  const bar = Math.max(1, slot * 0.62);
   const rects = [];
   if (max === 0) return { rects, max };
   buckets.forEach((bucket, column) => {
@@ -293,19 +316,109 @@ function stackedBars(buckets, series, width, height, pick = by("accounts")) {
       if (tokens <= 0) return;
       const h = tokens / max * height;
       top -= h;
-      rects.push({ series: index, x: column * slot + gap / 2, y: Math.max(0, top), width: Math.max(0, slot - gap), height: Math.min(h, top + h) });
+      rects.push({ series: index, x: column * slot + (slot - bar) / 2, y: Math.max(0, top), width: bar, height: Math.min(h, top + h) });
     });
   });
   return { rects, max };
 }
 function quotaPath(points, from, to, width, height) {
   const span = Math.max(1, to - from);
-  return points.filter((point) => point.at >= from && point.at <= to).map((point) => `${((point.at - from) / span * width).toFixed(1)},${(height - point.left / 100 * height).toFixed(1)}`).join(" ");
+  return points.filter((point) => point.at >= from && point.at <= to).map((point) => `${((point.at - from) / span * width).toFixed(1)},${(height - 3 - point.left / 100 * (height - 6)).toFixed(1)}`).join(" ");
 }
-var quotaColour = (left) => left >= 50 ? "var(--pi-success, #4cb782)" : left >= 20 ? "var(--pi-warning, #e0a03b)" : "var(--pi-danger, #d0587e)";
+function quotaWindow(quota, now) {
+  const weekAgo = now - 7 * 24 * 36e5;
+  const lines = Object.entries(quota ?? {}).map(([id, points]) => [id, points.filter((point) => point.at >= weekAgo)]).filter(([, points]) => points.length > 1 && points.at(-1).at - points[0].at >= 30 * 6e4);
+  const first = Math.min(...lines.map(([, points]) => points[0].at), now);
+  return { from: Math.max(weekAgo, Math.min(first, now - 6 * 36e5)), lines };
+}
+function valueAt(points, at) {
+  let value;
+  for (const point of points) {
+    if (point.at > at) break;
+    value = point.left;
+  }
+  return value;
+}
+var quotaColour = (left) => left <= 0 ? "var(--pi-danger)" : left < 20 ? "var(--pi-warning)" : NEUTRAL;
 var MUTED = "color:var(--pi-muted);font-size:var(--pi-text-xs,12px)";
+var AXIS = "color:var(--pi-muted);opacity:.75;font-size:10.5px;font-variant-numeric:tabular-nums;white-space:nowrap";
+function pointer(slots, band, describe) {
+  const parts = (event) => {
+    const plot = event.currentTarget;
+    if (!(plot instanceof SVGSVGElement)) return void 0;
+    const frame = plot.closest("[data-plot]");
+    const tip = frame?.querySelector("[data-tip]");
+    const cursor = plot.querySelector("[data-cursor]");
+    return frame instanceof HTMLElement && tip instanceof HTMLElement && cursor !== null ? { plot, frame, tip, cursor } : void 0;
+  };
+  const move = (event) => {
+    const found = parts(event);
+    if (found === void 0 || slots === 0) return;
+    const { plot, frame, tip, cursor } = found;
+    const box = plot.getBoundingClientRect();
+    const share = Math.min(1, Math.max(0, (event.clientX - box.left) / box.width));
+    const slot = Math.min(slots - 1, band ? Math.floor(share * slots) : Math.round(share * (slots - 1)));
+    const x = band ? (slot + 0.5) / slots : slots === 1 ? 0.5 : slot / (slots - 1);
+    const width = Number(plot.viewBox.baseVal.width) || 480;
+    cursor.setAttribute("x1", String(x * width));
+    cursor.setAttribute("x2", String(x * width));
+    cursor.setAttribute("opacity", "0.7");
+    const { head, rows } = describe(slot);
+    const title = document.createElement("b");
+    title.textContent = head;
+    title.style.cssText = "display:block;font-weight:600;margin-bottom:2px";
+    tip.replaceChildren(title, ...rows.map((row) => {
+      const line = document.createElement("div");
+      line.style.cssText = "display:flex;gap:8px;align-items:center";
+      const swatch = document.createElement("span");
+      swatch.style.cssText = `width:8px;height:8px;border-radius:2px;flex:none;background:${row.colour ?? "transparent"}`;
+      const name = document.createElement("span");
+      name.textContent = row.name;
+      name.style.cssText = "flex:1;color:var(--pi-muted)";
+      const value = document.createElement("span");
+      value.textContent = row.text;
+      value.style.cssText = "font-variant-numeric:tabular-nums";
+      line.append(swatch, name, value);
+      return line;
+    }));
+    tip.hidden = false;
+    const frameBox = frame.getBoundingClientRect();
+    const left = box.left - frameBox.left + x * box.width;
+    const tipWidth = tip.offsetWidth;
+    tip.style.left = `${String(Math.max(0, Math.min(frameBox.width - tipWidth, left + (left + tipWidth + 12 > frameBox.width ? -tipWidth - 10 : 10))))}px`;
+  };
+  const leave = (event) => {
+    const found = parts(event);
+    if (found === void 0) return;
+    found.tip.hidden = true;
+    found.cursor.setAttribute("opacity", "0");
+  };
+  return { move, leave };
+}
+function plotFrame(html, svg, frame) {
+  const W = 480;
+  const H = frame.height;
+  return html`<div data-plot style="position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:6px">
+		<div style="display:flex;flex-direction:column;justify-content:space-between;text-align:right;${AXIS}"><span>${frame.top}</span><span>${frame.bottom}</span></div>
+		<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label=${frame.label} style="width:100%;height:${H}px;display:block;cursor:crosshair;touch-action:pan-y"
+			@pointermove=${frame.hover.move} @pointerdown=${frame.hover.move} @pointerleave=${frame.hover.leave}>
+			${[3, H / 2, H - 3].map((y) => svg`<line x1="0" x2=${W} y1=${y} y2=${y} stroke="var(--pi-border-muted, rgba(127,127,127,.25))" stroke-width="1" vector-effect="non-scaling-stroke"></line>`)}
+			${frame.body}
+			<line data-cursor x1="0" x2="0" y1="0" y2=${H} stroke="var(--pi-muted)" stroke-width="1" vector-effect="non-scaling-stroke" opacity="0" pointer-events="none"></line>
+		</svg>
+		<span></span>
+		<div style="display:flex;justify-content:space-between;margin-top:3px;${AXIS}"><span>${frame.first}</span><span>${frame.last}</span></div>
+		<div data-tip hidden role="status" style="position:absolute;top:0;z-index:2;min-width:120px;max-width:240px;padding:6px 8px;border-radius:7px;border:1px solid var(--pi-border);background:var(--pi-surface);color:var(--pi-text);font-size:var(--pi-text-xs,12px);box-shadow:0 4px 14px rgba(0,0,0,.25);pointer-events:none"></div>
+	</div>`;
+}
+function legend(html, names) {
+  return html`<div style="display:flex;flex-wrap:wrap;gap:3px 14px;${MUTED}">${names.map((name, index) => html`<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:8px;height:8px;border-radius:2px;background:${colourOf(index)}"></span>${name}</span>`)}</div>`;
+}
 function hourLabel(start) {
   return new Date(start).toLocaleTimeString([], { hour: "numeric" });
+}
+function timeLabel(at) {
+  return new Date(at).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
 }
 function dayLabel(start) {
   return new Date(start).toLocaleDateString([], { weekday: "short" });
@@ -337,19 +450,33 @@ function renderSpendChart(html, svg, buckets, scale, dimension, label) {
   if (series.length === 0)
     return html`<p style=${MUTED}>No turns recorded in this window yet. Turns are counted from this version on, in pi sessions and through the gateway.</p>`;
   const W = 480;
-  const H = 120;
-  const { rects, max } = stackedBars(buckets, series, W, H, pick);
+  const H = 140;
+  const { rects, max } = stackedBars(buckets, series, W, H - 6, pick);
   const { all, series: totals } = totalsOf(buckets, pick);
   const name = dimension === "accounts" ? label : (key) => key;
-  const ticks = scale === "hours" ? [0, 6, 12, 18, buckets.length - 1] : buckets.map((_, index) => index);
+  const when = (start) => scale === "hours" ? hourLabel(start) : dayLabel(start);
+  const unit = scale === "hours" ? "hour" : "day";
+  const hover = pointer(buckets.length, true, (slot) => {
+    const bucket = pick(buckets[slot]);
+    const rows = series.map((key, index) => ({ key, index, tokens: bucket[key]?.tokens ?? 0 })).filter((row) => row.tokens > 0).sort((a, b) => b.tokens - a.tokens);
+    const total = rows.reduce((sum, row) => sum + row.tokens, 0);
+    return {
+      head: `${slot === buckets.length - 1 ? `this ${unit}` : when(buckets[slot].start)} \xB7 ${compact(total)} tok`,
+      rows: rows.length === 0 ? [{ name: "no turns", text: "" }] : rows.map((row) => ({ colour: colourOf(row.index), name: name(row.key), text: compact(row.tokens) }))
+    };
+  });
   return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style="display:flex;justify-content:space-between;${MUTED}"><span>tokens per ${scale === "hours" ? "hour" : "day"}</span><span>peak ${compact(max)}</span></div>
-		<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label=${`Tokens per ${scale === "hours" ? "hour" : "day"} by ${dimension.slice(0, -1)}`} style="width:100%;height:120px;display:block;border-bottom:1px solid var(--pi-border)">
-			${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(rect.series)}><title>${name(series[rect.series])}</title></rect>`)}
-		</svg>
-		<div style="position:relative;height:14px;${MUTED}">
-			${ticks.map((index) => html`<span style="position:absolute;left:${(index + 0.5) / buckets.length * 100}%;transform:translateX(${index === 0 ? "-10%" : index === buckets.length - 1 ? "-90%" : "-50%"});white-space:nowrap">${index === buckets.length - 1 ? "now" : scale === "hours" ? hourLabel(buckets[index].start) : dayLabel(buckets[index].start)}</span>`)}
-		</div>
+		<div style=${MUTED}>tokens per ${unit}</div>
+		${plotFrame(html, svg, {
+    height: H,
+    label: `Tokens per ${unit} by ${dimension.slice(0, -1)}`,
+    top: compact(max),
+    bottom: "0",
+    first: when(buckets[0].start),
+    last: "now",
+    body: svg`<g transform="translate(0,3)">${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(rect.series)}></rect>`)}</g>`,
+    hover
+  })}
 		<table style="width:100%;border-collapse:collapse;font-size:var(--pi-text-xs,12px)">
 			<thead><tr style="color:var(--pi-muted);text-align:right"><th style="text-align:left;font-weight:normal;padding:2px 0">${dimension === "accounts" ? "account" : dimension === "models" ? "model" : "provider"}</th><th style="font-weight:normal">tokens</th><th style="font-weight:normal">share</th><th style="font-weight:normal">turns</th><th style="font-weight:normal">cost</th></tr></thead>
 			<tbody>
@@ -367,31 +494,62 @@ function renderSpendChart(html, svg, buckets, scale, dimension, label) {
 }
 function renderAccountCharts(html, svg, input) {
   const W = 480;
-  const weekAgo = input.now - 7 * 24 * 36e5;
-  const lines = Object.entries(input.quota ?? {}).filter(([, points]) => points.length > 1);
+  const QH = 80;
+  const HH = 56;
+  const { from, lines } = quotaWindow(input.quota, input.now);
   const own = input.hours.map((bucket) => ({ start: bucket.start, accounts: bucket.accounts[input.key] === void 0 ? {} : { [input.key]: bucket.accounts[input.key] } }));
-  const { rects, max } = stackedBars(own, [input.key], W, 48);
+  const { rects, max } = stackedBars(own, [input.key], W, HH - 6);
+  const span = Math.max(1, input.now - from);
+  const QUOTA_SLOTS = 96;
+  const quotaHover = pointer(QUOTA_SLOTS, false, (slot) => {
+    const at = from + span * (slot / (QUOTA_SLOTS - 1));
+    return {
+      head: slot === QUOTA_SLOTS - 1 ? "now" : timeLabel(at),
+      rows: lines.map(([id, points], index) => {
+        const left = valueAt(points, at);
+        return { colour: colourOf(index), name: id, text: left === void 0 ? "no reading" : `${String(left)}% left` };
+      })
+    };
+  });
+  const hourHover = pointer(own.length, true, (slot) => ({
+    head: slot === own.length - 1 ? "this hour" : hourLabel(own[slot].start),
+    rows: [{ colour: NEUTRAL, name: "tokens", text: compact(own[slot].accounts[input.key]?.tokens ?? 0) }]
+  }));
   return html`<div style="display:grid;gap:10px;padding:2px 0 8px">
 		${input.windows.length === 0 ? "" : html`<div style="display:grid;gap:6px">
-			${input.windows.map((window) => html`<div style="display:grid;gap:3px">
-				<div style="display:flex;justify-content:space-between;font-size:var(--pi-text-xs,12px)"><span>${window.label}</span><span style="color:var(--pi-muted)">${String(window.left)}% left${window.reset === void 0 ? "" : ` \xB7 ${window.reset}`}</span></div>
-				<div role="meter" aria-label=${`${window.label} remaining`} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${window.left} style="height:8px;border-radius:4px;background:var(--pi-border-muted, rgba(127,127,127,.2));overflow:hidden">
-					<div style="height:100%;width:${window.left}%;background:${quotaColour(window.left)}"></div>
+			${input.windows.map((window) => html`<div style="display:grid;gap:4px">
+				<div style="display:flex;justify-content:space-between;gap:8px;font-size:var(--pi-text-xs,12px)"><span>${window.label}</span><span style="color:var(--pi-muted);font-variant-numeric:tabular-nums"><span style=${window.left < 20 ? `color:${quotaColour(window.left)}` : ""}>${String(window.left)}% left</span>${window.reset === void 0 ? "" : ` \xB7 ${window.reset}`}</span></div>
+				<div role="meter" aria-label=${`${window.label} remaining`} aria-valuemin="0" aria-valuemax="100" aria-valuenow=${window.left} style="height:6px;border-radius:999px;background:${TRACK};overflow:hidden">
+					<div style="height:100%;border-radius:999px;width:${window.left}%;background:${quotaColour(window.left)}"></div>
 				</div>
 			</div>`)}
 		</div>`}
-		${lines.length === 0 ? "" : html`<div style="display:grid;gap:3px">
-			<div style=${MUTED}>remaining over the last 7 days</div>
-			<svg viewBox="0 0 ${W} 60" preserveAspectRatio="none" role="img" aria-label="Remaining allowance over the last 7 days" style="width:100%;height:60px;display:block;border-bottom:1px solid var(--pi-border)">
-				${lines.map(([, points], index) => svg`<polyline fill="none" stroke=${colourOf(index)} stroke-width="2" vector-effect="non-scaling-stroke" points=${quotaPath(points, weekAgo, input.now, W, 60)}></polyline>`)}
-			</svg>
-			${lines.length > 1 ? html`<div style="display:flex;gap:10px;${MUTED}">${lines.map(([id], index) => html`<span><span style="color:${colourOf(index)}">■</span> ${id}</span>`)}</div>` : ""}
+		${lines.length === 0 ? "" : html`<div style="display:grid;gap:4px">
+			<div style=${MUTED}>remaining ${input.now - from >= 6.9 * 24 * 36e5 ? "over the last 7 days" : `since ${timeLabel(from)}`}</div>
+			${plotFrame(html, svg, {
+    height: QH,
+    label: "Remaining allowance over time",
+    top: "100%",
+    bottom: "0%",
+    first: timeLabel(from),
+    last: "now",
+    body: lines.map(([, points], index) => svg`<polyline fill="none" stroke=${colourOf(index)} stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke" points=${quotaPath(points, from, input.now, W, QH)}></polyline>`),
+    hover: quotaHover
+  })}
+			${legend(html, lines.map(([id]) => id))}
 		</div>`}
-		${max === 0 ? html`<div style=${MUTED}>no turns on this account in the last 24 hours</div>` : html`<div style="display:grid;gap:3px">
-			<div style="display:flex;justify-content:space-between;${MUTED}"><span>tokens per hour, last 24 h</span><span>peak ${compact(max)}</span></div>
-			<svg viewBox="0 0 ${W} 48" preserveAspectRatio="none" role="img" aria-label="Tokens per hour on this account" style="width:100%;height:48px;display:block;border-bottom:1px solid var(--pi-border)">
-				${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(0)}></rect>`)}
-			</svg>
+		${max === 0 ? html`<div style=${MUTED}>no turns on this account in the last 24 hours</div>` : html`<div style="display:grid;gap:4px">
+			<div style=${MUTED}>tokens per hour, last 24 h</div>
+			${plotFrame(html, svg, {
+    height: HH,
+    label: "Tokens per hour on this account",
+    top: compact(max),
+    bottom: "0",
+    first: hourLabel(own[0].start),
+    last: "now",
+    body: svg`<g transform="translate(0,3)">${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${NEUTRAL}></rect>`)}</g>`,
+    hover: hourHover
+  })}
 		</div>`}
 	</div>`;
 }
@@ -706,9 +864,10 @@ function page(html, svg, call, ui, context, state) {
     remove: (provider, name) => {
       void askRemove(provider, name);
     },
-    refreshUsage: (provider) => {
-      void readUsage(provider);
+    refreshUsage: () => {
+      void readUsage();
     },
+    readingUsage: () => [...state.usage.values()].some((view) => view.kind === "loading"),
     signIn: (provider, name) => {
       if (state.login?.view?.status === "running" || state.login?.starting === true) return;
       stopPolling();

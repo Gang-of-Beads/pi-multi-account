@@ -251,7 +251,7 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	console.log("ok: history reads both log generations");
 }
 
-// The unattended sampler never renews tokens, and a usage read is given time for a renewal.
+// The unattended sampler renews tokens that are close to lapsing, and a usage read is given time for a renewal.
 {
 	const { mock } = await import("node:test");
 	mock.timers.enable({ apis: ["setInterval"] });
@@ -267,15 +267,15 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 		mock.timers.tick(15 * 60_000);
 		await new Promise((resolve) => setImmediate(resolve));
 		const sampled = seen.find((call) => call.args.includes("usage"))!;
-		assert.ok(sampled.args.includes("--no-renew"), "the sampler reads with --no-renew");
+		assert.deepEqual(sampled.args, [join("/pkg", "bin", "pi-multi-account.mjs"), "usage", "--json", "--agent-dir", agentDirOf(process.env)], "the sampler reads usage without opting out of renewal");
 		assert.equal(sampled.timeoutMs, 75_000);
 		await activation.operations["accounts.usage"]!({}, { signal });
 		const asked = seen.at(-1)!;
-		assert.equal(asked.args.includes("--no-renew"), false, "a read the reader asked for may renew");
+		assert.deepEqual(asked.args, [join("/pkg", "bin", "pi-multi-account.mjs"), "usage", "--json", "--agent-dir", agentDirOf(process.env)], "a read the reader asked for may renew");
 		assert.equal(asked.timeoutMs, 75_000, "longer than one renewal (30 s) plus the read");
 		await activation.operations["accounts.activate"]!({ provider: "anthropic", name: "work" }, { signal });
 		assert.equal(seen.at(-1)!.timeoutMs, 20_000, "other commands keep the short bound");
-		console.log("ok: the sampler never renews; usage reads have time to renew");
+		console.log("ok: the sampler keeps tokens warm; usage reads have time to renew");
 	} finally {
 		mock.timers.reset();
 	}

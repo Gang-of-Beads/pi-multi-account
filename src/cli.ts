@@ -13,7 +13,7 @@ import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
 import { addProviderDef, readProviderDefs, removeProviderDef } from "./core/provider-defs.ts";
 import { readAccountUsage, recordQuotaSamples, USAGE_PROVIDERS, usageLines } from "./core/usage.ts";
 import { patchedProviders } from "./adapters.ts";
-import { backgroundRefreshEnabled, refreshAccountCredential } from "./refresh.ts";
+import { backgroundRefreshEnabled, refreshAccountCredential, refreshBlockedUntil, refreshFailureDetail } from "./refresh.ts";
 import { readJson } from "./core/storage.ts";
 import { createCallerKey, revokeCallerKey, keysPath } from "./gateway/access.ts";
 import { startGateway } from "./gateway/server.ts";
@@ -50,12 +50,24 @@ Shared data directory: Pi's agent dir, or --agent-dir <path>.
 The gateway never executes tools or starts an agent session.
 `;
 /**
+ * A usage read renews this long before the token lapses.
+ *
+ * The sampler reads every 15 minutes, so a token hits this window on the next tick rather than
+ * minutes after it has already expired: a machine running only the daemon (a phone's host) kept its
+ * tokens warm, instead of letting them idle out and answer `invalid_grant` days later.
+ */
+const USAGE_RENEW_SKEW_MS = 20 * 60_000;
+
+/**
  * The token a usage read may send. A lapsed one is renewed first, under the per-account refresh lock
  * the runtime also takes, so a machine nobody used for a day reads its allowance instead of answering
- * "HTTP 401" for an account whose refresh token is fine. A failed renewal is reported as such and the
- * dead token is not sent. Nothing is renewed when the caller says not to (`--no-renew`, the unattended
- * sampler) or when this install opted out of refreshing (`PI_MULTI_ACCOUNT_BACKGROUND_REFRESH=0`):
- * Anthropic rotates refresh tokens, and a second install renewing would revoke the first one's.
+ * "HTTP 401" for an account whose refresh token is fine. A failed renewal of a lapsed token is reported
+ * as such and that dead token is not sent; a token inside the renewal window keeps its hours, is still
+ * sent, and a failed attempt there is only logged and backed off. An account already under that
+ * backoff is not asked again: the answer is already known and the sampler runs a fresh process per
+ * tick, so the recorded failure is read back from disk. Nothing is renewed when the caller
+ * says not to (`--no-renew`) or when this install opted out of refreshing
+ * (`PI_MULTI_ACCOUNT_BACKGROUND_REFRESH=0`).
  */
 export async function liveToken(
 	store: AccountStore,
@@ -65,10 +77,15 @@ export async function liveToken(
 	renew: boolean,
 	adapter = patchedProviders().find((candidate) => candidate.id === provider),
 ): Promise<{ token: string; renewal?: string }> {
-	if (!renew || !backgroundRefreshEnabled() || credential.expires === undefined || credential.expires > Date.now() + 60_000) return { token: credential.access };
+	if (!renew || !backgroundRefreshEnabled() || credential.expires === undefined || credential.expires > Date.now() + USAGE_RENEW_SKEW_MS) return { token: credential.access };
 	if (adapter === undefined) return { token: credential.access };
+	// A recorded backoff is the answer the pool and the sweep already take: the account keeps the token
+	// it could not renew and the read is reported as failed rather than paying for the dead endpoint.
+	if (refreshBlockedUntil(provider, name, credential, Date.now()) !== undefined) {
+		return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(refreshFailureDetail(provider, name) ?? "") ? " (invalid_grant)" : ""}` };
+	}
 	try {
-		return { token: (await refreshAccountCredential(store, adapter, name, credential as never)).access };
+		return { token: (await refreshAccountCredential(store, adapter, name, credential as never, undefined, { force: true })).access };
 	} catch (error) {
 		// What the vendor says to a dead token varies (401, or 429 from Anthropic); the failed renewal
 		// is the fact that matters, so it is reported instead.

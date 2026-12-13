@@ -2,7 +2,10 @@
  * Background OAuth refresh: one sweep per process, plus the shared helpers that
  * refresh a single stored credential.
  */
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
 import type { AccountProviderAdapter } from "@narumitw/pi-accounts/src/oauth.ts";
 import { isApiKeyCredential, wireCredential } from "./core/credentials.ts";
@@ -246,8 +249,11 @@ async function refreshExpiringAccounts(
 				credential: credentialSummary(credential),
 			});
 			try {
-				await refreshAccountCredential(store, provider, accountName, credential, now, { force: suspect });
-				clearRefreshFailure(provider.id, accountName);
+				const rotated = await refreshAccountCredential(store, provider, accountName, credential, now, { force: suspect });
+				// A deferred refresh hands back the token it was given: clearing here would wipe the
+				// backoff it just recorded and log a recovery that did not happen. A credential another
+				// writer superseded is only a recovery once it is itself past the skew window.
+				if (rotated.access !== credential.access && rotated.expires > now + REFRESH_SKEW_MS) clearRefreshFailure(provider.id, accountName);
 			} catch (error) {
 				// `refreshAccountCredential` already recorded this failure inside the
 				// store lock; recording it again here is what logged every failure twice.
@@ -276,6 +282,47 @@ interface RefreshFailure {
 }
 
 const refreshFailures = new Map<string, RefreshFailure>();
+
+/**
+ * The same records, on disk.
+ *
+ * The usage sampler reads allowance by running a fresh `cli.js` process every tick, so a record that
+ * lived only in memory was gone by the next tick and the dead endpoint was paid for every 15 minutes.
+ * The file is what lets that short-lived process see the backoff the long-lived ones recorded.
+ *
+ * shortcut: both directions are per-process. The disk copy is merged once per process, so a
+ * long-lived process sees another process's failures only until it first loads, and every write
+ * rewrites the whole file from that one snapshot - a concurrent writer's newer records are lost and
+ * records it cleared come back. Last writer wins; the cost of a lost record is one extra paid retry
+ * until the backoff expires.
+ */
+let persistedRefreshFailures: Map<string, RefreshFailure> | undefined;
+
+const refreshFailuresPath = (): string => join(getAgentDir(), "pi-multi-account-refresh-failures.json");
+
+/** The records on disk, loaded once and pruned of the backoffs that have run out. */
+function persistedFailures(now: number): Map<string, RefreshFailure> {
+	if (persistedRefreshFailures !== undefined) return persistedRefreshFailures;
+	const loaded = new Map<string, RefreshFailure>();
+	try {
+		for (const [key, failure] of Object.entries(JSON.parse(readFileSync(refreshFailuresPath(), "utf8")) as Record<string, RefreshFailure>)) {
+			if (failure.nextAttemptAt > now) loaded.set(key, failure);
+		}
+	} catch {
+		// No file yet, or one a crash left half-written: there is simply nothing recorded.
+	}
+	persistedRefreshFailures = loaded;
+	return loaded;
+}
+
+function persistRefreshFailures(): void {
+	try {
+		writeFileSync(refreshFailuresPath(), JSON.stringify(Object.fromEntries(persistedFailures(Date.now()))));
+	} catch (error) {
+		// The record is a cache across processes: a directory that cannot be written must not fail a refresh.
+		logDebug("refresh.failures_unwritten", { detail: errorMessage(error) });
+	}
+}
 
 /** First retry delay for a failure that may be transient (network, 5xx, rate limit). */
 const RETRY_BASE_MS = 60 * 1000;
@@ -326,6 +373,8 @@ function recordRefreshFailure(
 		credential: fingerprint(credential?.access),
 	};
 	refreshFailures.set(key, failure);
+	persistedFailures(now).set(key, failure);
+	persistRefreshFailures();
 
 	const fields = {
 		provider: providerId,
@@ -342,7 +391,9 @@ function recordRefreshFailure(
 }
 
 function clearRefreshFailure(providerId: string, accountName: string): void {
-	if (!refreshFailures.delete(refreshFailureKey(providerId, accountName))) return;
+	const key = refreshFailureKey(providerId, accountName);
+	if (persistedFailures(Date.now()).delete(key)) persistRefreshFailures();
+	if (!refreshFailures.delete(key)) return;
 	logInfo("refresh.recovered", { provider: providerId, account: accountName });
 }
 
@@ -352,6 +403,9 @@ function clearRefreshFailure(providerId: string, accountName: string): void {
  * A credential that differs from the one that failed is always retried at once:
  * that is what a re-login, or a refresh by another installation, looks like from
  * here.
+ *
+ * It reads the record another process left on disk too: the usage sampler is a fresh
+ * process every tick, and the backoff is the whole point of it.
  */
 export function refreshBlockedUntil(
 	providerId: string,
@@ -359,7 +413,8 @@ export function refreshBlockedUntil(
 	credential: { access?: string },
 	now: number,
 ): number | undefined {
-	const failure = refreshFailures.get(refreshFailureKey(providerId, accountName));
+	const key = refreshFailureKey(providerId, accountName);
+	const failure = refreshFailures.get(key) ?? persistedFailures(now).get(key);
 	if (!failure) return undefined;
 	if (failure.credential !== fingerprint(credential.access)) return undefined;
 	return failure.nextAttemptAt > now ? failure.nextAttemptAt : undefined;
@@ -367,7 +422,8 @@ export function refreshBlockedUntil(
 
 /** Why an account needs attention; the extension puts these in its footer, the CLI in its own report. */
 export function refreshFailureDetail(providerId: string, accountName: string): string | undefined {
-	return refreshFailures.get(refreshFailureKey(providerId, accountName))?.detail;
+	const key = refreshFailureKey(providerId, accountName);
+	return (refreshFailures.get(key) ?? persistedFailures(Date.now()).get(key))?.detail;
 }
 
 /** Whether the recorded failure is one no retry fixes; only a re-login does. */
@@ -378,6 +434,8 @@ export function refreshFailurePermanent(providerId: string, accountName: string)
 /** Clear all recorded failures. Tests only. */
 export function resetRefreshFailuresForTesting(): void {
 	refreshFailures.clear();
+	persistedFailures(Date.now()).clear();
+	persistRefreshFailures();
 }
 
 /** Names of the given provider's accounts that need a re-login, not the ones a retry still fixes. */
@@ -396,6 +454,9 @@ export function accountsNeedingRelogin(providerId: string, accountNames: Iterabl
  * `force` refreshes a credential that has not expired yet. It exists for tokens
  * the provider has already rejected: a revoked token dies before its stored
  * expiry, so waiting for that expiry would keep every request failing.
+ * It also serves callers whose renewal window is wider than `REFRESH_SKEW_MS` - the usage read,
+ * at `USAGE_RENEW_SKEW_MS` - which is why that non-expired check lives here behind an option and not
+ * in each caller. Such an early refresh that the endpoint will not do returns the token unchanged.
  */
 /**
  * One refresh per account at a time, per process.
@@ -496,29 +557,34 @@ async function refreshAccountCredentialOnce(
 		});
 	} catch (error) {
 		const detail = conciseRefreshFailure(error);
-		// A token the endpoint would not renew (unreachable, 403, 429, 5xx) is not a
-		// bad token: keep serving it while it still has life, and escalate once it has
-		// expired. A refresh of two accounts used to throw on both and drop the whole
-		// pool on one DNS failure (`getaddrinfo ENOTFOUND platform.claude.com` on a
-		// Termux install), although both stored tokens were still valid.
-		// Classify on the raw message: `conciseRefreshFailure` drops `status=…` when the
-		// body carries a bare `error` code, so it cannot see a 5xx/429 there.
-		if (isEndpointTrouble(errorMessage(error)) && current.expires > now) {
-			// A token the provider already rejected stays marked while it cannot be
-			// replaced: the sweep clears the mark before the attempt, so a silent return
-			// would let the next request trust a dead token again.
-			if (options.force === true) {
-				markCredentialSuspect(provider.id, accountName, `refresh deferred: ${detail.slice(0, 80)}`);
+		// A token the endpoint would not renew is not a bad token: unreachable, `403`, `429` and `5xx`
+		// are the network's answer, and a rejected refresh (`invalid_grant`) only says the *pair* died -
+		// the access token in hand still carries the hours it was issued with. Serving it keeps the
+		// account answering while the backoff keeps the endpoint from being asked again; the record is
+		// what a row shows and the account is retried when it lapses. A forced refresh follows a 401,
+		// where the account has to be re-logged in; serving the token costs one more 401 there. The
+		// mark is what keeps the next attempt forced, and the recorded `invalid_grant` is what lists the
+		// account for a re-login.
+		const reason = isEndpointTrouble(errorMessage(error)) ? "endpoint" : "rejected";
+		// Recorded even when the token is served: serving does not mean it healed.
+		recordRefreshFailure(provider.id, accountName, error, current, now);
+		if (current.expires > now) {
+			// The mark records a rejection (a forced attempt or `invalid_grant`), never an unreachable
+			// endpoint: the sweep logs it as the provider's verdict and forces the next attempt. It keeps
+			// the next sweep (which clears it before its attempt) from trusting what the provider has
+			// rejected: it is a re-login that fixes this, not another request.
+			if (options.force === true || reason === "rejected") {
+				markCredentialSuspect(provider.id, accountName, `refresh ${reason}: ${detail.slice(0, 80)}`);
 			}
 			logInfo("refresh.deferred", {
 				provider: provider.id,
 				account: accountName,
+				reason,
 				detail,
 				expiresInMs: current.expires - now,
 			});
 			return current;
 		}
-		recordRefreshFailure(provider.id, accountName, error, current, now);
 		throw sanitizeRefreshError(provider.id, accountName, error);
 	}
 

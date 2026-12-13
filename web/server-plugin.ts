@@ -313,9 +313,10 @@ function startQuotaSampler(run: CliRunner): void {
 	if (sampler !== undefined) clearInterval(sampler);
 	sampler = setInterval(() => {
 		const controller = new AbortController();
-		// The CLI records each read itself. Unattended, it never renews a token: a rotation nobody asked
-		// for could revoke another install's, and a timed-out renewal could lose a rotated one.
-		void run(["usage", "--json", "--no-renew"], controller.signal, USAGE_TIMEOUT_MS).catch(() => undefined);
+		// The CLI records each read itself, and renews a token that is within 20 minutes of lapsing:
+		// this daemon is often the only thing running here, so without it an idle account's token
+		// expires and its refresh token dies with it.
+		void run(["usage", "--json"], controller.signal, USAGE_TIMEOUT_MS).catch(() => undefined);
 	}, SAMPLE_EVERY_MS);
 	sampler.unref?.();
 }

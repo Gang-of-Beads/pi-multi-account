@@ -27,7 +27,7 @@ import {
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
-import { isCredentialSuspect, markCredentialSuspect as markSuspect, refreshAccountCredential, resetRefreshFailuresForTesting, resetSuspectCredentialsForTesting } from "../src/refresh.ts";
+import { isCredentialSuspect, markCredentialSuspect as markSuspect, refreshAccountCredential, refreshBlockedUntil, resetRefreshFailuresForTesting, resetSuspectCredentialsForTesting } from "../src/refresh.ts";
 import {
 	createPoolRuntime,
 	drainPoolNotices,
@@ -551,12 +551,13 @@ resetPoolsFileForTesting();
 			},
 		},
 	} as unknown as AccountProviderAdapter;
-	// The failure is recorded once, the way the sweep or a first request would.
+	// The failure is recorded the way the sweep or a first request would: an expired token has
+	// nothing left to serve, so the rejection is raised and becomes the recorded reason.
 	await assert.rejects(
 		refreshAccountCredential(store, deadAdapter, "personal", (await store.readProviderAsync("anthropic")).accounts.personal!, Date.now(), { force: true }),
 		/invalid_grant/,
 	);
-	assert.equal(refreshes, 1);
+	assert.equal(refreshes, 1, "the setup made one attempt");
 
 	const fake = makeFakeProvider([{ status: 200, text: "ok" }]);
 	const { pi, providers } = stubPi();
@@ -594,22 +595,20 @@ resetPoolsFileForTesting();
 			personal: { ...current.accounts.personal!, access: "access-dead", expires: Date.now() + 4 * HOUR },
 		},
 	}));
-	await assert.rejects(
-		refreshAccountCredential(store, deadAdapter, "personal", (await store.readProviderAsync("anthropic")).accounts.personal!, Date.now(), { force: true }),
-		/invalid_grant/,
-	);
-	await store.updateProviderAsync("anthropic", async (current) => ({
-		...current,
-		accounts: { ...current.accounts, personal: { ...current.accounts.personal!, access: "access-dead", expires: Date.now() + 4 * HOUR } },
-	}));
 	// The provider rejected this very token, so the account is suspect while it still has life.
 	markSuspect("anthropic", "personal", "provider answered 401");
+	// A rejected refresh with life left is served, so this no longer throws: take the failure the
+	// recorded backoff is made of, the way the sweep would leave one.
+	const heldSuspect = (await store.readProviderAsync("anthropic")).accounts.personal!;
+	await refreshAccountCredential(store, deadAdapter, "personal", heldSuspect, Date.now(), { force: true });
+	assert.ok(refreshBlockedUntil("anthropic", "personal", heldSuspect, Date.now()) !== undefined, "the failure is on record");
 	const beforeSuspect = refreshes;
 	const { pi: suspectPi, providers: suspectProviders } = stubPi();
 	const suspectRuntime = createPoolRuntime(suspectPi, store, { baseProvider: fake, refreshAdapter: deadAdapter });
 	suspectRuntime.registerPool({ name: "team-suspect", accounts: ["personal", "work"] });
 	await collect((suspectProviders["team-suspect"]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
 	assert.equal(refreshes, beforeSuspect, "a suspect account inside its backoff is not refreshed either");
+	assert.equal(fake.requests.at(-1)?.apiKey, "access-dead", "and its still-valid token is served instead of being skipped");
 	suspectRuntime.unregisterPool("team-suspect");
 
 	// A re-login is a new token: it does not match the failed fingerprint, so the backoff lifts and

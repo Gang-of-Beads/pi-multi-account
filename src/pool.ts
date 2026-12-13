@@ -543,6 +543,10 @@ export function createPoolRuntime(
 					accountName,
 					refreshFailurePermanent("anthropic", accountName) ? `${detail} (re-login this account in /accounts)` : detail,
 				);
+				// The stored token still has life: serve it rather than leave the account out of the pool for
+				// the whole backoff. A token the provider really killed only costs one more 401, which fails
+				// over, and the record above still says what is wrong.
+				if (credential.expires > Date.now()) return served(wireCredential(credential));
 				return undefined;
 			}
 			if (suspect || expired) {

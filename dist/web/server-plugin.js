@@ -346,7 +346,7 @@ function startQuotaSampler(run) {
   if (sampler !== void 0) clearInterval(sampler);
   sampler = setInterval(() => {
     const controller = new AbortController();
-    void run(["usage", "--json", "--no-renew"], controller.signal, USAGE_TIMEOUT_MS).catch(() => void 0);
+    void run(["usage", "--json"], controller.signal, USAGE_TIMEOUT_MS).catch(() => void 0);
   }, SAMPLE_EVERY_MS);
   sampler.unref?.();
 }

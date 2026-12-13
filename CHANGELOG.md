@@ -1,3 +1,13 @@
+## Unreleased
+
+- **An account no longer dies while its token still works.** Reported from the phone, again: `anthropic/work`
+  answered "no credential: invalid_grant" while the same account was in use on the laptop. pma held its
+  pair for a day, the account went untouched, and Anthropic expires a refresh token that is not used —
+  the access token in hand had hours left and was never sent. A rejected refresh now keeps the token
+  until it lapses (the account stays marked, so `/accounts` and the page still say a re-login is due),
+  and the background refresh no longer lets a token idle out: the answer read renews one that is within
+  20 minutes of lapsing, and PI WEB's sampler now renews instead of passing `--no-renew`.
+
 # Changelog
 
 ## 1.8.2

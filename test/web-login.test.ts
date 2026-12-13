@@ -14,6 +14,8 @@ const { loginState, answerLogin, cancelLogin, resetLoginsForTesting } = module;
 const startLogin = (request: Omit<Parameters<typeof module.startLogin>[0], "agentDir">) => module.startLogin({ ...request, agentDir: dir });
 const store = (): { active?: string; accounts: Record<string, Record<string, unknown>> } => (JSON.parse(readFileSync(join(dir, "pi-accounts.json"), "utf8")) as { providers: { anthropic: { active?: string; accounts: Record<string, Record<string, unknown>> } } }).providers.anthropic;
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20));
+/** A terminal assertion must not race the flow: wait until it stops running. */
+const done = async (id: string): Promise<void> => { for (let i = 0; i < 200 && loginState(id).status === "running"; i++) await new Promise((resolve) => setTimeout(resolve, 5)); };
 
 /** A provider whose login shows a link, asks for a code, and answers with a credential (or throws). */
 function scripted(result: (code: string) => Promise<Record<string, unknown>>) {
@@ -48,7 +50,7 @@ function scripted(result: (code: string) => Promise<Record<string, unknown>>) {
 	assert.deepEqual(view.prompt, { kind: "manual_code", message: "Paste the code", placeholder: "code#state" });
 	assert.throws(() => answerLogin("login-0-0", "x"), /no longer known/);
 	answerLogin(started.id, "  abc#xyz  ");
-	await settle();
+	await done(started.id);
 	view = loginState(started.id);
 	assert.equal(view.status, "done");
 	assert.equal(view.prompt, undefined);
@@ -100,7 +102,7 @@ function scripted(result: (code: string) => Promise<Record<string, unknown>>) {
 	answerLogin(started.id, "copy_code");
 	await settle();
 	answerLogin(started.id, "code#state");
-	await settle();
+	await done(started.id);
 	assert.equal(loginState(started.id).status, "done");
 	assert.equal(store().accounts.spare!.access, "s");
 	assert.equal(store().active, "personal");
@@ -200,7 +202,7 @@ function scripted(result: (code: string) => Promise<Record<string, unknown>>) {
 	answerLogin(started.id, "copy_code");
 	await settle();
 	answerLogin(started.id, "c#s");
-	await settle();
+	await done(started.id);
 	assert.equal(loginState(started.id).status, "done");
 	assert.equal((JSON.parse(readFileSync(join(other, "pi-accounts.json"), "utf8")) as { providers: { anthropic: { accounts: Record<string, unknown> } } }).providers.anthropic.accounts.elsewhere !== undefined, true, "saved where the page lists");
 	assert.equal(store().accounts.elsewhere, undefined, "not in the process default");

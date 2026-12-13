@@ -19,6 +19,7 @@ import { withExtraModels, type RegisteredModel } from "../models.ts";
 import {
 	refreshAccountCredential,
 	isCredentialSuspect,
+	refreshBlockedUntil,
 	REFRESH_SKEW_MS,
 	markRunStarted,
 	markRunFinished,
@@ -284,10 +285,14 @@ export class PmaEngine {
 		const found = await this.account(provider, pinned);
 		if (!found) return undefined;
 		const adapter = patchedProviders().find((p) => p.id === provider);
-		if (adapter && found.credential.type === "oauth" && (isCredentialSuspect(provider, found.name) || found.credential.expires <= Date.now() + REFRESH_SKEW_MS)) {
-			found.credential = await refreshAccountCredential(this.store, adapter, found.name, found.credential, Date.now(), {
-				force: isCredentialSuspect(provider, found.name),
-			});
+		const suspect = isCredentialSuspect(provider, found.name);
+		const credential = found.credential;
+		// A recorded backoff is the answer the pool and the sweep already take: serve the live token
+		// instead of paying a refresh round trip that just timed out. Once it lapses, retry anyway.
+		if (adapter && credential.type === "oauth" && (suspect || credential.expires <= Date.now() + REFRESH_SKEW_MS)) {
+			const blocked = refreshBlockedUntil(provider, found.name, credential, Date.now());
+			if (blocked === undefined || credential.expires <= Date.now())
+				found.credential = await refreshAccountCredential(this.store, adapter, found.name, credential, Date.now(), { force: suspect });
 		}
 		signal.throwIfAborted();
 		return found;
