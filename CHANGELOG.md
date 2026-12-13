@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.1
+
+- A git install works again. 1.7.8 made `prepare` run `build.mjs`, and npm runs `prepare` on every install, including a git install with `--omit=dev` (how pi installs extensions), where `esbuild` is absent, so `pi install` / `pi update --extensions` failed with `Cannot find package 'esbuild'`. `dist/` is committed, so an install needs no build; the build now runs on `prepublishOnly`, before `npm publish`.
+
 ## 1.8.0
 
 The Accounts page is rebuilt around what the package is for: several accounts, their fallback order, and what each has left.
