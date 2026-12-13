@@ -202885,7 +202885,7 @@ function isPermanentFailure(detail) {
 function recordRefreshFailure(providerId, accountName, error, credential, now = Date.now()) {
   const key = refreshFailureKey(providerId, accountName);
   const detail = conciseRefreshFailure(error);
-  const previous = refreshFailures.get(key);
+  const previous = findRefreshFailure(providerId, accountName, now);
   const repeated = previous !== void 0 && previous.detail === detail;
   const attempts = repeated ? previous.attempts + 1 : 1;
   const permanent = isPermanentFailure(detail);
@@ -202915,20 +202915,29 @@ function recordRefreshFailure(providerId, accountName, error, credential, now = 
 }
 function clearRefreshFailure(providerId, accountName) {
   const key = refreshFailureKey(providerId, accountName);
-  if (persistedFailures(Date.now()).delete(key)) persistRefreshFailures();
-  if (!refreshFailures.delete(key)) return;
+  const onDisk = persistedFailures(Date.now()).delete(key);
+  const inMemory = refreshFailures.delete(key);
+  if (onDisk) persistRefreshFailures();
+  if (!onDisk && !inMemory) return;
   logInfo("refresh.recovered", { provider: providerId, account: accountName });
 }
-function refreshBlockedUntil(providerId, accountName, credential, now) {
+function findRefreshFailure(providerId, accountName, now) {
   const key = refreshFailureKey(providerId, accountName);
-  const failure = refreshFailures.get(key) ?? persistedFailures(now).get(key);
+  return refreshFailures.get(key) ?? persistedFailures(now).get(key);
+}
+function failureFor(providerId, accountName, credential, now) {
+  const failure = findRefreshFailure(providerId, accountName, now);
   if (!failure) return void 0;
-  if (failure.credential !== fingerprint(credential.access)) return void 0;
+  if (credential !== void 0 && failure.credential !== fingerprint(credential.access)) return void 0;
+  return failure;
+}
+function refreshBlockedUntil(providerId, accountName, credential, now) {
+  const failure = failureFor(providerId, accountName, credential, now);
+  if (!failure) return void 0;
   return failure.nextAttemptAt > now ? failure.nextAttemptAt : void 0;
 }
-function refreshFailureDetail(providerId, accountName) {
-  const key = refreshFailureKey(providerId, accountName);
-  return (refreshFailures.get(key) ?? persistedFailures(Date.now()).get(key))?.detail;
+function refreshFailurePermanent(providerId, accountName, credential) {
+  return failureFor(providerId, accountName, credential, Date.now())?.permanent === true;
 }
 var inFlightRefreshes = /* @__PURE__ */ new WeakMap();
 async function refreshAccountCredential(store, provider2, accountName, credential, now = Date.now(), options = {}) {
@@ -205618,14 +205627,15 @@ var USAGE_RENEW_SKEW_MS = 20 * 6e4;
 async function liveToken(store, provider2, name, credential, renew, adapter = patchedProviders().find((candidate) => candidate.id === provider2)) {
   if (!renew || !backgroundRefreshEnabled() || credential.expires === void 0 || credential.expires > Date.now() + USAGE_RENEW_SKEW_MS) return { token: credential.access };
   if (adapter === void 0) return { token: credential.access };
+  const renewalFailed = (permanent) => `token renewal failed${permanent ? " (invalid_grant)" : ""}`;
   if (refreshBlockedUntil(provider2, name, credential, Date.now()) !== void 0) {
-    return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(refreshFailureDetail(provider2, name) ?? "") ? " (invalid_grant)" : ""}` };
+    if (credential.expires > Date.now()) return { token: credential.access };
+    return { token: credential.access, renewal: renewalFailed(refreshFailurePermanent(provider2, name, credential)) };
   }
   try {
     return { token: (await refreshAccountCredential(store, adapter, name, credential, void 0, { force: true })).access };
   } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(detail) ? " (invalid_grant)" : ""}` };
+    return { token: credential.access, renewal: renewalFailed(refreshFailurePermanent(provider2, name, credential)) };
   }
 }
 async function main2(argv) {

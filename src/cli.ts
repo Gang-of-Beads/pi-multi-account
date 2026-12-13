@@ -13,7 +13,7 @@ import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
 import { addProviderDef, readProviderDefs, removeProviderDef } from "./core/provider-defs.ts";
 import { readAccountUsage, recordQuotaSamples, USAGE_PROVIDERS, usageLines } from "./core/usage.ts";
 import { patchedProviders } from "./adapters.ts";
-import { backgroundRefreshEnabled, refreshAccountCredential, refreshBlockedUntil, refreshFailureDetail } from "./refresh.ts";
+import { backgroundRefreshEnabled, refreshAccountCredential, refreshBlockedUntil, refreshFailurePermanent } from "./refresh.ts";
 import { readJson } from "./core/storage.ts";
 import { createCallerKey, revokeCallerKey, keysPath } from "./gateway/access.ts";
 import { startGateway } from "./gateway/server.ts";
@@ -79,18 +79,22 @@ export async function liveToken(
 ): Promise<{ token: string; renewal?: string }> {
 	if (!renew || !backgroundRefreshEnabled() || credential.expires === undefined || credential.expires > Date.now() + USAGE_RENEW_SKEW_MS) return { token: credential.access };
 	if (adapter === undefined) return { token: credential.access };
+	// The marker separates a dead refresh token from an outage, by the same rule the pool uses.
+	const renewalFailed = (permanent: boolean) => `token renewal failed${permanent ? " (invalid_grant)" : ""}`;
 	// A recorded backoff is the answer the pool and the sweep already take: the account keeps the token
 	// it could not renew and the read is reported as failed rather than paying for the dead endpoint.
 	if (refreshBlockedUntil(provider, name, credential, Date.now()) !== undefined) {
-		return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(refreshFailureDetail(provider, name) ?? "") ? " (invalid_grant)" : ""}` };
+		// The token still has minutes: the pool serves it through the same backoff (src/pool.ts), so the
+		// read is attempted with it instead of being reported as failed.
+		if (credential.expires > Date.now()) return { token: credential.access };
+		return { token: credential.access, renewal: renewalFailed(refreshFailurePermanent(provider, name, credential)) };
 	}
 	try {
 		return { token: (await refreshAccountCredential(store, adapter, name, credential as never, undefined, { force: true })).access };
 	} catch (error) {
 		// What the vendor says to a dead token varies (401, or 429 from Anthropic); the failed renewal
 		// is the fact that matters, so it is reported instead.
-		const detail = error instanceof Error ? error.message : String(error);
-		return { token: credential.access, renewal: `token renewal failed${/invalid_grant/.test(detail) ? " (invalid_grant)" : ""}` };
+		return { token: credential.access, renewal: renewalFailed(refreshFailurePermanent(provider, name, credential)) };
 	}
 }
 

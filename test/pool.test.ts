@@ -600,7 +600,9 @@ resetPoolsFileForTesting();
 	// A rejected refresh with life left is served, so this no longer throws: take the failure the
 	// recorded backoff is made of, the way the sweep would leave one.
 	const heldSuspect = (await store.readProviderAsync("anthropic")).accounts.personal!;
-	await refreshAccountCredential(store, deadAdapter, "personal", heldSuspect, Date.now(), { force: true });
+	const servedSuspect = await refreshAccountCredential(store, deadAdapter, "personal", heldSuspect, Date.now(), { force: true });
+	assert.equal(servedSuspect.access, "access-dead", "the still-valid token is served through the rejection");
+	assert.ok(servedSuspect.expires > Date.now() + HOUR, "with the hours it already carried");
 	assert.ok(refreshBlockedUntil("anthropic", "personal", heldSuspect, Date.now()) !== undefined, "the failure is on record");
 	const beforeSuspect = refreshes;
 	const { pi: suspectPi, providers: suspectProviders } = stubPi();

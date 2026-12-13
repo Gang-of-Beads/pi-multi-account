@@ -495,8 +495,9 @@ export function createPoolRuntime(
 	/**
 	 * Resolve one account's access token, refreshing suspect/expiring
 	 * credentials under the shared store lock. Returns undefined when the
-	 * account cannot produce a credential right now (gone, or refresh failed) —
-	 * the pool just moves on to the next account.
+	 * account cannot produce a credential right now (gone, or a lapsed token
+	 * whose refresh keeps failing) — the pool just moves on to the next
+	 * account. A token that still has life is served through a recorded backoff.
 	 */
 	const resolveAccount = async (
 		accountName: string,
@@ -537,11 +538,11 @@ export function createPoolRuntime(
 			// the same backoff on the same terms.
 			const blockedUntil = refreshBlockedUntil("anthropic", accountName, credential, Date.now());
 			if (blockedUntil !== undefined) {
-				const detail = refreshFailureDetail("anthropic", accountName) ?? "credential refresh keeps failing";
+				const detail = refreshFailureDetail("anthropic", accountName, credential) ?? "credential refresh keeps failing";
 				logDebug("pool.credential_blocked", { account: accountName, detail, retryAt: new Date(blockedUntil).toISOString() });
 				failures?.set(
 					accountName,
-					refreshFailurePermanent("anthropic", accountName) ? `${detail} (re-login this account in /accounts)` : detail,
+					refreshFailurePermanent("anthropic", accountName, credential) ? `${detail} (re-login this account in /accounts)` : detail,
 				);
 				// The stored token still has life: serve it rather than leave the account out of the pool for
 				// the whole backoff. A token the provider really killed only costs one more 401, which fails

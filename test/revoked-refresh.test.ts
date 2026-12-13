@@ -4,9 +4,13 @@ import { join } from "node:path";
 
 // Logged to a temp file rather than disabled: one of the things under test is
 // that a failure repeating every minute stops producing log lines.
-const logFile = join(mkdtempSync(join(tmpdir(), "pi-multi-account-log-")), "extension.log");
+const dir = mkdtempSync(join(tmpdir(), "pi-multi-account-log-"));
+const logFile = join(dir, "extension.log");
 process.env.PI_MULTI_ACCOUNT_LOG = "info";
 process.env.PI_MULTI_ACCOUNT_LOG_FILE = logFile;
+// The refresh-failure record is persisted under the agent dir: point it at the temp dir, or the run
+// truncates the records of the machine it runs on and reads theirs back.
+process.env.PI_CODING_AGENT_DIR = dir;
 
 import assert from "node:assert/strict";
 import { AccountStore } from "@narumitw/pi-accounts/src/account-store.ts";
@@ -151,6 +155,11 @@ await loop.refreshNow();
 assert.equal(refreshCalls, 1);
 assert.deepEqual(accountsNeedingRelogin("anthropic", ["personal"]), ["personal"]);
 assert.match(refreshFailureDetail("anthropic", "personal") ?? "", /invalid_grant/);
+assert.match(
+	readFileSync(join(dir, "pi-multi-account-refresh-failures.json"), "utf8"),
+	/anthropic:personal/,
+	"the record is written under the agent dir, so the run does not clobber the host's file",
+);
 
 for (let tick = 0; tick < 5; tick++) await loop.refreshNow();
 assert.equal(refreshCalls, 1, "a credential that needs a re-login is not retried every tick");

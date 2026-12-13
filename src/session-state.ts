@@ -29,7 +29,7 @@ export async function updateBillingStatus(store: AccountStore, ctx: ExtensionCon
 			return;
 		}
 		const state = await store.readProviderAsync("anthropic");
-		const failedAccounts = accountsNeedingRelogin("anthropic", Object.keys(state.accounts));
+		const failedAccounts = accountsNeedingRelogin("anthropic", Object.keys(state.accounts), state.accounts);
 		// Prefer the account bound to the selected alias: that is the account this
 		// session actually authenticates as, regardless of the stored active one.
 		const sessionAccount = aliasAccountName(ctx.model?.provider);

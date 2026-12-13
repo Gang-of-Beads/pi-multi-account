@@ -13,7 +13,7 @@ const lapsed = { type: "oauth" as const, access: "old-access", refresh: "old-ref
 writeFileSync(join(dir, "pi-accounts.json"), JSON.stringify({ version: 1, providers: { anthropic: { active: "w", accounts: { w: lapsed } } } }));
 const { liveToken } = await import("../src/cli.ts");
 const { LocklessReadAccountStore } = await import("../src/account-store.ts");
-const { refreshBlockedUntil, refreshFailureDetail, resetRefreshFailuresForTesting } = await import("../src/refresh.ts");
+const { accountsNeedingRelogin, refreshBlockedUntil, refreshFailureDetail, resetRefreshFailuresForTesting } = await import("../src/refresh.ts");
 const store = new LocklessReadAccountStore();
 const storedAccount = () => (JSON.parse(readFileSync(join(dir, "pi-accounts.json"), "utf8")) as { providers: { anthropic: { accounts: { w: { access: string; refresh?: string; expires?: number } } } } }).providers.anthropic.accounts.w;
 let asked = 0;
@@ -66,6 +66,11 @@ assert.equal(asked, 3, "the failed renewal inside the window was attempted, not 
 assert.deepEqual(deferred, { token: "old-access" }, "a failed renewal inside the window still sends the token it could not renew, with no renewal reported");
 assert.notEqual(refreshBlockedUntil("anthropic", "w", nearly, Date.now()), undefined, "and the failed attempt is backed off, so the next tick does not pay for the dead endpoint again");
 assert.match(refreshFailureDetail("anthropic", "w") ?? "", /invalid_grant/);
+assert.deepEqual(
+	await liveToken(store, "anthropic", "w", nearly, true, adapter(async () => { throw new Error("must not be asked"); })),
+	{ token: "old-access" },
+	"the next call serves the backed-off token that still has minutes, with no renewal, so the read is attempted",
+);
 
 // The window has to cover a 15-minute sampler tick, and not much more: 19 min is renewed, 21 min waits.
 // The deferred attempt above still holds this token under its backoff, hence the clean slate.
@@ -94,25 +99,54 @@ assert.equal(asked - deadBefore, 1, "and the endpoint is not asked again");
 
 // ...and only a process that did not record it can prove it: the sampler's next tick is a fresh
 // process, so the record has to be read back off disk, not out of this process's own map.
+// A second record on disk that a retry still fixes: the verdict is not "anything recorded here".
+const failuresFile = join(dir, "pi-multi-account-refresh-failures.json");
+const failures = JSON.parse(readFileSync(failuresFile, "utf8")) as Record<string, unknown>;
+failures["anthropic:x"] = { detail: "HTTP 503", attempts: 1, firstFailedAt: Date.now(), nextAttemptAt: Date.now() + 60_000, permanent: false, credential: undefined };
+writeFileSync(failuresFile, JSON.stringify(failures));
+
 const probe = join(dir, "fresh-read.mjs");
 const sourceOf = (file: string) => new URL(file, import.meta.url).pathname;
 writeFileSync(probe, [
 	`import { liveToken } from ${JSON.stringify(sourceOf("../src/cli.ts"))};`,
 	`import { LocklessReadAccountStore } from ${JSON.stringify(sourceOf("../src/account-store.ts"))};`,
 	`const read = () => liveToken(new LocklessReadAccountStore(), "anthropic", "w", { type: "oauth", access: "dead-access", refresh: "old-refresh", expires: Date.now() - 60_000 }, true, { id: "anthropic", oauth: { refresh: async () => { throw new Error("must not be asked"); } } });`,
-	`console.log(JSON.stringify(await read()));`,
+	`import { accountsNeedingRelogin } from ${JSON.stringify(sourceOf("../src/refresh.ts"))};`,
+	`console.log(JSON.stringify({ ...(await read()), relogin: accountsNeedingRelogin("anthropic", ["w", "x"]) }));`,
 ].join("\n"));
 assert.deepEqual(
 	JSON.parse(execFileSync(process.execPath, [sourceOf("../node_modules/jiti/lib/jiti-cli.mjs"), probe], { encoding: "utf8", env: { ...process.env, PI_CODING_AGENT_DIR: dir } })),
-	{ token: "dead-access", renewal: "token renewal failed (invalid_grant)" },
-	"a fresh process reads the backoff off the written record and does not ask the endpoint again",
+	{ token: "dead-access", renewal: "token renewal failed (invalid_grant)", relogin: ["w"] },
+	"a fresh process reads the backoff and the re-login verdict off the written record, and does not ask the endpoint again",
 );
+
+// The retry counter has to survive the process too, or a repeated failure that a real retry can fix
+// starts over at the first delay on every tick and the exponential backoff never grows.
+const counterProbe = join(dir, "counter.mjs");
+writeFileSync(counterProbe, [
+	`import { writeFileSync } from "node:fs";`,
+	`import { join } from "node:path";`,
+	`import { refreshAccountCredential } from ${JSON.stringify(sourceOf("../src/refresh.ts"))};`,
+	`import { LocklessReadAccountStore } from ${JSON.stringify(sourceOf("../src/account-store.ts"))};`,
+	`const held = { type: "oauth", access: "y-access", refresh: "y-refresh", expires: Date.now() - 60_000 };`,
+	`writeFileSync(join(${JSON.stringify(dir)}, "pi-accounts.json"), JSON.stringify({ version: 1, providers: { anthropic: { active: "y", accounts: { y: held } } } }));`,
+	`await refreshAccountCredential(new LocklessReadAccountStore(), { id: "anthropic", oauth: { refresh: async () => { throw new Error("HTTP request failed. status=503"); } } }, "y", held).catch(() => undefined);`,
+].join("\n"));
+const attemptsOnDisk = () => (JSON.parse(readFileSync(failuresFile, "utf8")) as Record<string, { attempts?: number }>)["anthropic:y"]?.attempts;
+const runCounters = () => execFileSync(process.execPath, [sourceOf("../node_modules/jiti/lib/jiti-cli.mjs"), counterProbe], { env: { ...process.env, PI_CODING_AGENT_DIR: dir } });
+runCounters();
+assert.equal(attemptsOnDisk(), 1, "a first failure starts the count");
+runCounters();
+assert.equal(attemptsOnDisk(), 2, "the next process continues it instead of restarting at one");
 
 // A re-login, or another installation's refresh, is a credential that is not the one that failed:
 // that lifts the backoff at once instead of waiting out the six hours.
 const relogged = { ...dead, access: "relogged-access" };
 writeFileSync(join(dir, "pi-accounts.json"), JSON.stringify({ version: 1, providers: { anthropic: { active: "w", accounts: { w: relogged } } } }));
 assert.notEqual(refreshBlockedUntil("anthropic", "w", dead, Date.now()), undefined, "the dead credential is still under its backoff before the re-login");
+assert.deepEqual(accountsNeedingRelogin("anthropic", ["w"], { w: dead }), ["w"], "the dead credential is the one the record is about");
+assert.deepEqual(accountsNeedingRelogin("anthropic", ["w"], { w: relogged }), [], "so the re-login stops being asked for at once, without waiting out the six hours");
 const afterRelogin = await liveToken(store, "anthropic", "w", relogged, true, adapter(async () => ({ type: "oauth", access: "fresh-access", refresh: "fresh-refresh", expires: Date.now() + 8 * 3_600_000 })));
 assert.equal(afterRelogin.token, "fresh-access", "a credential that is not the failed one is renewed at once");
+assert.deepEqual(accountsNeedingRelogin("anthropic", ["w"], { w: relogged }), [], "and the healed credential is not listed either");
 console.log("ok: usage renews a lapsed or expiring token only when allowed, and reports a failed renewal");

@@ -1,10 +1,14 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const logFile = join(mkdtempSync(join(tmpdir(), "pi-multi-account-contention-")), "extension.log");
+const dir = mkdtempSync(join(tmpdir(), "pi-multi-account-contention-"));
+const logFile = join(dir, "extension.log");
 process.env.PI_MULTI_ACCOUNT_LOG = "info";
 process.env.PI_MULTI_ACCOUNT_LOG_FILE = logFile;
+// The refresh-failure record is persisted under the agent dir: point it at the temp dir, or the run
+// truncates the records of the machine it runs on and reads theirs back.
+process.env.PI_CODING_AGENT_DIR = dir;
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -47,6 +51,7 @@ async function storeWithExpiringCredential(): Promise<AccountStore> {
 test("concurrent turns share one refresh instead of queueing on the store lock", async () => {
 	resetSuspectCredentialsForTesting();
 	resetRefreshFailuresForTesting();
+	assert.ok(existsSync(join(dir, "pi-multi-account-refresh-failures.json")), "resetRefreshFailuresForTesting must persist into the temp agent dir");
 	const store = await storeWithExpiringCredential();
 	let refreshes = 0;
 	const provider = adapter(async () => {

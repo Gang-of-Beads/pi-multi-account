@@ -357,7 +357,9 @@ function recordRefreshFailure(
 ): void {
 	const key = refreshFailureKey(providerId, accountName);
 	const detail = conciseRefreshFailure(error);
-	const previous = refreshFailures.get(key);
+	// From disk too: the sampler records in a throwaway process, so an in-memory-only counter would
+	// start over at one on every tick and pin a repeated failure at the first retry delay.
+	const previous = findRefreshFailure(providerId, accountName, now);
 	const repeated = previous !== undefined && previous.detail === detail;
 	const attempts = repeated ? previous.attempts + 1 : 1;
 	const permanent = isPermanentFailure(detail);
@@ -392,9 +394,25 @@ function recordRefreshFailure(
 
 function clearRefreshFailure(providerId: string, accountName: string): void {
 	const key = refreshFailureKey(providerId, accountName);
-	if (persistedFailures(Date.now()).delete(key)) persistRefreshFailures();
-	if (!refreshFailures.delete(key)) return;
+	// Both are cleared whether or not the other had the record: a process that only read it off disk
+	// is a recovery too, and the log line is for exactly that reader.
+	const onDisk = persistedFailures(Date.now()).delete(key);
+	const inMemory = refreshFailures.delete(key);
+	if (onDisk) persistRefreshFailures();
+	if (!onDisk && !inMemory) return;
 	logInfo("refresh.recovered", { provider: providerId, account: accountName });
+}
+
+/**
+ * The record for an account, from this process or the file another one wrote.
+ *
+ * Every accessor below goes through here: the disk copy exists for exactly the callers that never
+ * saw the failure themselves (the usage sampler is a fresh process per tick), so a lookup that
+ * skipped it would answer "healthy" in the process a row or a footer is read from.
+ */
+function findRefreshFailure(providerId: string, accountName: string, now: number): RefreshFailure | undefined {
+	const key = refreshFailureKey(providerId, accountName);
+	return refreshFailures.get(key) ?? persistedFailures(now).get(key);
 }
 
 /**
@@ -407,31 +425,48 @@ function clearRefreshFailure(providerId: string, accountName: string): void {
  * It reads the record another process left on disk too: the usage sampler is a fresh
  * process every tick, and the backoff is the whole point of it.
  */
+/**
+ * The record for what the caller is holding, if it is the one that failed.
+ *
+ * A credential that differs from the one in the record is a new one - a re-login, or another
+ * installation's refresh - and nothing recorded about the old token applies to it. Every reader
+ * honours that, or a healed account still reads as failed, and a healed one reads as failed for the
+ * whole six-hour re-login floor.
+ */
+function failureFor(
+	providerId: string,
+	accountName: string,
+	credential: { access?: string } | undefined,
+	now: number,
+): RefreshFailure | undefined {
+	const failure = findRefreshFailure(providerId, accountName, now);
+	if (!failure) return undefined;
+	if (credential !== undefined && failure.credential !== fingerprint(credential.access)) return undefined;
+	return failure;
+}
+
 export function refreshBlockedUntil(
 	providerId: string,
 	accountName: string,
 	credential: { access?: string },
 	now: number,
 ): number | undefined {
-	const key = refreshFailureKey(providerId, accountName);
-	const failure = refreshFailures.get(key) ?? persistedFailures(now).get(key);
+	const failure = failureFor(providerId, accountName, credential, now);
 	if (!failure) return undefined;
-	if (failure.credential !== fingerprint(credential.access)) return undefined;
 	return failure.nextAttemptAt > now ? failure.nextAttemptAt : undefined;
 }
 
 /** Why an account needs attention; the extension puts these in its footer, the CLI in its own report. */
-export function refreshFailureDetail(providerId: string, accountName: string): string | undefined {
-	const key = refreshFailureKey(providerId, accountName);
-	return (refreshFailures.get(key) ?? persistedFailures(Date.now()).get(key))?.detail;
+export function refreshFailureDetail(providerId: string, accountName: string, credential?: { access?: string }): string | undefined {
+	return failureFor(providerId, accountName, credential, Date.now())?.detail;
 }
 
 /** Whether the recorded failure is one no retry fixes; only a re-login does. */
-export function refreshFailurePermanent(providerId: string, accountName: string): boolean {
-	return refreshFailures.get(refreshFailureKey(providerId, accountName))?.permanent === true;
+export function refreshFailurePermanent(providerId: string, accountName: string, credential?: { access?: string }): boolean {
+	return failureFor(providerId, accountName, credential, Date.now())?.permanent === true;
 }
 
-/** Clear all recorded failures. Tests only. */
+/** Clear all recorded failures, in memory and on disk. Tests only. */
 export function resetRefreshFailuresForTesting(): void {
 	refreshFailures.clear();
 	persistedFailures(Date.now()).clear();
@@ -439,9 +474,17 @@ export function resetRefreshFailuresForTesting(): void {
 }
 
 /** Names of the given provider's accounts that need a re-login, not the ones a retry still fixes. */
-export function accountsNeedingRelogin(providerId: string, accountNames: Iterable<string>): string[] {
-	return [...accountNames].filter((accountName) => refreshFailures.get(refreshFailureKey(providerId, accountName))?.permanent === true);
+/** `credentials` is passed by the footer so an account the user re-logged in drops off the list. */
+export function accountsNeedingRelogin(
+	providerId: string,
+	accountNames: Iterable<string>,
+	credentials?: Record<string, { access?: string }>,
+): string[] {
+	return [...accountNames].filter((accountName) => refreshFailurePermanent(providerId, accountName, credentials?.[accountName]));
 }
+
+/** In-flight refreshes by store and account, so callers share one rotation. */
+const inFlightRefreshes = new WeakMap<AccountStore, Map<string, Promise<OAuthCredential>>>();
 
 /**
  * Refresh one stored account credential inside the account-store lock.
@@ -457,8 +500,7 @@ export function accountsNeedingRelogin(providerId: string, accountNames: Iterabl
  * It also serves callers whose renewal window is wider than `REFRESH_SKEW_MS` - the usage read,
  * at `USAGE_RENEW_SKEW_MS` - which is why that non-expired check lives here behind an option and not
  * in each caller. Such an early refresh that the endpoint will not do returns the token unchanged.
- */
-/**
+ *
  * One refresh per account at a time, per process.
  *
  * pi-web hosts many sessions - and every subagent - in one daemon, so a
@@ -469,8 +511,6 @@ export function accountsNeedingRelogin(providerId: string, accountNames: Iterabl
  * fine. Callers now share the in-flight refresh, so the lock sees one writer
  * instead of a crowd.
  */
-const inFlightRefreshes = new WeakMap<AccountStore, Map<string, Promise<OAuthCredential>>>();
-
 export async function refreshAccountCredential(
 	store: AccountStore,
 	provider: AccountProviderAdapter,
@@ -569,10 +609,11 @@ async function refreshAccountCredentialOnce(
 		// Recorded even when the token is served: serving does not mean it healed.
 		recordRefreshFailure(provider.id, accountName, error, current, now);
 		if (current.expires > now) {
-			// The mark records a rejection (a forced attempt or `invalid_grant`), never an unreachable
-			// endpoint: the sweep logs it as the provider's verdict and forces the next attempt. It keeps
-			// the next sweep (which clears it before its attempt) from trusting what the provider has
-			// rejected: it is a re-login that fixes this, not another request.
+			// The mark records every failed forced attempt (a forced attempt follows a 401) and any
+			// `invalid_grant`; an outage met by a non-forced tick leaves the mark alone, because only
+			// a mark forces the next attempt. It keeps the next sweep (which clears it before its
+			// attempt) from trusting a token the provider refused: a re-login fixes that, not another
+			// request.
 			if (options.force === true || reason === "rejected") {
 				markCredentialSuspect(provider.id, accountName, `refresh ${reason}: ${detail.slice(0, 80)}`);
 			}
