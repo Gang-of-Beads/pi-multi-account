@@ -154,7 +154,7 @@ interface PageState {
 	dimension: Dimension;
 	view: "bars" | "stacked" | "heatmap";
 	metric: "tokens" | "cost";
-	/** The view the user saved, as `metric|view|scale|dimension`; undefined until one is saved. */
+	/** The view the user saved, as `view|metric|scale|dimension` (the order it is read back in). */
 	saved: string | undefined;
 	/** Declared prices per model, as the editor holds them; undefined when not read yet. */
 	rates: Record<string, { input: number; output: number; cacheRead?: number }> | undefined;

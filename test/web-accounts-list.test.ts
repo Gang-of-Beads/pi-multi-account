@@ -807,6 +807,21 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	console.log("ok: the verdict row offers the fix only when there is one");
 }
 
+// The day window labels its axis in days, not hours.
+{
+	const { renderSpendChart } = await import("../web/charts.ts");
+	const tag = (strings: TemplateStringsArray, ...values: unknown[]): string =>
+		strings.reduce((out, part, index) => `${out}${part}${index < values.length ? (Array.isArray(values[index]) ? (values[index] as unknown[]).join("") : String(values[index])) : ""}`, "");
+	const day = 24 * 3_600_000;
+	const buckets = Array.from({ length: 7 }, (_, index) => ({ start: index * day, accounts: { a: { tokens: 10, cacheRead: 0, cost: 0, turns: 1 } } }));
+	const out = String(renderSpendChart(tag, tag, buckets as never, "days", "accounts", (key) => key, "heatmap", "tokens"));
+	assert.match(out, /per day, this week/, "the caption says days");
+	assert.doesNotMatch(out, /hour, today/, "and not the hourly caption");
+	// The axis start is a weekday, not a clock hour: day buckets begin at midnight, which reads "12 AM".
+	assert.match(out, />(Sun|Mon|Tue|Wed|Thu|Fri|Sat)</, "the axis starts on a day");
+	console.log("ok: the day heat map is labelled in days");
+}
+
 // A view loaded from the server is the saved one already: no Save view until it changes.
 {
 	const page = harness(async (operation) => {

@@ -58,6 +58,7 @@ export function registerPiProviders(
 	 * session must reach this one's footer without a turn and without `/reload` (#16).
 	 */
 	let onStoreChange: ((contexts: readonly ExtensionContext[]) => void) | undefined;
+	let fanoutTimer: ReturnType<typeof setTimeout> | undefined;
 
 	/** A stable key for a context: the session id, or the object itself where a host gives none. */
 	const fallbackIds = new WeakMap<object, string>();
@@ -236,8 +237,13 @@ export function registerPiProviders(
 				watcher = watch(engine.agentDir, (_event, file) => {
 					if (!file || !WATCHED_FILES.has(String(file))) return;
 					if (debounce) clearTimeout(debounce);
-					// The footer follows the store at once; only the catalogue re-sync is debounced.
-					if (!stopped) onStoreChange?.([...sessions.values()]);
+					// The footer follows the store, coalesced: a login writes several events in a row and each
+					// fan-out costs a store read per session.
+					if (!stopped) {
+						if (fanoutTimer) clearTimeout(fanoutTimer);
+						fanoutTimer = setTimeout(() => { if (!stopped) onStoreChange?.([...sessions.values()]); }, 50);
+						fanoutTimer.unref?.();
+					}
 					debounce = setTimeout(() => {
 						if (!stopped)
 							void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));

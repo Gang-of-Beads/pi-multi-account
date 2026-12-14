@@ -318,7 +318,7 @@ const STALE_STATUS_KEY = "pma-stale";
 const contextIds = new WeakMap<object, string>();
 let contextSeq = 0;
 export function sessionKeyOf(ctx: ExtensionContext): string {
-	const id = ctx.sessionManager?.getSessionId?.();
+	const id = ctx.sessionManager?.getSessionId?.() ?? (ctx as unknown as { sessionId?: string }).sessionId;
 	if (typeof id === "string" && id !== "") return id;
 	let made = contextIds.get(ctx);
 	if (made === undefined) {

@@ -356,5 +356,12 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	assert.deepEqual((await ops["accounts.rates.read"]!({}, { signal }))["claude-z"], { input: 4, output: 15, cacheRead: 0.3 }, "the output and cache rate survive a one-field save");
 	await ops["accounts.rates.save"]!({ model: "claude-z", output: 15 }, { signal });
 	assert.deepEqual((await ops["accounts.rates.read"]!({}, { signal }))["claude-z"], { input: 4, output: 15, cacheRead: 0.3 }, "one side alone keeps the model");
+	// A blanked field is sent as null and is really cleared, while the rest stays.
+	await ops["accounts.rates.save"]!({ model: "claude-z", cacheRead: null }, { signal });
+	assert.deepEqual((await ops["accounts.rates.read"]!({}, { signal }))["claude-z"], { input: 4, output: 15 }, "a cleared field goes away");
+	await ops["accounts.rates.save"]!({ model: "claude-z", input: null }, { signal });
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {}, "clearing a half drops the model");
+	await assert.rejects(ops["accounts.rates.save"]!({ model: "claude-w", input: -1, output: 2 }, { signal }), /number of 0 or more/, "a bad price is refused, not silently replaced");
+	await assert.rejects(ops["accounts.rates.save"]!({ model: "claude-w", input: "abc", output: 2 }, { signal }), /number of 0 or more/);
 	console.log("ok: prices save whole, replace, and drop");
 }

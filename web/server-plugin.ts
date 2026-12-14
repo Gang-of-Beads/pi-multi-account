@@ -310,21 +310,34 @@ export function operationsFor(
 		"accounts.rates.save": async (input): Promise<JsonValue> => {
 			const model = stringField(input, "model");
 			if (model === undefined) throw new Error("a model is needed");
-			const number = (key: string): number | undefined => {
+			/** A key absent from the payload keeps its stored value; `null` clears it; anything else is a rate. */
+			const field = (key: string): number | null | undefined => {
+				if (!(key in (input as object))) return undefined;
 				const value = Reflect.get(input as object, key);
-				return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+				if (value === null) return null;
+				const parsed = typeof value === "number" ? value : Number(value);
+				if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`the ${key} price must be a number of 0 or more`);
+				return parsed;
 			};
 			const rates = readRates(agentDir);
-			// A field left as it was is not sent back: merge with what is stored rather than demand both.
 			const stored = rates[model];
-			const input$ = number("input") ?? stored?.input;
-			const output = number("output") ?? stored?.output;
-			const cacheRead = number("cacheRead") ?? stored?.cacheRead;
-			// Nothing sent at all is an explicit "no declared rate"; one side alone keeps the model.
-			const empty = ["input", "output", "cacheRead"].every((key) => number(key) === undefined);
-			if (empty) delete rates[model];
-			else if (input$ === undefined || output === undefined) throw new Error("both the input and the output rate are needed");
-			else rates[model] = { input: input$, output, ...(cacheRead === undefined ? {} : { cacheRead }) };
+			const pick = (key: "input" | "output" | "cacheRead"): number | undefined => {
+				const sent = field(key);
+				if (sent === null) return undefined;
+				return sent ?? stored?.[key];
+			};
+			// No rate key at all is the editor saying "nothing declared here any more".
+			const anySent = (["input", "output", "cacheRead"] as const).some((key) => key in (input as object));
+			const input$ = pick("input");
+			const output = pick("output");
+			const cacheRead = pick("cacheRead");
+			// A price needs both halves. On an existing model a cleared half drops the whole declaration;
+			// on a new one it is an error, because nothing says what the other half would be.
+			if (!anySent) delete rates[model];
+			else if (input$ === undefined || output === undefined) {
+				if (stored !== undefined) delete rates[model];
+				else throw new Error("both the input and the output rate are needed");
+			} else rates[model] = { input: input$, output, ...(cacheRead === undefined ? {} : { cacheRead }) };
 			writeRates(rates, agentDir);
 			return rates as unknown as JsonValue;
 		},
