@@ -396,16 +396,30 @@ ${await tail(join2(agentDir, file))}`;
     "accounts.rates.save": async (input) => {
       const model = stringField(input, "model");
       if (model === void 0) throw new Error("a model is needed");
-      const number = (key) => {
+      const field = (key) => {
+        if (!(key in input)) return void 0;
         const value = Reflect.get(input, key);
-        return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+        if (value === null) return null;
+        const parsed = typeof value === "number" ? value : Number(value);
+        if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`the ${key} price must be a number of 0 or more`);
+        return parsed;
       };
       const rates = readRates(agentDir);
-      const input$ = number("input");
-      const output = number("output");
-      if (input$ === void 0 && output === void 0) delete rates[model];
-      else if (input$ === void 0 || output === void 0) throw new Error("both the input and the output rate are needed");
-      else rates[model] = { input: input$, output, ...number("cacheRead") === void 0 ? {} : { cacheRead: number("cacheRead") } };
+      const stored = rates[model];
+      const pick = (key) => {
+        const sent = field(key);
+        if (sent === null) return void 0;
+        return sent ?? stored?.[key];
+      };
+      const anySent = ["input", "output", "cacheRead"].some((key) => key in input);
+      const input$ = pick("input");
+      const output = pick("output");
+      const cacheRead = pick("cacheRead");
+      if (!anySent) delete rates[model];
+      else if (input$ === void 0 || output === void 0) {
+        if (stored !== void 0) delete rates[model];
+        else throw new Error("both the input and the output rate are needed");
+      } else rates[model] = { input: input$, output, ...cacheRead === void 0 ? {} : { cacheRead } };
       writeRates(rates, agentDir);
       return rates;
     },
@@ -424,7 +438,7 @@ ${await tail(join2(agentDir, file))}`;
 }
 var VIEWS = ["bars", "stacked", "heatmap"];
 var METRICS = ["tokens", "cost"];
-var SCALES = ["hours", "week"];
+var SCALES = ["hours", "days", "week"];
 var DIMENSIONS = ["accounts", "models", "providers"];
 function savedViewOf(input) {
   const value = input ?? {};

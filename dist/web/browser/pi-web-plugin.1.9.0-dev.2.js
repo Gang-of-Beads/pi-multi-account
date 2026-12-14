@@ -486,7 +486,7 @@ function overviewLine(buckets) {
   if (all.turns === 0) return "no turns recorded yet";
   return `${compact(all.tokens)} tok \xB7 ${String(all.turns)} turns${all.cost > 0 ? ` \xB7 ${money(all.cost)}` : ""}`;
 }
-function renderSpendChart(html, svg, buckets, scale, dimension, label, view = "stacked", metric = "tokens") {
+function renderSpendChart(html, svg, buckets, scale, dimension, label, view = "stacked", metric = "tokens", rates = "card") {
   const pick = by(dimension);
   const series = seriesOf(buckets, pick);
   if (series.length === 0)
@@ -517,7 +517,7 @@ function renderSpendChart(html, svg, buckets, scale, dimension, label, view = "s
     };
   });
   return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style=${MUTED}>${metric === "cost" ? "cost per" : "tokens per"} ${unit}${metric === "cost" ? " \xB7 card rates" : ""}</div>
+		<div style=${MUTED}>${metric === "cost" ? "cost per" : "tokens per"} ${unit}${metric === "cost" ? ` \xB7 ${rates === "own" ? "your prices" : "card rates"}` : ""}</div>
 		${plotFrame(html, svg, {
     height: H,
     label: `Tokens per ${unit} by ${dimension.slice(0, -1)}`,
@@ -562,9 +562,9 @@ function renderHeatmap(html, _svg, buckets, metric, figure, value, scaleOf, dime
   }
   const busy = [...new Set(strongest.filter(Boolean).map((entry) => name(entry[0])))].slice(0, 3);
   return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${perWeek ? "hour, this week" : `hour, this ${scale === "hours" ? "day" : "week"}`} · the darkest cell is ${figure(max)}</div>
+		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${perWeek ? "hour, this week" : scale === "hours" ? "hour, today" : "day, this week"} · the darkest cell is ${figure(max)}</div>
 		${rows}
-		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${hourLabel(buckets[0].start)}</span><span>now</span></div>
+		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${perWeek || scale === "hours" ? hourLabel(buckets[0].start) : dayLabel(buckets[0].start)}</span><span>now</span></div>
 		${busy.length === 0 ? "" : html`<div style=${MUTED}>busiest: ${busy.join(", ")}</div>`}
 	</div>`;
 }
@@ -990,7 +990,7 @@ function page(html, svg, call, ui, context, state) {
     spendSummary: () => state.history === void 0 ? void 0 : { window: state.scale === "hours" ? "24 h" : "7 d", line: overviewLine(state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days) },
     spendChart: () => {
       if (state.history === void 0) return html`<p style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Reading the history…</p>`;
-      const current = `${state.metric}|${state.view}|${state.scale}|${state.dimension}`;
+      const current = `${state.view}|${state.metric}|${state.scale}|${state.dimension}`;
       const viewActions = () => [
         // Unsaved as the default is still unsaved: without a record there is nothing to keep.
         ...state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => {
@@ -1006,6 +1006,7 @@ function page(html, svg, call, ui, context, state) {
           }).catch(() => void 0);
         } }]
       ].map((item) => host.renderButton({ label: item.label, primary: item.primary === true, run: item.run }));
+      const priced = Object.keys(state.rates ?? {}).length > 0;
       const ratesEditor = () => {
         const models = [.../* @__PURE__ */ new Set([...state.history === void 0 ? [] : [...state.history.hours, ...state.history.week, ...state.history.days].flatMap((bucket) => Object.keys(bucket.models ?? {})), ...Object.keys(state.rates ?? {})])].sort().slice(0, 12);
         if (models.length === 0) return "";
@@ -1049,7 +1050,7 @@ function page(html, svg, call, ui, context, state) {
 					<div style="display:flex;gap:6px;margin-left:auto">${viewActions()}</div>
 				</div>
 				${state.metric !== "cost" ? "" : ratesEditor()}
-				${renderSpendChart(html, svg, state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel, state.view, state.metric)}`;
+				${renderSpendChart(html, svg, state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel, state.view, state.metric, priced ? "own" : "card")}`;
     }
   };
   const watchStore = () => {

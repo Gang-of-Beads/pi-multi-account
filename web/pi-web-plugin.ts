@@ -461,6 +461,8 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			].map((item) => host.renderButton({ label: item.label, primary: item.primary === true, run: item.run }));
 			// Prices are edited where the missing money is felt: in the cost view. One row per model the
 			// chart has seen, three small fields, blank means "no declared rate" (the card is used).
+			// Any declared price for a model on this page means the figures below are the reader's own.
+			const priced = Object.keys(state.rates ?? {}).length > 0;
 			const ratesEditor = () => {
 				const models = [...new Set([...(state.history === undefined ? [] : [...state.history.hours, ...state.history.week, ...state.history.days].flatMap((bucket) => Object.keys(bucket.models ?? {}))), ...Object.keys(state.rates ?? {})])].sort().slice(0, 12);
 				if (models.length === 0) return "";
@@ -490,7 +492,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 					<div style="display:flex;gap:6px;margin-left:auto">${viewActions()}</div>
 				</div>
 				${state.metric !== "cost" ? "" : ratesEditor()}
-				${renderSpendChart(html, svg, (state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days), state.scale, state.dimension, keyLabel, state.view, state.metric)}`;
+				${renderSpendChart(html, svg, (state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days), state.scale, state.dimension, keyLabel, state.view, state.metric, priced ? "own" : "card")}`;
 		},
 	};
 	/**

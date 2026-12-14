@@ -259,6 +259,8 @@ export function renderSpendChart(
 	label: (key: string) => string,
 	view: "bars" | "stacked" | "heatmap" = "stacked",
 	metric: "tokens" | "cost" = "tokens",
+	/** Where the money figure comes from: the declared prices, or pi's card. */
+	rates: "own" | "card" = "card",
 ) {
 	const pick = by(dimension);
 	const series = seriesOf(buckets, pick);
@@ -293,7 +295,7 @@ export function renderSpendChart(
 		};
 	});
 	return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style=${MUTED}>${metric === "cost" ? "cost per" : "tokens per"} ${unit}${metric === "cost" ? " · card rates" : ""}</div>
+		<div style=${MUTED}>${metric === "cost" ? "cost per" : "tokens per"} ${unit}${metric === "cost" ? ` · ${rates === "own" ? "your prices" : "card rates"}` : ""}</div>
 		${plotFrame(html, svg, {
 			height: H,
 			label: `Tokens per ${unit} by ${dimension.slice(0, -1)}`,
