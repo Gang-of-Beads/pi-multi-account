@@ -114,3 +114,17 @@ console.log("alias pinning: selecting an alias leaves the active account alone")
 	clearTurnFailure("s-1", liveCtx);
 	console.log("ok: a stale failure names the old account, and is dropped once it is not stale");
 }
+
+// The status hook itself follows a gone pin: a session is repaired, not just told.
+{
+	const { reportPinnedAliasAccount } = await import("../src/session-state.ts");
+	const switched: string[] = [];
+	const statusCtx = {
+		model: { provider: "anthropic-ghost", id: "claude-fable-5" },
+		ui: { notify: () => undefined, setStatus: () => undefined },
+		setModel: async (id: string) => { switched.push(id); },
+	} as unknown as Parameters<typeof reportPinnedAliasAccount>[1];
+	await reportPinnedAliasAccount(store, statusCtx);
+	assert.deepEqual(switched, ["anthropic/claude-fable-5"], "reporting a gone pin follows the active account");
+	console.log("ok: the status hook repairs a gone pin");
+}

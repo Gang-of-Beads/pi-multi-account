@@ -788,3 +788,17 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.equal(rows[1]!.value, undefined);
 	console.log("ok: a twin pool is a count on one row");
 }
+
+// The verdict's own action is the fix: it starts the sign-in for the first account that needs one.
+{
+	const control = controls({ "anthropic/w": { kind: "failed", error: "token renewal failed (invalid_grant)" } });
+	const model = accountsListModel([family({ accounts: [account("w")] })], Date.now(), control.value, undefined, { pools: [{ name: "anthropic", provider: "anthropic", order: ["w"] }], routes: [] });
+	const row = group(model, "verdict")!.rows[0]!;
+	assert.equal(row.title, "1 account needs signing in");
+	assert.equal(row.action?.label, "Sign in", "the row carries the fix, not only a refresh");
+	row.action!.run();
+	assert.deepEqual(control.calls, ["signin anthropic w"]);
+	const fine = accountsListModel([family({ accounts: [account("w")] })], Date.now(), controls().value);
+	assert.equal(group(fine, "verdict")!.rows[0]!.action, undefined, "nothing to fix, no button");
+	console.log("ok: the verdict row offers the fix only when there is one");
+}
