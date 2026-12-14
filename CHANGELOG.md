@@ -1,5 +1,16 @@
 ## Unreleased
 
+- **Sign-in works on an install without pi's peer packages.** Reported from the tablet as a red
+  "Sign-in failed: Cannot find package '@earendil-works/pi-ai'": `pi-accounts` loads the built-in
+  OAuth providers through a *variable* import, and `pi-ai` loads each OAuth flow module against
+  `import.meta.url`. Neither is visible to the bundler, so both stayed as bare or bundle-relative
+  specifiers and only resolved on a machine that happened to have pi's packages installed (npm
+  `--legacy-peer-deps` installs none). The providers module is now answered by the bin itself, the
+  nine flow modules ship beside it, `dist/` is packed whole, and the build fails if any bare package
+  import survives into the bin. `test/packaging.test.ts` holds the shape.
+
+## Unreleased
+
 - **An account no longer dies while its token still works.** Reported from the phone, again: `anthropic/work`
   answered "no credential: invalid_grant" while the same account was in use on the laptop. pma held its
   pair for a day, the account went untouched, and Anthropic expires a refresh token that is not used —

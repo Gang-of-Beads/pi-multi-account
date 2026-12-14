@@ -51,7 +51,7 @@
 		"docs",
 		"src",
 		"test",
-		"dist/cli.js"
+		"dist"
 	],
 	"pi": {
 		"extensions": [

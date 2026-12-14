@@ -22,3 +22,29 @@ await esbuild.build({ ...shared, entryPoints: ["web/server-plugin.ts"], outfile:
 // The bin is run by npm, outside pi, where the peer packages are not guaranteed to be installed: it
 // carries them. `src/` stays for pi's own loader, which has them.
 await esbuild.build({ ...shared, entryPoints: ["src/cli-bundle.ts"], outfile: "dist/cli.js", platform: "node", external: ["node:*"], banner: { js: "#!/usr/bin/env node\nimport { createRequire as __cr } from \"node:module\";\nconst require = __cr(import.meta.url);" } });
+/**
+ * The one import esbuild cannot see: `pi-accounts` fetches the built-in OAuth providers through a
+ * variable specifier (`import(PROVIDERS_MODULE_ID)`), so it stays a bare
+ * `@earendil-works/pi-ai/providers/all` in the bundle and fails on an install without the peer
+ * (npm --legacy-peer-deps installed neither pi-ai nor pi-tui). The bin already carries that module,
+ * so the specifier is pointed back at the bin itself, which re-exports it. No second copy, and the
+ * guard fails the build if a bare specifier ever comes back.
+ */
+const bin = await readFile("dist/cli.js", "utf8");
+const rewritten = bin.replace('= "@earendil-works/pi-ai/providers/all"', '= "./cli.js"');
+if (rewritten === bin) throw new Error("dist/cli.js no longer names @earendil-works/pi-ai/providers/all: check where the providers module went");
+await writeFile("dist/cli.js", rewritten);
+const leftovers = [...rewritten.matchAll(/await import\("@[^"]+"\)/g)].map((match) => match[0]);
+if (leftovers.length) throw new Error(`bare package imports left in the bin: ${leftovers.join(", ")}`);
+console.log("[build] bin is self-contained (providers module resolves to itself)");
+/**
+ * The OAuth flows themselves. `pi-ai` loads them through a *variable* specifier resolved against
+ * `import.meta.url`, so in the bundle they point at `<bundle dir>/<provider>.js` and are not inlined
+ * either. Each is built beside the bin under the name it asks for; a missing one is a failed sign-in
+ * that no peer install can repair.
+ */
+const FLOW_DIR = "node_modules/@earendil-works/pi-ai/dist/auth/oauth";
+const FLOWS = ["anthropic", "openai-codex", "openai-chatgpt", "github-copilot", "openrouter", "kimi-coding", "meta", "radius", "xai"];
+await Promise.all(FLOWS.map((flow) => esbuild.build({ ...shared, entryPoints: [`${FLOW_DIR}/${flow}.js`], outfile: `dist/${flow}.js`, platform: "node", external: ["node:*"] })));
+const missing = (await Promise.all(FLOWS.map(async (flow) => ((await readFile(`dist/${flow}.js`).catch(() => undefined)) === undefined ? flow : undefined)))).filter(Boolean);
+if (missing.length) throw new Error(`OAuth flow modules missing beside the bin: ${missing.join(", ")}`);

@@ -201093,7 +201093,7 @@ var init_oauth3 = __esm({
       "radius",
       "xai"
     ];
-    PROVIDERS_MODULE_ID = "@earendil-works/pi-ai/providers/all";
+    PROVIDERS_MODULE_ID = "./cli.js";
     oauthPromises = /* @__PURE__ */ new Map();
   }
 });
@@ -205999,8 +205999,12 @@ function cancelLogin(id) {
   }
   return flow.view;
 }
+
+// src/cli-bundle.ts
+init_all();
 export {
   answerLogin,
+  builtinProviders,
   cancelLogin,
   loginState,
   main2 as main,
