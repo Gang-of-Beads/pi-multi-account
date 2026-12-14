@@ -1,4 +1,5 @@
 import { windowLabel } from "./accountsList.js";
+import { declaredCost, readRates, type Rate } from "../src/rates.ts";
 
 /**
  * The Accounts page's history, built on the server from three append-only logs in the agent dir:
@@ -40,6 +41,8 @@ export interface History {
 	readonly hours: readonly Bucket[];
 	/** The last 7 days in 24-hour blocks ending with the current hour, oldest first. */
 	readonly days: readonly Bucket[];
+	/** The last 7 days in hours (168 buckets, oldest first): the heat map's grid. */
+	readonly week: readonly Bucket[];
 	/** Per `provider/account`, per window id: share left over the last 7 days, one point per hour at most. */
 	readonly quota: Record<string, Record<string, readonly QuotaPoint[]>>;
 }
@@ -69,23 +72,36 @@ interface Turn {
 	readonly tokens: number;
 	readonly cacheRead: number;
 	readonly cost: number;
+	/** Whether the cost is a declared rate rather than the card pi recorded. */
+	readonly declared?: boolean;
+	readonly split?: { input: number; output: number; cacheWrite: number; cacheRead: number };
 }
 
 /** Session turns and gateway requests as one list of spends. */
-export function turnsOf(activity: string, gateway: string): Turn[] {
+export function turnsOf(activity: string, gateway: string, rates: Record<string, Rate> = {}): Turn[] {
 	const turns: Turn[] = [];
 	for (const line of parseLines(activity)) {
 		const provider = str(get(line, "provider"));
 		if (provider === undefined) continue;
 		const account = str(get(line, "account"));
+		const split = {
+			input: num(get(line, "input")),
+			output: num(get(line, "output")),
+			cacheWrite: num(get(line, "cacheWrite")),
+			cacheRead: num(get(line, "cacheRead")),
+		};
+		const model = str(get(line, "model")) ?? "unknown";
+		// A declared rate re-prices the turn; the recorded card cost stays as the fallback.
+		const declared = declaredCost(rates[model], split);
 		turns.push({
 			at: num(get(line, "at")),
 			key: account === undefined ? provider : `${provider}/${account}`,
 			provider,
-			model: str(get(line, "model")) ?? "unknown",
-			tokens: num(get(line, "input")) + num(get(line, "output")) + num(get(line, "cacheWrite")),
-			cacheRead: num(get(line, "cacheRead")),
-			cost: num(get(line, "cost")),
+			model,
+			tokens: split.input + split.output + split.cacheWrite,
+			cacheRead: split.cacheRead,
+			cost: declared ?? num(get(line, "cost")),
+			...(declared === undefined ? {} : { declared: true, split }),
 		});
 	}
 	for (const line of parseLines(gateway)) {
@@ -165,8 +181,9 @@ export function quotaOf(text: string, now: number): History["quota"] {
 }
 
 export function historyOf(texts: { activity: string; gateway: string; quota: string }, now: number): History {
-	const turns = turnsOf(texts.activity, texts.gateway);
+	const rates = readRates();
+	const turns = turnsOf(texts.activity, texts.gateway, rates);
 	// Buckets end at the next hour boundary, so the current hour is the last bar and fills as it goes.
 	const end = (Math.floor(now / HOUR) + 1) * HOUR;
-	return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), quota: quotaOf(texts.quota, now) };
+	return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), week: buckets(turns, end, 7 * 24, HOUR), quota: quotaOf(texts.quota, now) };
 }

@@ -215,3 +215,24 @@ const lookup: AccountLookup = {
 	assert.deepEqual(quotaWindow(undefined, now), { from: now - 6 * HOUR, lines: [] });
 	console.log("ok: the remaining-share line has a sensible axis");
 }
+
+// A declared price replaces the card for that model, and re-prices the turns already logged.
+{
+	const { declaredCost, readRates, writeRates } = await import("../src/rates.ts");
+	const dir = mkdtempSync(join(tmpdir(), "pma-rates-"));
+	process.env.PI_CODING_AGENT_DIR = dir;
+	assert.deepEqual(readRates(dir), {}, "no file is no rates, not a failure");
+	writeRates({ "claude-x": { input: 3, output: 15 } }, dir);
+	assert.deepEqual(readRates(dir), { "claude-x": { input: 3, output: 15 } });
+	writeRates({ "claude-x": { input: 3, output: 15 }, bad: { input: "3" } as never }, dir);
+	assert.deepEqual(Object.keys(readRates(dir)), ["claude-x"], "an entry that is not numbers is dropped");
+	assert.equal(declaredCost({ input: 3, output: 15 }, { input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0 }), 3);
+	assert.equal(declaredCost({ input: 3, output: 15, cacheRead: 0.3 }, { input: 0, output: 0, cacheWrite: 0, cacheRead: 1_000_000 }), 0.3);
+	assert.equal(declaredCost(undefined, { input: 1, output: 1, cacheWrite: 0, cacheRead: 0 }), undefined, "no rate, no answer");
+	const { historyOf } = await import("../web/history.ts");
+	const line = JSON.stringify({ at: Date.now(), provider: "anthropic", account: "w", model: "claude-x", input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0, cost: 999 });
+	const priced = historyOf({ activity: `${line}\n`, gateway: "", quota: "" }, Date.now());
+	assert.equal(priced.hours.at(-1)!.accounts["anthropic/w"]!.cost, 3, "the declared rate wins over the recorded cost");
+	delete process.env.PI_CODING_AGENT_DIR;
+	console.log("ok: a declared rate re-prices a turn");
+}

@@ -259,7 +259,7 @@ export function resetPoolStateForTesting(): void {
  * inside a 200 response, so no 4xx/5xx status ever exists to match. The observed
  * incident: a pool sat on one account while every retry hit the same block.
  */
-export type FailoverReason = "no-status" | "transient-status" | "stream-error" | "out-of-credit";
+export type FailoverReason = "no-status" | "transient-status" | "stream-error" | "out-of-credit" | "out-of-quota";
 
 /**
  * A 400 that is about the account, not the request.
@@ -269,6 +269,14 @@ export type FailoverReason = "no-status" | "transient-status" | "stream-error" |
  * match is what separates "this key cannot pay" from "this request is wrong".
  */
 const OUT_OF_CREDIT = /credit balance is too low|insufficient[_ ]quota|exceeded your current quota|quota exceeded/iu;
+/**
+ * A plan window that is spent, as opposed to a key that cannot pay.
+ *
+ * Both stop the account and both fail over, but they are fixed differently: a balance is topped up,
+ * a limit waits for its reset or an upgrade. Saying "out of credit" about a weekly cap sent people
+ * to the billing page for something they had already paid for (issue #16).
+ */
+const OUT_OF_QUOTA = /usage limit|limit reached|out of quota|extra usage|weekly limit|resets? (?:in|at)/iu;
 
 export function isOutOfCredit(status: number | undefined, message: string): boolean {
 	return (status === 400 || status === 402) && OUT_OF_CREDIT.test(message);
@@ -289,6 +297,7 @@ export function validationHint(body: string): string {
 export function failoverReason(status: number | undefined, message = ""): FailoverReason | undefined {
 	if (status === undefined || status === 0) return "no-status";
 	if (isOutOfCredit(status, message)) return "out-of-credit";
+	if ((status === 429 || status === 403) && OUT_OF_QUOTA.test(message)) return "out-of-quota";
 	if (FAILOVER_STATUSES.has(status)) return "transient-status";
 	return status < 400 ? "stream-error" : undefined;
 }
@@ -304,14 +313,16 @@ export function isFailoverEligible(status: number | undefined, message = ""): bo
 }
 
 /** How a failure reads to the user, so a 200-with-error is not "failed (200)". */
-function describeFailure(reason: FailoverReason, status: number | undefined): string {
+export function describeFailureText(reason: FailoverReason, status: number | undefined): string {
 	return reason === "no-status"
 		? "failed before answering"
 		: reason === "stream-error"
 			? `answered ${status} then failed on the stream`
 			: reason === "out-of-credit"
 				? "is out of credit"
-				: `failed (${status})`;
+				: reason === "out-of-quota"
+					? "hit its account limit"
+					: `failed (${status})`;
 }
 
 /**
@@ -770,8 +781,8 @@ export function createPoolRuntime(
 				// routine, so that one stays a warning.
 				pendingNotices.push({
 					message: next
-						? `Pool "${definition.name}": account "${accountName}" ${describeFailure(reason, errorStatus)}; retrying with "${next}".`
-						: `Pool "${definition.name}": account "${accountName}" ${describeFailure(reason, errorStatus)}; no other account available.`,
+						? `Pool "${definition.name}": account "${accountName}" ${describeFailureText(reason, errorStatus)}; retrying with "${next}".`
+						: `Pool "${definition.name}": account "${accountName}" ${describeFailureText(reason, errorStatus)}; no other account available.`,
 					level: next ? "info" : "warning",
 				});
 			}

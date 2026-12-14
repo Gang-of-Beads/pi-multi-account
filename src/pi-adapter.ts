@@ -53,6 +53,11 @@ export function registerPiProviders(
 	 * publish reaches the registry of every session still open instead of whichever was last seen.
 	 */
 	const sessions = new Map<string, ExtensionContext>();
+	/**
+	 * A store change re-runs this for every live session: a switch, rename or removal made in another
+	 * session must reach this one's footer without a turn and without `/reload` (#16).
+	 */
+	let onStoreChange: ((contexts: readonly ExtensionContext[]) => void) | undefined;
 
 	/** A stable key for a context: the session id, or the object itself where a host gives none. */
 	const fallbackIds = new WeakMap<object, string>();
@@ -234,6 +239,7 @@ export function registerPiProviders(
 					debounce = setTimeout(() => {
 						if (!stopped)
 							void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));
+					onStoreChange?.([...sessions.values()]);
 					}, 200);
 				});
 			} catch (error) {
@@ -252,6 +258,7 @@ export function registerPiProviders(
 				accountSnapshot = accounts;
 				snapshot = fileSnapshot(); // the sync below already rereads the store; otherwise the next tick sees this login as an unsnapshotted stat change
 				void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));
+					onStoreChange?.([...sessions.values()]);
 				return;
 			}
 			const next = fileSnapshot();
@@ -383,6 +390,8 @@ export function registerPiProviders(
 		},
 		sync: (ctx: ExtensionContext) => sync(ctx),
 		watchStore,
+		/** Install the store-change fan-out (one per runtime; the newest wins). */
+		onStoreChange: (listener: ((contexts: readonly ExtensionContext[]) => void) | undefined) => { onStoreChange = listener; },
 		stop,
 	};
 }

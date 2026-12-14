@@ -1215,3 +1215,14 @@ resetPoolsFileForTesting();
 resetSuspectCredentialsForTesting();
 resetPoolStateForTesting();
 resetPoolsFileForTesting();
+
+// A spent plan window is not a spent balance: both fail over, they are fixed differently (#16).
+{
+	const { failoverReason, describeFailureText } = await import("../src/pool.ts");
+	assert.equal(failoverReason(429, '{"error":{"message":"This request would exceed your account\'s rate limit."}}'), "transient-status");
+	assert.equal(failoverReason(429, '{"error":{"message":"You have hit your weekly limit. Resets in 3 d."}}'), "out-of-quota", "a spent window is its own reason");
+	assert.equal(failoverReason(400, '{"error":{"message":"Your credit balance is too low"}}'), "out-of-credit");
+	assert.equal(describeFailureText("out-of-quota", 429), "hit its account limit", "and it does not send people to the billing page");
+	assert.equal(describeFailureText("out-of-credit", 400), "is out of credit");
+	console.log("ok: a spent plan window is told apart from a spent balance");
+}

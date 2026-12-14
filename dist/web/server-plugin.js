@@ -1,7 +1,7 @@
 // web/server-plugin.ts
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync as readFileSync2, statSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir as homedir2 } from "node:os";
 import { pathToFileURL } from "node:url";
 
 // web/accountsList.ts
@@ -14,6 +14,48 @@ function windowLabel(id, windowSeconds) {
   const opus = /^seven_day_(.+)$/.exec(id);
   if (opus !== null) return `7d ${opus[1].replace(/_/g, " ")}`;
   return id.replace(/_/g, " ");
+}
+
+// src/rates.ts
+import { readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+var agentDirFrom = (env = process.env) => env["PI_CODING_AGENT_DIR"] ?? join(homedir(), ".pi", "agent");
+var ratesPath = (dir = agentDirFrom()) => join(dir, "pi-multi-account-rates.json");
+function readRates(dir = agentDirFrom()) {
+  try {
+    const parsed = JSON.parse(readFileSync(ratesPath(dir), "utf8"));
+    if (typeof parsed !== "object" || parsed === null) return {};
+    const out = {};
+    for (const [model, value] of Object.entries(parsed)) {
+      const rate = rateOf(value);
+      if (rate !== void 0) out[model] = rate;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function rateOf(value) {
+  if (typeof value !== "object" || value === null) return void 0;
+  const number = (key) => {
+    const held = Reflect.get(value, key);
+    return typeof held === "number" && Number.isFinite(held) && held >= 0 ? held : void 0;
+  };
+  const input = number("input");
+  const output = number("output");
+  if (input === void 0 || output === void 0) return void 0;
+  const cacheRead = number("cacheRead");
+  return { input, output, ...cacheRead === void 0 ? {} : { cacheRead } };
+}
+function writeRates(rates, dir = agentDirFrom()) {
+  writeFileSync(ratesPath(dir), `${JSON.stringify(rates, null, "	")}
+`, "utf8");
+}
+function declaredCost(rate, tokens) {
+  if (rate === void 0) return void 0;
+  const perMillion = (count, usd) => count / 1e6 * usd;
+  return perMillion(tokens.input + tokens.cacheWrite, rate.input) + perMillion(tokens.output, rate.output) + perMillion(tokens.cacheRead, rate.cacheRead ?? rate.input);
 }
 
 // web/history.ts
@@ -31,20 +73,29 @@ function parseLines(text) {
 var num = (value) => typeof value === "number" && Number.isFinite(value) ? value : 0;
 var str = (value) => typeof value === "string" && value !== "" ? value : void 0;
 var get = (value, key) => typeof value === "object" && value !== null ? Reflect.get(value, key) : void 0;
-function turnsOf(activity, gateway) {
+function turnsOf(activity, gateway, rates = {}) {
   const turns = [];
   for (const line of parseLines(activity)) {
     const provider = str(get(line, "provider"));
     if (provider === void 0) continue;
     const account = str(get(line, "account"));
+    const split = {
+      input: num(get(line, "input")),
+      output: num(get(line, "output")),
+      cacheWrite: num(get(line, "cacheWrite")),
+      cacheRead: num(get(line, "cacheRead"))
+    };
+    const model = str(get(line, "model")) ?? "unknown";
+    const declared = declaredCost(rates[model], split);
     turns.push({
       at: num(get(line, "at")),
       key: account === void 0 ? provider : `${provider}/${account}`,
       provider,
-      model: str(get(line, "model")) ?? "unknown",
-      tokens: num(get(line, "input")) + num(get(line, "output")) + num(get(line, "cacheWrite")),
-      cacheRead: num(get(line, "cacheRead")),
-      cost: num(get(line, "cost"))
+      model,
+      tokens: split.input + split.output + split.cacheWrite,
+      cacheRead: split.cacheRead,
+      cost: declared ?? num(get(line, "cost")),
+      ...declared === void 0 ? {} : { declared: true, split }
     });
   }
   for (const line of parseLines(gateway)) {
@@ -115,13 +166,14 @@ function quotaOf(text, now) {
   return quota;
 }
 function historyOf(texts, now) {
-  const turns = turnsOf(texts.activity, texts.gateway);
+  const rates = readRates();
+  const turns = turnsOf(texts.activity, texts.gateway, rates);
   const end = (Math.floor(now / HOUR) + 1) * HOUR;
-  return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), quota: quotaOf(texts.quota, now) };
+  return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), week: buckets(turns, end, 7 * 24, HOUR), quota: quotaOf(texts.quota, now) };
 }
 
 // web/server-plugin.ts
-import { join } from "node:path";
+import { join as join2 } from "node:path";
 var PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"];
 var LABELS = {
   anthropic: "Anthropic",
@@ -138,7 +190,7 @@ var LABELS = {
 var NAME = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
 function piLogins(agentDir) {
   try {
-    const auth = JSON.parse(readFileSync(join(agentDir, "auth.json"), "utf8"));
+    const auth = JSON.parse(readFileSync2(join2(agentDir, "auth.json"), "utf8"));
     return new Set(Object.keys(auth));
   } catch {
     return /* @__PURE__ */ new Set();
@@ -168,7 +220,7 @@ async function accountsOf(run, provider, signal) {
 }
 function readJsonFile(path) {
   try {
-    return JSON.parse(readFileSync(path, "utf8"));
+    return JSON.parse(readFileSync2(path, "utf8"));
   } catch {
     return void 0;
   }
@@ -176,7 +228,7 @@ function readJsonFile(path) {
 function routingOf(agentDir, anthropic) {
   const stored = (anthropic?.accounts ?? []).map((account) => account.name);
   const pools = [];
-  const poolsFile = readJsonFile(process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join(agentDir, "pi-multi-account-pools.json"));
+  const poolsFile = readJsonFile(process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join2(agentDir, "pi-multi-account-pools.json"));
   const poolList = typeof poolsFile === "object" && poolsFile !== null ? Reflect.get(poolsFile, "pools") : void 0;
   if (Array.isArray(poolList))
     for (const pool of poolList) {
@@ -187,7 +239,7 @@ function routingOf(agentDir, anthropic) {
       const order = accounts === "all" ? active !== void 0 && stored.includes(active) ? [active, ...stored.filter((n) => n !== active)] : [...stored] : Array.isArray(accounts) ? accounts.filter((n) => typeof n === "string" && stored.includes(n)) : [];
       pools.push({ name, provider: "anthropic", order });
     }
-  const routesFile = readJsonFile(join(agentDir, "pi-multi-account-routes.json"));
+  const routesFile = readJsonFile(join2(agentDir, "pi-multi-account-routes.json"));
   const routeList = typeof routesFile === "object" && routesFile !== null ? Reflect.get(routesFile, "routes") : void 0;
   const routes = Array.isArray(routeList) ? routeList.flatMap((route) => {
     const id = stringField(route, "id");
@@ -244,10 +296,10 @@ async function list(run, agentDir, signal) {
 function agentDirOf(env) {
   if (env["PI_CODING_AGENT_DIR"]) return env["PI_CODING_AGENT_DIR"];
   if (env["PI_WEB_AGENT_DIR"]) return env["PI_WEB_AGENT_DIR"];
-  return join(homedir(), ".pi", "agent");
+  return join2(homedir2(), ".pi", "agent");
 }
 function cliPath(context) {
-  return join(context.packageRoot, "bin", "pi-multi-account.mjs");
+  return join2(context.packageRoot, "bin", "pi-multi-account.mjs");
 }
 function runnerFor(context) {
   return async (args, signal, timeoutMs = 2e4) => {
@@ -262,7 +314,7 @@ function runnerFor(context) {
     return { stdout: answer.stdout, stderr: answer.stderr, code: answer.exitCode ?? 0 };
   };
 }
-function operationsFor(run, agentDir = agentDirOf({}), login = () => Promise.reject(new Error("sign-in is not available on this host"))) {
+function operationsFor(run, agentDir = agentDirOf({}), login = () => Promise.reject(new Error("sign-in is not available on this host")), storage = void 0) {
   const idOf = (input) => {
     const id = stringField(input, "id");
     if (id === void 0 || !/^login-\d+-\d+$/.test(id)) throw new Error("a sign-in id is needed");
@@ -280,7 +332,7 @@ function operationsFor(run, agentDir = agentDirOf({}), login = () => Promise.rej
     "accounts.revision": async () => {
       const stamp = (file) => {
         try {
-          const stat = statSync(join(agentDir, file));
+          const stat = statSync(join2(agentDir, file));
           return `${String(stat.mtimeMs)}:${String(stat.size)}`;
         } catch {
           return "none";
@@ -307,10 +359,10 @@ function operationsFor(run, agentDir = agentDirOf({}), login = () => Promise.rej
           return "";
         }
       };
-      const both = async (file) => `${await tail(join(agentDir, `${file}.1`))}
-${await tail(join(agentDir, file))}`;
+      const both = async (file) => `${await tail(join2(agentDir, `${file}.1`))}
+${await tail(join2(agentDir, file))}`;
       return historyOf(
-        { activity: await both("pi-multi-account-activity.jsonl"), gateway: await tail(join(agentDir, "pi-multi-account-usage.jsonl")), quota: await both("pi-multi-account-quota.jsonl") },
+        { activity: await both("pi-multi-account-activity.jsonl"), gateway: await tail(join2(agentDir, "pi-multi-account-usage.jsonl")), quota: await both("pi-multi-account-quota.jsonl") },
         Date.now()
       );
     },
@@ -327,6 +379,36 @@ ${await tail(join(agentDir, file))}`;
       return (await login()).answerLogin(idOf(input), text);
     },
     "accounts.login.cancel": async (input) => (await login()).cancelLogin(idOf(input)),
+    // The saved chart view. Explicit saves only: a page opened elsewhere must not change the view
+    // this one loads with.
+    "accounts.view.read": async () => await storage?.read("view") ?? null,
+    "accounts.view.save": async (input) => {
+      const view = savedViewOf(input);
+      await storage?.write("view", view);
+      return view;
+    },
+    "accounts.view.reset": async () => {
+      await storage?.remove("view");
+      return null;
+    },
+    // Declared prices, per model. The page re-prices from them; nothing bills on them.
+    "accounts.rates.read": async () => readRates(agentDir),
+    "accounts.rates.save": async (input) => {
+      const model = stringField(input, "model");
+      if (model === void 0) throw new Error("a model is needed");
+      const number = (key) => {
+        const value = Reflect.get(input, key);
+        return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : void 0;
+      };
+      const rates = readRates(agentDir);
+      const input$ = number("input");
+      const output = number("output");
+      if (input$ === void 0 && output === void 0) delete rates[model];
+      else if (input$ === void 0 || output === void 0) throw new Error("both the input and the output rate are needed");
+      else rates[model] = { input: input$, output, ...number("cacheRead") === void 0 ? {} : { cacheRead: number("cacheRead") } };
+      writeRates(rates, agentDir);
+      return rates;
+    },
     "accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
     "accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
     // Every subscription at once (no provider), one provider's, or one account's.
@@ -338,6 +420,20 @@ ${await tail(join(agentDir, file))}`;
       if (code !== 0) throw new Error(stderr.trim() || "usage could not be read");
       return JSON.parse(stdout);
     }
+  };
+}
+var VIEWS = ["bars", "stacked", "heatmap"];
+var METRICS = ["tokens", "cost"];
+var SCALES = ["hours", "week"];
+var DIMENSIONS = ["accounts", "models", "providers"];
+function savedViewOf(input) {
+  const value = input ?? {};
+  const pick = (field, options, fallback) => options.includes(value[field]) ? value[field] : fallback;
+  return {
+    view: pick("view", VIEWS, "stacked"),
+    metric: pick("metric", METRICS, "tokens"),
+    scale: pick("scale", SCALES, "hours"),
+    dimension: pick("dimension", DIMENSIONS, "accounts")
   };
 }
 var SAMPLE_EVERY_MS = 15 * 6e4;
@@ -357,11 +453,11 @@ var plugin = {
     const run = runnerFor(context);
     startQuotaSampler(run);
     let loaded;
-    const login = () => loaded ??= import(pathToFileURL(join(context.packageRoot, "dist", "cli.js")).href).catch((error) => {
+    const login = () => loaded ??= import(pathToFileURL(join2(context.packageRoot, "dist", "cli.js")).href).catch((error) => {
       loaded = void 0;
       throw error;
     });
-    return { operations: operationsFor(run, agentDirOf(process.env), login) };
+    return { operations: operationsFor(run, agentDirOf(process.env), login, context.storage) };
   }
 };
 var server_plugin_default = plugin;
@@ -372,5 +468,6 @@ export {
   agentDirOf,
   server_plugin_default as default,
   operationsFor,
-  routingOf
+  routingOf,
+  savedViewOf
 };

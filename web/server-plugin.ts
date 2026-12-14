@@ -4,6 +4,7 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { historyOf } from "./history.js";
+import { readRates, writeRates } from "../src/rates.ts";
 import { join } from "node:path";
 
 /**
@@ -220,6 +221,9 @@ export function operationsFor(
 	run: CliRunner,
 	agentDir: string = agentDirOf({}),
 	login: () => Promise<LoginModule> = () => Promise.reject(new Error("sign-in is not available on this host")),
+	// The host's durable per-plugin storage: where the saved chart view lives. Absent on a host that
+	// offers none, and the page then keeps the view for the visit only.
+	storage: { read: (key: string) => Promise<JsonValue | undefined>; write: (key: string, value: JsonValue) => Promise<void>; remove: (key: string) => Promise<void> } | undefined = undefined,
 ): Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<JsonValue>> {
 	const idOf = (input: unknown): string => {
 		const id = stringField(input, "id");
@@ -289,6 +293,36 @@ export function operationsFor(
 			return (await login()).answerLogin(idOf(input), text) as JsonValue;
 		},
 		"accounts.login.cancel": async (input): Promise<JsonValue> => (await login()).cancelLogin(idOf(input)) as JsonValue,
+		// The saved chart view. Explicit saves only: a page opened elsewhere must not change the view
+		// this one loads with.
+		"accounts.view.read": async (): Promise<JsonValue> => (await storage?.read("view")) ?? null,
+		"accounts.view.save": async (input): Promise<JsonValue> => {
+			const view = savedViewOf(input);
+			await storage?.write("view", view);
+			return view;
+		},
+		"accounts.view.reset": async (): Promise<JsonValue> => {
+			await storage?.remove("view");
+			return null;
+		},
+		// Declared prices, per model. The page re-prices from them; nothing bills on them.
+		"accounts.rates.read": async (): Promise<JsonValue> => readRates(agentDir) as unknown as JsonValue,
+		"accounts.rates.save": async (input): Promise<JsonValue> => {
+			const model = stringField(input, "model");
+			if (model === undefined) throw new Error("a model is needed");
+			const number = (key: string): number | undefined => {
+				const value = Reflect.get(input as object, key);
+				return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+			};
+			const rates = readRates(agentDir);
+			const input$ = number("input");
+			const output = number("output");
+			if (input$ === undefined && output === undefined) delete rates[model];
+			else if (input$ === undefined || output === undefined) throw new Error("both the input and the output rate are needed");
+			else rates[model] = { input: input$, output, ...(number("cacheRead") === undefined ? {} : { cacheRead: number("cacheRead")! }) };
+			writeRates(rates, agentDir);
+			return rates as unknown as JsonValue;
+		},
 		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
 		"accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
 		// Every subscription at once (no provider), one provider's, or one account's.
@@ -301,6 +335,23 @@ export function operationsFor(
 			if (code !== 0) throw new Error(stderr.trim() || "usage could not be read");
 			return JSON.parse(stdout) as JsonValue;
 		},
+	};
+}
+
+const VIEWS = ["bars", "stacked", "heatmap"] as const;
+const METRICS = ["tokens", "cost"] as const;
+const SCALES = ["hours", "week"] as const;
+const DIMENSIONS = ["accounts", "models", "providers"] as const;
+
+/** A saved view, with anything unknown dropped rather than stored as a broken preference. */
+export function savedViewOf(input: unknown): JsonValue {
+	const value = (input ?? {}) as Record<string, unknown>;
+	const pick = <T extends string>(field: string, options: readonly T[], fallback: T): T => (options.includes(value[field] as T) ? (value[field] as T) : fallback);
+	return {
+		view: pick("view", VIEWS, "stacked"),
+		metric: pick("metric", METRICS, "tokens"),
+		scale: pick("scale", SCALES, "hours"),
+		dimension: pick("dimension", DIMENSIONS, "accounts"),
 	};
 }
 
@@ -335,7 +386,7 @@ const plugin: PiWebServerPlugin = {
 				loaded = undefined;
 				throw error;
 			}));
-		return { operations: operationsFor(run, agentDirOf(process.env), login) };
+		return { operations: operationsFor(run, agentDirOf(process.env), login, context.storage) };
 	},
 };
 

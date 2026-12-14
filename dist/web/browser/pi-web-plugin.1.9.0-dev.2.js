@@ -11,7 +11,13 @@ var CHANNELS = {
   /** Hourly and daily spend per account, and the allowance over the last week. */
   history: "accounts.history",
   /** A fingerprint of the store, so an open page notices a change made elsewhere. */
-  revision: "accounts.revision"
+  revision: "accounts.revision",
+  /** The saved chart view: read once, saved and reset by the reader. */
+  viewRead: "accounts.view.read",
+  viewSave: "accounts.view.save",
+  viewReset: "accounts.view.reset",
+  ratesRead: "accounts.rates.read",
+  ratesSave: "accounts.rates.save"
 };
 var SIGNIN_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"]);
 var RETIRED = /* @__PURE__ */ new Set(["google-antigravity"]);
@@ -199,6 +205,10 @@ function accountsListModel(families, now, controls, readState = { reading: false
   const verdict = needingSignIn.length > 0 ? `${String(needingSignIn.length)} account${needingSignIn.length === 1 ? "" : "s"} need${needingSignIn.length === 1 ? "s" : ""} signing in` : unusableChains.length > 0 ? `${unusableChains.length === 1 ? "A chain has" : `${String(unusableChains.length)} chains have`} no usable account` : limited.length > 0 ? `${String(limited.length)} account${limited.length === 1 ? "" : "s"} at the limit` : anyStored ? "Every account can answer" : "No accounts yet";
   if (anyStored) {
     const alarming = needingSignIn.length > 0 || unusableChains.length > 0;
+    const firstNeedingSignIn = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "needs sign-in").map((account) => ({ provider: family.provider, name: account.name })))[0];
+    const fix = firstNeedingSignIn === void 0 ? void 0 : { id: "verdict:fix", label: "Sign in", primary: true, run: () => {
+      controls.signIn(firstNeedingSignIn.provider, firstNeedingSignIn.name);
+    } };
     groups.push({
       id: "verdict",
       heading: "Accounts",
@@ -209,7 +219,8 @@ function accountsListModel(families, now, controls, readState = { reading: false
       rows: [{
         id: "verdict:line",
         title: verdict,
-        status: alarming ? { label: "attention", tone: "attention" } : limited.length > 0 ? { label: "still serving", tone: "neutral" } : { label: "ok", tone: "good" }
+        status: alarming ? { label: "attention", tone: "attention" } : limited.length > 0 ? { label: "still serving", tone: "neutral" } : { label: "ok", tone: "good" },
+        ...fix === void 0 ? {} : { action: fix }
       }]
     });
   }
@@ -531,19 +542,30 @@ function legendWithTotals(html, _totals, series, name, value, figure, all) {
 function renderHeatmap(html, _svg, buckets, metric, figure, value, scaleOf, dimension, name, scale) {
   const totals = buckets.map((bucket) => Object.values(scaleOf(bucket)).reduce((sum, spend) => sum + value(spend), 0));
   const max = Math.max(0, ...totals);
-  const columns = scale === "hours" ? 12 : 7;
-  const strongest = buckets.map((bucket) => {
-    const picked = scaleOf(bucket);
-    return Object.entries(picked).sort((a, b) => value(b[1]) - value(a[1]))[0];
-  });
-  const when = (start) => scale === "hours" ? hourLabel(start) : dayLabel(start);
+  const strongest = buckets.map((bucket) => Object.entries(scaleOf(bucket)).sort((a, b) => value(b[1]) - value(a[1]))[0]);
+  const perWeek = scale === "week";
+  const when = (start) => perWeek ? new Date(start).toLocaleString([], { weekday: "short", hour: "numeric" }) : scale === "hours" ? hourLabel(start) : dayLabel(start);
+  const cell = (index) => {
+    const share = max === 0 ? 0 : totals[index] / max;
+    const fill = totals[index] === 0 ? TRACK : `color-mix(in srgb, ${strongest[index] === void 0 ? NEUTRAL : "var(--pi-accent)"} ${String(Math.round(18 + share * 82))}%, transparent)`;
+    return html`<div title=${`${when(buckets[index].start)} \xB7 ${figure(totals[index])}`} style="height:${perWeek ? "12px" : "26px"};border-radius:3px;background:${fill}"></div>`;
+  };
+  const rows = [];
+  if (perWeek) {
+    for (let day = 0; day < Math.ceil(buckets.length / 24); day += 1)
+      rows.push(html`<div style="display:grid;grid-template-columns:auto repeat(24,minmax(0,1fr));gap:2px;align-items:center">
+				<span style="${AXIS};text-align:right">${buckets[day * 24] === void 0 ? "" : new Date(buckets[day * 24].start).toLocaleDateString([], { weekday: "narrow" })}</span>
+				${Array.from({ length: 24 }, (_, hour) => day * 24 + hour).map((index) => buckets[index] === void 0 ? html`<div></div>` : cell(index))}
+			</div>`);
+  } else {
+    rows.push(html`<div style="display:grid;grid-template-columns:repeat(${String(buckets.length)},minmax(0,1fr));gap:2px">${buckets.map((_, index) => cell(index))}</div>`);
+  }
+  const busy = [...new Set(strongest.filter(Boolean).map((entry) => name(entry[0])))].slice(0, 3);
   return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${scale === "hours" ? "hour" : "day"} · the darkest cell is ${figure(max)}</div>
-		<div style="display:grid;grid-template-columns:repeat(${String(columns)},minmax(0,1fr));gap:2px">
-			${buckets.map((bucket, index) => html`<div title=${`${when(bucket.start)} \xB7 ${figure(totals[index])}`} style="height:26px;border-radius:3px;background:${totals[index] === 0 ? TRACK : `color-mix(in srgb, ${strongest[index] === void 0 ? NEUTRAL : colourOf(dimension === "models" ? 1 : 0)} ${String(Math.round(18 + (max === 0 ? 0 : totals[index] / max * 82)))}%, transparent)`}"></div>`)}
-		</div>
-		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${when(buckets[0].start)}</span><span>now</span></div>
-		<div style=${MUTED}>${strongest.some(Boolean) ? `busiest: ${[...new Set(strongest.filter(Boolean).map((entry) => name(entry[0])))].slice(0, 3).join(", ")}` : ""}</div>
+		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${perWeek ? "hour, this week" : `hour, this ${scale === "hours" ? "day" : "week"}`} · the darkest cell is ${figure(max)}</div>
+		${rows}
+		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${hourLabel(buckets[0].start)}</span><span>now</span></div>
+		${busy.length === 0 ? "" : html`<div style=${MUTED}>busiest: ${busy.join(", ")}</div>`}
 	</div>`;
 }
 function renderAccountCharts(html, svg, input) {
@@ -748,6 +770,12 @@ function page(html, svg, call, ui, context, state) {
   };
   const readHistory = async () => {
     try {
+      void call(CHANNELS.ratesRead).then((held) => {
+        if (typeof held === "object" && held !== null) {
+          state.rates = held;
+          redraw();
+        }
+      }).catch(() => void 0);
       const answer2 = await call(CHANNELS.history);
       if (typeof answer2 === "object" && answer2 !== null && Array.isArray(Reflect.get(answer2, "hours"))) state.history = answer2;
     } catch {
@@ -959,18 +987,54 @@ function page(html, svg, call, ui, context, state) {
 				${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
 			</div>`;
     },
-    spendSummary: () => state.history === void 0 ? void 0 : { window: state.scale === "hours" ? "24 h" : "7 d", line: overviewLine(state.scale === "hours" ? state.history.hours : state.history.days) },
+    spendSummary: () => state.history === void 0 ? void 0 : { window: state.scale === "hours" ? "24 h" : "7 d", line: overviewLine(state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days) },
     spendChart: () => {
       if (state.history === void 0) return html`<p style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Reading the history…</p>`;
-      const choice = (options, current, pick) => (
+      const current = `${state.metric}|${state.view}|${state.scale}|${state.dimension}`;
+      const viewActions = () => [
+        // Unsaved as the default is still unsaved: without a record there is nothing to keep.
+        ...state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => {
+          void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => {
+            state.saved = current;
+            redraw();
+          }).catch(() => void 0);
+        } }],
+        ...state.saved === void 0 ? [] : [{ label: "Reset", run: () => {
+          void call(CHANNELS.viewReset).then(() => {
+            state.saved = void 0;
+            redraw();
+          }).catch(() => void 0);
+        } }]
+      ].map((item) => host.renderButton({ label: item.label, primary: item.primary === true, run: item.run }));
+      const ratesEditor = () => {
+        const models = [.../* @__PURE__ */ new Set([...state.history === void 0 ? [] : [...state.history.hours, ...state.history.week, ...state.history.days].flatMap((bucket) => Object.keys(bucket.models ?? {})), ...Object.keys(state.rates ?? {})])].sort().slice(0, 12);
+        if (models.length === 0) return "";
+        const field2 = (model2, key, placeholder) => html`<input inputmode="decimal" placeholder=${placeholder} value=${state.rates?.[model2]?.[key] === void 0 ? "" : String(state.rates[model2][key])} style="width:52px;padding:3px 5px;font-size:var(--pi-text-xs,12px);background:transparent;color:var(--pi-text);border:1px solid var(--pi-border);border-radius:6px" @change=${(event) => {
+          const text = event.target.value.trim();
+          const value = text === "" ? void 0 : Number(text);
+          if (value !== void 0 && !Number.isFinite(value)) return;
+          const held = { ...state.rates?.[model2] ?? { input: 0, output: 0 } };
+          if (value === void 0) delete held[key];
+          else held[key] = value;
+          void call(CHANNELS.ratesSave, { model: model2, ...held }).then((answer2) => {
+            if (typeof answer2 === "object" && answer2 !== null) state.rates = answer2;
+            redraw();
+          }).catch(() => void 0);
+        }}>`;
+        return html`<div style="display:grid;gap:6px;padding:6px 0;border-top:1px solid var(--pi-border);margin-top:6px">
+					<div style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Prices · USD per 1M tokens, blank uses the built-in card</div>
+					${models.map((model2) => html`<div style="display:grid;grid-template-columns:minmax(84px,1fr) auto auto auto;align-items:center;gap:6px;font-size:var(--pi-text-xs,12px)"><span title=${model2} style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${model2}</span>${field2(model2, "input", "in")}${field2(model2, "output", "out")}${field2(model2, "cacheRead", "cache")}</div>`)}
+				</div>`;
+      };
+      const choice = (options, current2, pick) => (
         // The chosen one is the highlighted one; pressing it again changes nothing.
-        options.map(([value, label]) => host.renderButton({ label, primary: value === current, run: () => {
+        options.map(([value, label]) => host.renderButton({ label, primary: value === current2, run: () => {
           pick(value);
           redraw();
         } }))
       );
       return html`<div style="display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0 2px">
-					<div style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"]], state.scale, (value) => {
+					<div style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"], ["week", "7 d \xB7 hours"]], state.scale, (value) => {
         state.scale = value;
       })}</div>
 					<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]], state.dimension, (value) => {
@@ -982,8 +1046,10 @@ function page(html, svg, call, ui, context, state) {
 					<div style="display:flex;gap:6px">${choice([["stacked", "Stacked"], ["bars", "Bars"], ["heatmap", "Heat map"]], state.view, (value) => {
         state.view = value;
       })}</div>
+					<div style="display:flex;gap:6px;margin-left:auto">${viewActions()}</div>
 				</div>
-				${renderSpendChart(html, svg, state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel, state.view, state.metric)}`;
+				${state.metric !== "cost" ? "" : ratesEditor()}
+				${renderSpendChart(html, svg, state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel, state.view, state.metric)}`;
     }
   };
   const watchStore = () => {
@@ -1004,6 +1070,18 @@ function page(html, svg, call, ui, context, state) {
     tick.unref?.();
   };
   watchStore();
+  void call(CHANNELS.viewRead).then((answer2) => {
+    const keys = ["view", "metric", "scale", "dimension"];
+    if (typeof answer2 !== "object" || answer2 === null) return;
+    const held = keys.map((key) => Reflect.get(answer2, key));
+    if (held.some((value) => typeof value !== "string")) return;
+    state.view = held[0];
+    state.metric = held[1];
+    state.scale = held[2];
+    state.dimension = held[3];
+    state.saved = held.join("|");
+    redraw();
+  }).catch(() => void 0);
   if (state.at === 0 && !state.reading && !state.failed) {
     state.reading = true;
     void read().then(redraw);
@@ -1023,7 +1101,7 @@ var plugin = {
   name: "Accounts",
   activate: (context) => {
     const call = context.callOperation === void 0 ? void 0 : (operation, input) => context.callOperation(operation, input);
-    const state = { families: [], routing: { pools: [], routes: [] }, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "" };
+    const state = { families: [], routing: { pools: [], routes: [] }, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", saved: void 0, rates: void 0, notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "" };
     return {
       // A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
       dispose: () => {

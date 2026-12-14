@@ -76,10 +76,14 @@ import { registerPoolCommands } from "./pool-commands.ts";
 import { activeAnthropicToken, isAnthropicProvider, stripRefusedBoundsInTools } from "./provider-schema.ts";import { readPools } from "./pools-store.ts";
 import { drainForeignChanges, formatForeignChange, storeObserver, summarizeForeignChanges } from "./store-watch.ts";
 import {
+	clearTurnFailure,
 	healActiveAccount,
+	noteTurnFailure,
 	pruneStaleAliasDefaultProvider,
 	restoreAliasSelection,
 	reportPinnedAliasAccount,
+	sessionKeyOf,
+	showStaleFailure,
 	updateBillingStatus,
 	warnAboutStoredNativeOAuth,
 } from "./session-state.ts";
@@ -195,6 +199,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const isPool = isPoolProvider(providerId);
 		if (!isPool && providerId !== "anthropic" && !providerId.startsWith(ALIAS_PREFIX)) return;
 		if (event.status < 400) {
+			clearTurnFailure(sessionKeyOf(ctx), ctx);
 			// Only the status is known when the headers arrive: a 2xx can still fail on the
 			// body, which is exactly how the gateway reports its client-fingerprint block.
 			// The stream outcome is logged where it happens, as `pool.failover` with a
@@ -217,6 +222,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 						credential: account ? credentialSummary(state.accounts[account]) : undefined,
 					});
 					if (!account) return;
+				noteTurnFailure(sessionKeyOf(ctx), account);
 					if (event.status === 401) {
 						markCredentialSuspect("anthropic", account, `provider answered 401 for ${providerId}`);
 						ctx.ui.notify(
@@ -349,6 +355,14 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	const core = sharedEngine(store);
 	const aliases = registerPiProviders(pi, core, { skipNativeAnthropic: () => readPools().some((pool) => pool.name === "anthropic") });
 	await aliases.bootstrap();
+	// A switch, rename or removal in another session reaches every live session's footer at once,
+	// instead of waiting for that session's next turn (#16).
+	aliases.onStoreChange?.((contexts) => {
+		for (const context of contexts)
+			void reportPinnedAliasAccount(store, context)
+				.then(() => updateBillingStatus(store, context))
+				.catch((error: unknown) => logError("session.status_refresh_failed", { detail: errorMessage(error) }));
+	});
 	registerCodexFast(pi);
 
 	// Account manager with explicit re-login and rename (accounts-menu.ts).
@@ -577,6 +591,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		await warnAboutStoredNativeOAuth(store, ctx);
 		await updateBillingStatus(store, ctx);
 		reportForeignStoreChanges(ctx);
+		await showStaleFailure(sessionKeyOf(ctx), store, ctx);
 	});
 
 	// Every turn re-reads the store, so this is where a session finds out that

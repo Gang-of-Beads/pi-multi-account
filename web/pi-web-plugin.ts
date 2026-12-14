@@ -150,10 +150,14 @@ interface PageState {
 	usageStarted: boolean;
 	/** The charts' data, read with the list and refreshed when usage is. */
 	history?: History;
-	scale: "hours" | "days";
+	scale: "hours" | "days" | "week";
 	dimension: Dimension;
 	view: "bars" | "stacked" | "heatmap";
 	metric: "tokens" | "cost";
+	/** The view the user saved, as `metric|view|scale|dimension`; undefined until one is saved. */
+	saved: string | undefined;
+	/** Declared prices per model, as the editor holds them; undefined when not read yet. */
+	rates: Record<string, { input: number; output: number; cacheRead?: number }> | undefined;
 	/** The sign-in being set up or running; one at a time. */
 	login?: LoginState;
 	notes: Map<string, string>;
@@ -216,6 +220,9 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	};
 	const readHistory = async (): Promise<void> => {
 		try {
+			// Prices ride along with the history that uses them: one read, and the editor never shows
+			// a stale figure next to a fresh chart.
+			void call(CHANNELS.ratesRead).then((held) => { if (typeof held === "object" && held !== null) { state.rates = held as PageState["rates"]; redraw(); } }).catch(() => undefined);
 			const answer = await call(CHANNELS.history);
 			if (typeof answer === "object" && answer !== null && Array.isArray(Reflect.get(answer, "hours"))) state.history = answer as History;
 		} catch {
@@ -440,20 +447,50 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		},
 		spendSummary: () => state.history === undefined
 			? undefined
-			: { window: state.scale === "hours" ? "24 h" : "7 d", line: overviewLine(state.scale === "hours" ? state.history.hours : state.history.days) },
+			: { window: state.scale === "hours" ? "24 h" : "7 d", line: overviewLine((state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days)) },
 		spendChart: (): unknown => {
 			if (state.history === undefined) return html`<p style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Reading the history…</p>`;
 			// Two small switches: the window, and what the spend is broken down by.
+			// Save appears only when the current combination differs from the saved one: a saved view that
+			// is already on screen needs no second press.
+			const current = `${state.metric}|${state.view}|${state.scale}|${state.dimension}`;
+			const viewActions = () => [
+				// Unsaved as the default is still unsaved: without a record there is nothing to keep.
+				...(state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => { void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => { state.saved = current; redraw(); }).catch(() => undefined); } }]),
+				...(state.saved === undefined ? [] : [{ label: "Reset", run: () => { void call(CHANNELS.viewReset).then(() => { state.saved = undefined; redraw(); }).catch(() => undefined); } }]),
+			].map((item) => host.renderButton({ label: item.label, primary: item.primary === true, run: item.run }));
+			// Prices are edited where the missing money is felt: in the cost view. One row per model the
+			// chart has seen, three small fields, blank means "no declared rate" (the card is used).
+			const ratesEditor = () => {
+				const models = [...new Set([...(state.history === undefined ? [] : [...state.history.hours, ...state.history.week, ...state.history.days].flatMap((bucket) => Object.keys(bucket.models ?? {}))), ...Object.keys(state.rates ?? {})])].sort().slice(0, 12);
+				if (models.length === 0) return "";
+				const field = (model: string, key: "input" | "output" | "cacheRead", placeholder: string) =>
+					html`<input inputmode="decimal" placeholder=${placeholder} value=${state.rates?.[model]?.[key] === undefined ? "" : String(state.rates[model]![key])} style="width:52px;padding:3px 5px;font-size:var(--pi-text-xs,12px);background:transparent;color:var(--pi-text);border:1px solid var(--pi-border);border-radius:6px" @change=${(event: Event) => {
+						const text = (event.target as HTMLInputElement).value.trim();
+						const value = text === "" ? undefined : Number(text);
+						if (value !== undefined && !Number.isFinite(value)) return;
+						const held = { ...(state.rates?.[model] ?? { input: 0, output: 0 }) };
+						if (value === undefined) delete (held as Record<string, number | undefined>)[key];
+						else (held as Record<string, number | undefined>)[key] = value;
+						void call(CHANNELS.ratesSave, { model, ...held }).then((answer) => { if (typeof answer === "object" && answer !== null) state.rates = answer as PageState["rates"]; redraw(); }).catch(() => undefined);
+					}}>`;
+				return html`<div style="display:grid;gap:6px;padding:6px 0;border-top:1px solid var(--pi-border);margin-top:6px">
+					<div style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Prices · USD per 1M tokens, blank uses the built-in card</div>
+					${models.map((model) => html`<div style="display:grid;grid-template-columns:minmax(84px,1fr) auto auto auto;align-items:center;gap:6px;font-size:var(--pi-text-xs,12px)"><span title=${model} style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${model}</span>${field(model, "input", "in")}${field(model, "output", "out")}${field(model, "cacheRead", "cache")}</div>`)}
+				</div>`;
+			};
 			const choice = <T extends string>(options: readonly [T, string][], current: T, pick: (value: T) => void) =>
 				// The chosen one is the highlighted one; pressing it again changes nothing.
 				options.map(([value, label]) => host.renderButton({ label, primary: value === current, run: () => { pick(value); redraw(); } }));
 			return html`<div style="display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0 2px">
-					<div style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"]] as const, state.scale, (value) => { state.scale = value; })}</div>
+					<div style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"], ["week", "7 d · hours"]] as const, state.scale, (value) => { state.scale = value; })}</div>
 					<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]] as const, state.dimension, (value) => { state.dimension = value; })}</div>
 					<div style="display:flex;gap:6px">${choice([["tokens", "Tokens"], ["cost", "Cost"]] as const, state.metric, (value) => { state.metric = value; })}</div>
 					<div style="display:flex;gap:6px">${choice([["stacked", "Stacked"], ["bars", "Bars"], ["heatmap", "Heat map"]] as const, state.view, (value) => { state.view = value; })}</div>
+					<div style="display:flex;gap:6px;margin-left:auto">${viewActions()}</div>
 				</div>
-				${renderSpendChart(html, svg, state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel, state.view, state.metric)}`;
+				${state.metric !== "cost" ? "" : ratesEditor()}
+				${renderSpendChart(html, svg, (state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days), state.scale, state.dimension, keyLabel, state.view, state.metric)}`;
 		},
 	};
 	/**
@@ -484,6 +521,20 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		(tick as unknown as { unref?: () => void }).unref?.();
 	};
 	watchStore();
+	// The saved view loads once, before the first chart is drawn: a page that redraws itself into the
+	// saved shape after the reader already started poking is worse than a plain default.
+	void call(CHANNELS.viewRead).then((answer) => {
+		const keys = ["view", "metric", "scale", "dimension"] as const;
+		if (typeof answer !== "object" || answer === null) return;
+		const held = keys.map((key) => Reflect.get(answer, key));
+		if (held.some((value) => typeof value !== "string")) return;
+		state.view = held[0] as typeof state.view;
+		state.metric = held[1] as typeof state.metric;
+		state.scale = held[2] as typeof state.scale;
+		state.dimension = held[3] as typeof state.dimension;
+		state.saved = held.join("|");
+		redraw();
+	}).catch(() => undefined);
 	// The very first render starts the read; afterwards the store watch, a press or Try again does.
 	// shortcut: no timer retry, the reader presses Try again; upgrade if failures turn out transient-common
 	if (state.at === 0 && !state.reading && !state.failed) {
@@ -500,7 +551,7 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
+		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", saved: undefined, rates: undefined, notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
 		return {
 			// A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
 			dispose: (): void => {

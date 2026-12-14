@@ -408,18 +408,19 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 
 // A first list that fails says why and is read once; Try again reads again. An old host says it is old.
 {
-	let lists = 0;
-	const page = harness(async () => { lists++; throw new Error("connection refused"); });
+	const page = harness(async () => { throw new Error("connection refused"); });
+	const lists = () => page.ops.filter(([operation]) => operation === "accounts.list").length;
 	assert.match(page.render(), /Reading the accounts…/);
 	await settled();
-	assert.equal(lists, 1, "a failed list is read once, not on every draw");
+	assert.equal(lists(), 1, "a failed list is read once, not on every draw");
+	assert.equal(page.ops.filter(([operation]) => operation === "accounts.view.read").length, 1, "the saved view is read once too");
 	const failed = page.render();
 	assert.match(failed, /The accounts could not be read/);
 	assert.match(failed, /connection refused/);
 	assert.match(failed, /Try again/);
 	page.clickFunction();
 	await settled();
-	assert.equal(lists, 2, "only the press reads again");
+	assert.equal(lists(), 2, "only the press reads again");
 	page.dispose();
 	const old = harness(async () => ({}), { renderButton: undefined });
 	assert.match(old.render(), /needs a newer PI WEB/);
@@ -431,14 +432,14 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	const page = harness(async (operation) => {
 		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", active: "w", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }, { name: "x", kind: "oauth", state: "ok" }] }], routing: { pools: [{ name: "anthropic", provider: "anthropic", order: ["w", "x"] }], routes: [] } };
 		if (operation === "accounts.usage") return [{ provider: "anthropic", account: "w", windows: [{ id: "seven_day", usedPercent: 25 }] }];
-		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], quota: {} };
+		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
 		return {};
 	});
 	page.render();
 	await settled();
 	await settled();
 	const text = page.render();
-	assert.deepEqual(page.ops.map(([operation]) => operation).filter((operation) => operation !== "accounts.revision").slice(0, 3).sort(), ["accounts.history", "accounts.list", "accounts.usage"]);
+	assert.deepEqual(page.ops.map(([operation]) => operation).filter((operation) => operation !== "accounts.revision" && operation !== "accounts.view.read" && operation !== "accounts.rates.read").slice(0, 3).sort(), ["accounts.history", "accounts.list", "accounts.usage"]);
 	assert.deepEqual(page.ops.find(([operation]) => operation === "accounts.usage")![1], {}, "one call for every account");
 	assert.match(text, /anthropic\/\* 2 accounts, fails over w → x/);
 	assert.match(text, /Usage · 24 h/, "the overview line is there once the history is read");
@@ -456,7 +457,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	const page = harness(async (operation) => {
 		if (operation === "accounts.list") return { families: [{ provider: "xai", label: "xAI", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }] };
 		if (operation === "accounts.usage") throw new Error("the CLI was killed by SIGTERM");
-		return { now: Date.now(), hours: [], days: [], quota: {} };
+		return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
 	});
 	page.render();
 	await settled();
@@ -518,7 +519,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 		const page = harness(async (operation) => {
 			if (operation === "accounts.revision") return { at: revision };
 			if (operation === "accounts.list") return { families: [] };
-			if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], quota: {} };
+			if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
 			return [];
 		});
 		const count = (operation: string): number => page.ops.filter(([op]) => op === operation).length;

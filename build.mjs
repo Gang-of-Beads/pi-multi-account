@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import * as esbuild from "esbuild";
 
 /**
@@ -37,6 +37,23 @@ await writeFile("dist/cli.js", rewritten);
 const leftovers = [...rewritten.matchAll(/await import\("@[^"]+"\)/g)].map((match) => match[0]);
 if (leftovers.length) throw new Error(`bare package imports left in the bin: ${leftovers.join(", ")}`);
 console.log("[build] bin is self-contained (providers module resolves to itself)");
+
+/**
+ * PI WEB refuses a plugin artifact over 16 MiB and silently skips the whole plugin, so a page simply
+ * vanishes. One import of a heavy package is enough (`pi-coding-agent` in a browser-adjacent module
+ * once cost 9 MiB); measure the shipped tree and stop the build before that reaches a host.
+ */
+const LIMIT = 16_777_216;
+const weight = async (path) => {
+	const info = await stat(path).catch(() => undefined);
+	if (info === undefined) return 0;
+	if (!info.isDirectory()) return info.size;
+	const entries = await readdir(path);
+	return (await Promise.all(entries.map((entry) => weight(`${path}/${entry}`)))).reduce((sum, size) => sum + size, 0);
+};
+const shipped = (await weight("dist")) + (await weight("src"));
+if (shipped > LIMIT) throw new Error(`shipped ${(shipped / 1_048_576).toFixed(1)} MiB of dist+src, over PI WEB's 16 MiB artifact limit`);
+console.log(`[build] ${(shipped / 1_048_576).toFixed(1)} MiB shipped, under the 16 MiB host limit`);
 /**
  * The OAuth flows themselves. `pi-ai` loads them through a *variable* specifier resolved against
  * `import.meta.url`, so in the bundle they point at `<bundle dir>/<provider>.js` and are not inlined

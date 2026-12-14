@@ -23,6 +23,12 @@ export const CHANNELS = {
 	history: "accounts.history",
 	/** A fingerprint of the store, so an open page notices a change made elsewhere. */
 	revision: "accounts.revision",
+	/** The saved chart view: read once, saved and reset by the reader. */
+	viewRead: "accounts.view.read",
+	viewSave: "accounts.view.save",
+	viewReset: "accounts.view.reset",
+	ratesRead: "accounts.rates.read",
+	ratesSave: "accounts.rates.save",
 } as const;
 
 /** Providers the page can sign in to; Radius needs a session's model registry, so `/accounts` only. */
@@ -389,6 +395,13 @@ export function accountsListModel(
 	if (anyStored) {
 		// A limit a chain can work around is not alarming; a chain that cannot answer is.
 	const alarming = needingSignIn.length > 0 || unusableChains.length > 0;
+	// The row's own action is the fix for its rung: signing in is what rung 2 needs, and only a
+	// credential can be fixed from here. Everything else is served by reading again.
+	const firstNeedingSignIn = families
+		.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "needs sign-in").map((account) => ({ provider: family.provider, name: account.name })))[0];
+	const fix = firstNeedingSignIn === undefined
+		? undefined
+		: { id: "verdict:fix", label: "Sign in", primary: true, run: () => { controls.signIn(firstNeedingSignIn.provider, firstNeedingSignIn.name); } };
 	groups.push({
 			id: "verdict",
 			heading: "Accounts",
@@ -400,6 +413,7 @@ export function accountsListModel(
 				status: alarming
 					? { label: "attention", tone: "attention" }
 					: limited.length > 0 ? { label: "still serving", tone: "neutral" } : { label: "ok", tone: "good" },
+				...(fix === undefined ? {} : { action: fix }),
 			}],
 		});
 	}

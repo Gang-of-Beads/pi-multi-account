@@ -318,3 +318,35 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	assert.deepEqual(await activation.operations["accounts.login.state"]!({ id: "login-1-1" }, { signal }), { id: "login-1-1", status: "running" });
 	console.log("ok: a failed load of the sign-in module is retried");
 }
+
+// The saved chart view: explicit saves, a reset, and junk dropped rather than stored broken.
+{
+	const dir = mkdtempSync(join(tmpdir(), "pma-view-"));
+	const back = new Map<string, unknown>();
+	const storage = {
+		read: async (key: string) => back.get(key) as never,
+		write: async (key: string, value: unknown) => { back.set(key, value); },
+		remove: async (key: string) => { back.delete(key); },
+	};
+	const signal = new AbortController().signal;
+	const ops = operationsFor(cli({}).run, dir, undefined, storage);
+	assert.equal(await ops["accounts.view.read"]!({}, { signal }), null, "nothing saved reads as null, not a failure");
+	assert.deepEqual(await ops["accounts.view.save"]!({ metric: "cost", view: "heatmap", scale: "week", dimension: "models" }, { signal }), { metric: "cost", view: "heatmap", scale: "week", dimension: "models" });
+	assert.deepEqual(await ops["accounts.view.read"]!({}, { signal }), { metric: "cost", view: "heatmap", scale: "week", dimension: "models" }, "a saved view comes back whole");
+	assert.deepEqual(await ops["accounts.view.save"]!({ metric: "money", view: "pie", scale: "month" }, { signal }), { metric: "tokens", view: "stacked", scale: "hours", dimension: "accounts" }, "unknown values fall back instead of being stored");
+	await ops["accounts.view.reset"]!({}, { signal });
+	assert.equal(await ops["accounts.view.read"]!({}, { signal }), null, "reset forgets it");
+	console.log("ok: the saved view reads, saves, resets and rejects junk");
+
+	// Prices: both halves are required to declare one, and clearing them drops the model again.
+	process.env.PI_CODING_AGENT_DIR = dir;
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {});
+	await ops["accounts.rates.save"]!({ model: "claude-x", input: 3, output: 15, cacheRead: 0.3 }, { signal });
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), { "claude-x": { input: 3, output: 15, cacheRead: 0.3 } });
+	await assert.rejects(ops["accounts.rates.save"]!({ model: "claude-y", input: 3 }, { signal }), /both the input and the output/);
+	await ops["accounts.rates.save"]!({ model: "claude-x", input: 4, output: 16 }, { signal });
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), { "claude-x": { input: 4, output: 16 } }, "a re-save replaces, it does not merge");
+	await ops["accounts.rates.save"]!({ model: "claude-x" }, { signal });
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {}, "clearing both numbers drops the model");
+	console.log("ok: prices save whole, replace, and drop");
+}

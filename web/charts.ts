@@ -254,7 +254,7 @@ export function renderSpendChart(
 	html: HtmlTemplateTag,
 	svg: SvgTag,
 	buckets: readonly Bucket[],
-	scale: "hours" | "days",
+	scale: "hours" | "days" | "week",
 	dimension: Dimension,
 	label: (key: string) => string,
 	view: "bars" | "stacked" | "heatmap" = "stacked",
@@ -341,23 +341,39 @@ function renderHeatmap(
 	scaleOf: (bucket: Pick2) => Readonly<Record<string, Spend>>,
 	dimension: Dimension,
 	name: (key: string) => string,
-	scale: "hours" | "days",
+	scale: "hours" | "days" | "week",
 ) {
 	const totals = buckets.map((bucket) => Object.values(scaleOf(bucket)).reduce((sum, spend) => sum + value(spend), 0));
 	const max = Math.max(0, ...totals);
-	const columns = scale === "hours" ? 12 : 7;
-	const strongest = buckets.map((bucket) => {
-		const picked = scaleOf(bucket);
-		return Object.entries(picked).sort((a, b) => value(b[1]) - value(a[1]))[0];
-	});
-	const when = (start: number): string => (scale === "hours" ? hourLabel(start) : dayLabel(start));
+	const strongest = buckets.map((bucket) => Object.entries(scaleOf(bucket)).sort((a, b) => value(b[1]) - value(a[1]))[0]);
+	const perWeek = scale === "week";
+	const when = (start: number): string =>
+		perWeek
+			? new Date(start).toLocaleString([], { weekday: "short", hour: "numeric" })
+			: scale === "hours" ? hourLabel(start) : dayLabel(start);
+	// Twenty-four columns: one row for a day, seven for the week. The ramp is the only colour, so the
+	// grid says "when", which no axis on the other views does.
+	const cell = (index: number) => {
+		const share = max === 0 ? 0 : totals[index]! / max;
+		const fill = totals[index] === 0 ? TRACK : `color-mix(in srgb, ${strongest[index] === undefined ? NEUTRAL : "var(--pi-accent)"} ${String(Math.round(18 + share * 82))}%, transparent)`;
+		return html`<div title=${`${when(buckets[index]!.start)} · ${figure(totals[index]!)}`} style="height:${perWeek ? "12px" : "26px"};border-radius:3px;background:${fill}"></div>`;
+	};
+	const rows: unknown[] = [];
+	if (perWeek) {
+		for (let day = 0; day < Math.ceil(buckets.length / 24); day += 1)
+			rows.push(html`<div style="display:grid;grid-template-columns:auto repeat(24,minmax(0,1fr));gap:2px;align-items:center">
+				<span style="${AXIS};text-align:right">${buckets[day * 24] === undefined ? "" : new Date(buckets[day * 24]!.start).toLocaleDateString([], { weekday: "narrow" })}</span>
+				${Array.from({ length: 24 }, (_, hour) => day * 24 + hour).map((index) => (buckets[index] === undefined ? html`<div></div>` : cell(index)))}
+			</div>`);
+	} else {
+		rows.push(html`<div style="display:grid;grid-template-columns:repeat(${String(buckets.length)},minmax(0,1fr));gap:2px">${buckets.map((_, index) => cell(index))}</div>`);
+	}
+	const busy = [...new Set(strongest.filter(Boolean).map((entry) => name(entry![0])))].slice(0, 3);
 	return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${scale === "hours" ? "hour" : "day"} · the darkest cell is ${figure(max)}</div>
-		<div style="display:grid;grid-template-columns:repeat(${String(columns)},minmax(0,1fr));gap:2px">
-			${buckets.map((bucket, index) => html`<div title=${`${when(bucket.start)} · ${figure(totals[index]!)}`} style="height:26px;border-radius:3px;background:${totals[index] === 0 ? TRACK : `color-mix(in srgb, ${strongest[index] === undefined ? NEUTRAL : colourOf(dimension === "models" ? 1 : 0)} ${String(Math.round(18 + (max === 0 ? 0 : (totals[index]! / max) * 82)))}%, transparent)`}"></div>`)}
-		</div>
-		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${when(buckets[0]!.start)}</span><span>now</span></div>
-		<div style=${MUTED}>${strongest.some(Boolean) ? `busiest: ${[...new Set(strongest.filter(Boolean).map((entry) => name(entry![0])))].slice(0, 3).join(", ")}` : ""}</div>
+		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${perWeek ? "hour, this week" : `hour, this ${scale === "hours" ? "day" : "week"}`} · the darkest cell is ${figure(max)}</div>
+		${rows}
+		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${hourLabel(buckets[0]!.start)}</span><span>now</span></div>
+		${busy.length === 0 ? "" : html`<div style=${MUTED}>busiest: ${busy.join(", ")}</div>`}
 	</div>`;
 }
 

@@ -73,3 +73,44 @@ assert.equal(
 );
 
 console.log("alias pinning: selecting an alias leaves the active account alone");
+
+// A pin that no longer resolves: the session follows the active account rather than dying on a
+// provider id nobody can find, and it says so (#16).
+{
+	const { followActiveAccount } = await import("../src/session-state.ts");
+	const told: string[] = [];
+	const switched: string[] = [];
+	const pinnedCtx = {
+		model: { provider: "anthropic-gone", id: "claude-fable-5" },
+		ui: { notify: (message: string) => { told.push(message); }, setStatus: () => undefined },
+		setModel: async (id: string) => { switched.push(id); },
+	} as unknown as Parameters<typeof followActiveAccount>[0];
+	await followActiveAccount(pinnedCtx, "gone");
+	assert.deepEqual(switched, ["anthropic/claude-fable-5"], "it moves to the canonical provider, same model");
+	assert.match(told[0] ?? "", /follows the active account/, "and tells the reader the pin is gone");
+
+	const failingCtx = { model: { provider: "anthropic-x", id: "m" }, ui: { notify: (m: string) => told.push(m), setStatus: () => undefined } } as never;
+	await followActiveAccount(failingCtx, "gone");
+	assert.match(told.at(-1) ?? "", /Re-add it with \/accounts/, "a host that cannot switch keeps the old advice");
+	console.log("ok: a pinned session follows the active account when its account is gone");
+}
+
+// The footer says a pin is a pin, and a failed turn on a now-unused account says which one.
+{
+	const { noteTurnFailure, showStaleFailure, clearTurnFailure } = await import("../src/session-state.ts");
+	const status = new Map<string, string | undefined>();
+	const liveCtx = {
+		model: { provider: "anthropic", id: "m" },
+		sessionManager: { getSessionId: () => "s-1" },
+		ui: { setStatus: (key: string, value: string | undefined) => { status.set(key, value); } },
+	} as never;
+	await store.updateProviderAsync("anthropic", async (current) => ({ ...current, active: "beta" }));
+	noteTurnFailure("s-1", "alpha");
+	await showStaleFailure("s-1", store, liveCtx);
+	assert.equal(status.get("pma-stale"), "last turn failed on alpha; now beta — send again to retry on it");
+	noteTurnFailure("s-1", "beta");
+	await showStaleFailure("s-1", store, liveCtx);
+	assert.equal(status.get("pma-stale"), undefined, "a failure on the account in use now needs no note");
+	clearTurnFailure("s-1", liveCtx);
+	console.log("ok: a stale failure names the old account, and is dropped once it is not stale");
+}

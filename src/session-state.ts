@@ -47,8 +47,9 @@ export async function updateBillingStatus(store: AccountStore, ctx: ExtensionCon
 				: "";
 			// A pool provider serves whichever account answered; a pinned alias
 			// reports its own account; the native provider names its first pick.
+			// "pinned to" is the whole point of an alias: a switch elsewhere does not move it.
 			const label = sessionAccount
-				? `${ALIAS_PREFIX}${sessionAccount}`
+				? `pinned to ${sessionAccount}`
 				: poolName !== undefined
 					? poolLabel(poolName, account)
 					: `anthropic: ${account}`;
@@ -167,10 +168,40 @@ export async function reportPinnedAliasAccount(store: AccountStore, ctx: Extensi
 	const accountName = aliasAccountName(ctx.model?.provider);
 	if (!accountName) return;
 	const state = await store.readProviderAsync("anthropic");
-	if (!state.accounts[accountName]) {
-		logError("alias.account_missing", { account: accountName });
-		ctx.ui.notify(`Anthropic account "${accountName}" is unavailable. Re-add it with /accounts.`, "error");
+	if (state.accounts[accountName]) return;
+	// The account was renamed or removed under a pinned session. The fallback chain is exactly what a
+	// session with no pin uses, so following it keeps the session answering instead of leaving it on a
+	// provider id that no longer resolves (#16).
+	logError("alias.account_missing", { account: accountName });
+	if (ctx.model === undefined) return;
+	await followActiveAccount(ctx, accountName);
+}
+
+/**
+ * Move a session pinned to a gone account onto the canonical provider.
+ *
+ * Reported once, never silently: the reader chose a pin, so they are told the pin is gone and what
+ * the session does now.
+ */
+export async function followActiveAccount(ctx: ExtensionContext, accountName: string): Promise<void> {
+	const modelId = ctx.model?.id;
+	if (modelId === undefined) return;
+	const pinned = `anthropic-${accountName}/${modelId}`;
+	const canonical = `anthropic/${modelId}`;
+	try {
+		await pi_setModel(ctx, canonical);
+		ctx.ui.notify(`Account "${accountName}" is gone; this session now follows the active account (${canonical}).`, "warning");
+	} catch (error) {
+		logError("alias.follow_failed", { pinned, detail: errorMessage(error) });
+		ctx.ui.notify(`Account "${accountName}" is unavailable. Re-add it with /accounts.`, "error");
 	}
+}
+
+/** pi's model switch, through the context the session hooks get. */
+async function pi_setModel(ctx: ExtensionContext, model: string): Promise<void> {
+	const withSwitch = ctx as unknown as { setModel?: (id: string) => Promise<void> };
+	if (withSwitch.setModel === undefined) throw new Error("this host cannot change the model");
+	await withSwitch.setModel(model);
 }
 
 /**
@@ -268,4 +299,51 @@ async function desiredAliasFromSettings(): Promise<{ provider: string; modelId: 
 	} catch {
 		return undefined;
 	}
+}
+
+/**
+ * A turn that failed on an account the session no longer uses.
+ *
+ * The switch that made it stale is exactly the fix, so the session says the last turn died on the old
+ * account and whose it is now: silence there reads as "it failed for no reason" (#16).
+ */
+const STALE_STATUS_KEY = "pma-stale";
+
+/** The session id, or a stable per-context stand-in when the host has none. */
+const contextIds = new WeakMap<object, string>();
+export function sessionKeyOf(ctx: ExtensionContext): string {
+	const id = ctx.sessionManager?.getSessionId?.();
+	if (typeof id === "string" && id !== "") return id;
+	let made = contextIds.get(ctx);
+	if (made === undefined) {
+		made = `ctx-${(ctx as unknown as { sessionId?: string }).sessionId ?? Object.keys(contextIds).length }`;
+		contextIds.set(ctx, made);
+	}
+	return made;
+}
+const staleFailures = new Map<string, { account: string; at: number }>();
+
+export function noteTurnFailure(sessionId: string, account: string): void {
+	staleFailures.set(sessionId, { account, at: Date.now() });
+}
+
+/** The next answered turn proves the session is fine again. */
+export function clearTurnFailure(sessionId: string, ctx: ExtensionContext): void {
+	if (!staleFailures.delete(sessionId)) return;
+	ctx.ui.setStatus(STALE_STATUS_KEY, undefined);
+}
+
+/** Say it when the account the turn failed on is no longer the one this session would use. */
+export async function showStaleFailure(sessionId: string, store: AccountStore, ctx: ExtensionContext): Promise<void> {
+	const failure = staleFailures.get(sessionId);
+	if (failure === undefined) return;
+	// Older than a session's attention span: a day later it is history, not a hint.
+	if (Date.now() - failure.at > 24 * 3_600_000) {
+		staleFailures.delete(sessionId);
+		ctx.ui.setStatus(STALE_STATUS_KEY, undefined);
+		return;
+	}
+	const now = aliasAccountName(ctx.model?.provider) ?? (await store.readProviderAsync("anthropic")).active;
+	if (now === failure.account) return ctx.ui.setStatus(STALE_STATUS_KEY, undefined);
+	ctx.ui.setStatus(STALE_STATUS_KEY, `last turn failed on ${failure.account}; now ${now ?? "no account"} — send again to retry on it`);
 }
