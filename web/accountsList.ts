@@ -276,12 +276,27 @@ const tagged = (name: string, status: PluginListStatus | undefined): string => (
 /** Whether an account can take a request now; a spent window without overage or a dead token cannot. */
 const usable = (status: PluginListStatus | undefined): boolean => status !== undefined && status.tone !== "problem" && status.label !== "limit reached";
 
+const sameOrder = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((name, index) => name === b[index]);
+
 /** The routing group: how a request to each provider id is answered, and which members can answer now. */
 function routingRows(families: readonly ProviderRows[], routing: Routing, controls: ListControls): PluginListRow[] {
 	const rows: PluginListRow[] = [];
 	// The provider's own id first: `anthropic/*` is what most requests name.
 	const pools = [...routing.pools].sort((a, b) => Number(b.name === b.provider) - Number(a.name === a.provider));
+	// One chain, one row: a second pool with the same members in the same order is an alias of the
+	// first, not a second chain to keep in step by hand.
+	const aliases = new Map<string, string[]>();
 	for (const pool of pools) {
+		if (pool.order.length === 0) continue;
+		const signature = `${pool.provider}\u0000${pool.order.join("\u0000")}`;
+		aliases.set(signature, [...(aliases.get(signature) ?? [pool.name]), pool.name]);
+	}
+	const emitted = new Set<string>();
+	for (const pool of pools) {
+		const signature = `${pool.provider}\u0000${pool.order.join("\u0000")}`;
+		// A later pool with the same members in the same order was already drawn as this one's alias.
+		if (pool.order.length > 0 && emitted.has(signature)) continue;
+		if (pool.order.length > 0) emitted.add(signature);
 		const family = families.find((candidate) => candidate.provider === pool.provider);
 		// Its accounts could not be read: the aggregate may be fine, the page just cannot tell.
 		if (family?.error !== undefined) {
@@ -293,9 +308,11 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 		// Each member says what keeps it from answering, so the chain is readable without opening rows.
 		// Overage is called out too: it still answers, but it costs money.
 		const chain = members.map((member) => (member.status !== undefined && (!usable(member.status) || member.status.label === "on extra usage") ? tagged(member.name, member.status) : member.name)).join(" → ");
+		const twins = (aliases.get(signature) ?? []).filter((name) => name !== pool.name);
 		rows.push({
 			id: `pool:${pool.name}`,
 			title: `${pool.name}/*`,
+			...(twins.length === 0 ? {} : { value: `+${String(twins.length)} ${twins.length === 1 ? "alias" : "aliases"}` }),
 			detail: pool.order.length === 0 ? "no account to try" : chain,
 			status: pool.order.length === 0
 				? { label: "empty", tone: "problem" }
@@ -327,12 +344,13 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 			status: { label: "no fallback", tone: "neutral" },
 		});
 	}
+	// A route is a chain of its own, in the same list and the same shape.
 	for (const route of routing.routes)
 		rows.push({
 			id: `route:${route.id}`,
 			title: `pma/${route.id}`,
 			detail: route.targets.join(" → "),
-			value: route.mode === "order" ? "route" : `route · ${route.mode}`,
+			value: route.mode === "order" ? "route" : route.mode,
 		});
 	return rows;
 }
@@ -354,15 +372,46 @@ export function accountsListModel(
 	const groups: PluginListGroup[] = [];
 	const signing = controls.login();
 	const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
+	// The verdict is the page's first line: what needs a hand, in accounts. The chain below says who.
+	const needingSignIn = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "needs sign-in").map(() => family.provider));
+	const limited = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "limit reached").map(() => family.provider));
+	const unusableChains = routing.pools.filter((pool) => {
+		const family = families.find((candidate) => candidate.provider === pool.provider);
+		return pool.order.length > 0 && pool.order.every((name) => !usable(accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls)));
+	});
+	const verdict = needingSignIn.length > 0
+		? `${String(needingSignIn.length)} account${needingSignIn.length === 1 ? "" : "s"} need${needingSignIn.length === 1 ? "s" : ""} signing in`
+		: unusableChains.length > 0
+			? `${unusableChains.length === 1 ? "A chain has" : `${String(unusableChains.length)} chains have`} no usable account`
+			: limited.length > 0
+				? `${String(limited.length)} account${limited.length === 1 ? "" : "s"} at the limit`
+				: anyStored ? "Every account can answer" : "No accounts yet";
 	if (anyStored) {
-		// One line until opened: the page is about accounts and chains; the breakdowns are a press away.
+		// A limit a chain can work around is not alarming; a chain that cannot answer is.
+	const alarming = needingSignIn.length > 0 || unusableChains.length > 0;
+	groups.push({
+			id: "verdict",
+			heading: "Accounts",
+			// One refresh for every allowance on the page: they are read in one call anyway.
+			headingAction: { id: "usage:refresh", label: controls.readingUsage() ? "Reading…" : "Refresh usage", disabled: controls.readingUsage(), run: () => { controls.refreshUsage(); } },
+			rows: [{
+				id: "verdict:line",
+				title: verdict,
+				status: alarming
+					? { label: "attention", tone: "attention" }
+					: limited.length > 0 ? { label: "still serving", tone: "neutral" } : { label: "ok", tone: "good" },
+			}],
+		});
+	}
+	const routes = routingRows(families, routing, controls);
+	if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
+	// Spend is an instrument: the chains above decide who answers, this only says what has been spent.
+	if (anyStored) {
 		const summary = controls.spendSummary();
 		const reading = controls.readingUsage();
 		groups.push({
 			id: "usage",
-			heading: "Overview",
-			// One refresh for every allowance on the page: they are read in one call anyway.
-			headingAction: { id: "usage:refresh", label: reading ? "Reading…" : "Refresh usage", disabled: reading, run: () => { controls.refreshUsage(); } },
+			heading: "Spend",
 			rows: [{
 				id: "usage:chart",
 				title: summary === undefined ? "Usage" : `Usage · ${summary.window}`,
@@ -371,8 +420,7 @@ export function accountsListModel(
 			}],
 		});
 	}
-	const routes = routingRows(families, routing, controls);
-	if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
+
 	const loginsOnly: PluginListRow[] = [];
 	const notSetUp: string[] = [];
 	const canAdd: PluginListRow[] = [];

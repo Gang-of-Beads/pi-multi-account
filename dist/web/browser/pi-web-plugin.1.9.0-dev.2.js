@@ -132,7 +132,17 @@ var usable = (status) => status !== void 0 && status.tone !== "problem" && statu
 function routingRows(families, routing, controls) {
   const rows = [];
   const pools = [...routing.pools].sort((a, b) => Number(b.name === b.provider) - Number(a.name === a.provider));
+  const aliases = /* @__PURE__ */ new Map();
   for (const pool of pools) {
+    if (pool.order.length === 0) continue;
+    const signature = `${pool.provider}\0${pool.order.join("\0")}`;
+    aliases.set(signature, [...aliases.get(signature) ?? [pool.name], pool.name]);
+  }
+  const emitted = /* @__PURE__ */ new Set();
+  for (const pool of pools) {
+    const signature = `${pool.provider}\0${pool.order.join("\0")}`;
+    if (pool.order.length > 0 && emitted.has(signature)) continue;
+    if (pool.order.length > 0) emitted.add(signature);
     const family = families.find((candidate) => candidate.provider === pool.provider);
     if (family?.error !== void 0) {
       rows.push({ id: `pool:${pool.name}`, title: `${pool.name}/*`, detail: `accounts could not be read (${family.error})`, status: { label: "unknown", tone: "neutral" } });
@@ -141,9 +151,11 @@ function routingRows(families, routing, controls) {
     const members = pool.order.map((name) => ({ name, status: accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls) }));
     const ready = members.filter((member) => usable(member.status)).length;
     const chain = members.map((member) => member.status !== void 0 && (!usable(member.status) || member.status.label === "on extra usage") ? tagged(member.name, member.status) : member.name).join(" \u2192 ");
+    const twins = (aliases.get(signature) ?? []).filter((name) => name !== pool.name);
     rows.push({
       id: `pool:${pool.name}`,
       title: `${pool.name}/*`,
+      ...twins.length === 0 ? {} : { value: `+${String(twins.length)} ${twins.length === 1 ? "alias" : "aliases"}` },
       detail: pool.order.length === 0 ? "no account to try" : chain,
       status: pool.order.length === 0 ? { label: "empty", tone: "problem" } : ready === 0 ? { label: "none usable", tone: "problem" } : ready < pool.order.length ? { label: `${String(ready)} of ${String(pool.order.length)} usable`, tone: "attention" } : pool.order.length === 1 ? { label: "1 account, no fallback", tone: "attention" } : { label: `${String(pool.order.length)} accounts, fails over`, tone: "good" }
     });
@@ -170,7 +182,7 @@ function routingRows(families, routing, controls) {
       id: `route:${route.id}`,
       title: `pma/${route.id}`,
       detail: route.targets.join(" \u2192 "),
-      value: route.mode === "order" ? "route" : `route \xB7 ${route.mode}`
+      value: route.mode === "order" ? "route" : route.mode
     });
   return rows;
 }
@@ -178,16 +190,37 @@ function accountsListModel(families, now, controls, readState = { reading: false
   const groups = [];
   const signing = controls.login();
   const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
+  const needingSignIn = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "needs sign-in").map(() => family.provider));
+  const limited = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "limit reached").map(() => family.provider));
+  const unusableChains = routing.pools.filter((pool) => {
+    const family = families.find((candidate) => candidate.provider === pool.provider);
+    return pool.order.length > 0 && pool.order.every((name) => !usable(accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls)));
+  });
+  const verdict = needingSignIn.length > 0 ? `${String(needingSignIn.length)} account${needingSignIn.length === 1 ? "" : "s"} need${needingSignIn.length === 1 ? "s" : ""} signing in` : unusableChains.length > 0 ? `${unusableChains.length === 1 ? "A chain has" : `${String(unusableChains.length)} chains have`} no usable account` : limited.length > 0 ? `${String(limited.length)} account${limited.length === 1 ? "" : "s"} at the limit` : anyStored ? "Every account can answer" : "No accounts yet";
+  if (anyStored) {
+    const alarming = needingSignIn.length > 0 || unusableChains.length > 0;
+    groups.push({
+      id: "verdict",
+      heading: "Accounts",
+      // One refresh for every allowance on the page: they are read in one call anyway.
+      headingAction: { id: "usage:refresh", label: controls.readingUsage() ? "Reading\u2026" : "Refresh usage", disabled: controls.readingUsage(), run: () => {
+        controls.refreshUsage();
+      } },
+      rows: [{
+        id: "verdict:line",
+        title: verdict,
+        status: alarming ? { label: "attention", tone: "attention" } : limited.length > 0 ? { label: "still serving", tone: "neutral" } : { label: "ok", tone: "good" }
+      }]
+    });
+  }
+  const routes = routingRows(families, routing, controls);
+  if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
   if (anyStored) {
     const summary = controls.spendSummary();
     const reading = controls.readingUsage();
     groups.push({
       id: "usage",
-      heading: "Overview",
-      // One refresh for every allowance on the page: they are read in one call anyway.
-      headingAction: { id: "usage:refresh", label: reading ? "Reading\u2026" : "Refresh usage", disabled: reading, run: () => {
-        controls.refreshUsage();
-      } },
+      heading: "Spend",
       rows: [{
         id: "usage:chart",
         title: summary === void 0 ? "Usage" : `Usage \xB7 ${summary.window}`,
@@ -198,8 +231,6 @@ function accountsListModel(families, now, controls, readState = { reading: false
       }]
     });
   }
-  const routes = routingRows(families, routing, controls);
-  if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
   const loginsOnly = [];
   const notSetUp = [];
   const canAdd = [];
@@ -444,52 +475,75 @@ function overviewLine(buckets) {
   if (all.turns === 0) return "no turns recorded yet";
   return `${compact(all.tokens)} tok \xB7 ${String(all.turns)} turns${all.cost > 0 ? ` \xB7 ${money(all.cost)}` : ""}`;
 }
-function renderSpendChart(html, svg, buckets, scale, dimension, label) {
+function renderSpendChart(html, svg, buckets, scale, dimension, label, view = "stacked", metric = "tokens") {
   const pick = by(dimension);
   const series = seriesOf(buckets, pick);
   if (series.length === 0)
     return html`<p style=${MUTED}>No turns recorded in this window yet. Turns are counted from this version on, in pi sessions and through the gateway.</p>`;
+  const value = (spend) => metric === "cost" ? spend.cost : spend.tokens;
+  const figure = (n) => metric === "cost" ? money(n) : compact(n);
+  const scaleOf = (bucket) => {
+    const picked = pick(bucket);
+    if (metric === "tokens") return picked;
+    return Object.fromEntries(Object.entries(picked).map(([key, spend]) => [key, { ...spend, tokens: spend.cost }]));
+  };
+  if (view === "heatmap") return renderHeatmap(html, svg, buckets, metric, figure, value, scaleOf, dimension, label, scale);
   const W = 480;
   const H = 140;
-  const { rects, max } = stackedBars(buckets, series, W, H - 6, pick);
+  const drawn = view === "bars" ? series.slice(0, 1) : series;
+  const { rects, max } = stackedBars(buckets, drawn, W, H - 6, scaleOf);
   const { all, series: totals } = totalsOf(buckets, pick);
   const name = dimension === "accounts" ? label : (key) => key;
   const when = (start) => scale === "hours" ? hourLabel(start) : dayLabel(start);
   const unit = scale === "hours" ? "hour" : "day";
   const hover = pointer(buckets.length, true, (slot) => {
     const bucket = pick(buckets[slot]);
-    const rows = series.map((key, index) => ({ key, index, tokens: bucket[key]?.tokens ?? 0 })).filter((row) => row.tokens > 0).sort((a, b) => b.tokens - a.tokens);
-    const total = rows.reduce((sum, row) => sum + row.tokens, 0);
+    const rows = series.map((key, index) => ({ key, index, amount: bucket[key] === void 0 ? 0 : value(bucket[key]) })).filter((row) => row.amount > 0).sort((a, b) => b.amount - a.amount);
+    const total = rows.reduce((sum, row) => sum + row.amount, 0);
     return {
-      head: `${slot === buckets.length - 1 ? `this ${unit}` : when(buckets[slot].start)} \xB7 ${compact(total)} tok`,
-      rows: rows.length === 0 ? [{ name: "no turns", text: "" }] : rows.map((row) => ({ colour: colourOf(row.index), name: name(row.key), text: compact(row.tokens) }))
+      head: `${slot === buckets.length - 1 ? `this ${unit}` : when(buckets[slot].start)} \xB7 ${figure(total)}`,
+      rows: rows.length === 0 ? [{ name: "no turns", text: "" }] : rows.map((row) => ({ colour: colourOf(row.index), name: name(row.key), text: figure(row.amount) }))
     };
   });
   return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style=${MUTED}>tokens per ${unit}</div>
+		<div style=${MUTED}>${metric === "cost" ? "cost per" : "tokens per"} ${unit}${metric === "cost" ? " \xB7 card rates" : ""}</div>
 		${plotFrame(html, svg, {
     height: H,
     label: `Tokens per ${unit} by ${dimension.slice(0, -1)}`,
-    top: compact(max),
+    top: figure(max),
     bottom: "0",
     first: when(buckets[0].start),
     last: "now",
-    body: svg`<g transform="translate(0,3)">${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(rect.series)}></rect>`)}</g>`,
+    body: svg`<g transform="translate(0,3)">${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${drawn.length === 1 ? NEUTRAL : colourOf(rect.series)}></rect>`)}</g>`,
     hover
   })}
-		<table style="width:100%;border-collapse:collapse;font-size:var(--pi-text-xs,12px)">
-			<thead><tr style="color:var(--pi-muted);text-align:right"><th style="text-align:left;font-weight:normal;padding:2px 0">${dimension === "accounts" ? "account" : dimension === "models" ? "model" : "provider"}</th><th style="font-weight:normal">tokens</th><th style="font-weight:normal">share</th><th style="font-weight:normal">turns</th><th style="font-weight:normal">cost</th></tr></thead>
-			<tbody>
-				${totals.map(([key, spend]) => html`<tr style="text-align:right;border-top:1px solid var(--pi-border-muted, rgba(127,127,127,.2))">
-					<td style="text-align:left;padding:3px 0;max-width:0;width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${colourOf(Math.max(0, series.indexOf(key)))}"></span>${name(key)}</td>
-					<td>${compact(spend.tokens)}</td>
-					<td>${all.tokens === 0 ? "\u2013" : `${String(Math.round(spend.tokens / all.tokens * 100))}%`}</td>
-					<td>${String(spend.turns)}</td>
-					<td>${spend.cost > 0 ? money(spend.cost) : "\u2013"}</td>
-				</tr>`)}
-			</tbody>
-		</table>
+		${legendWithTotals(html, totals, drawn, name, value, figure, all)}
 		<div style=${MUTED}>tokens are input + output + cache writes; cache reads (${compact(all.cacheRead)}) are left out</div>
+	</div>`;
+}
+function legendWithTotals(html, _totals, series, name, value, figure, all) {
+  const totals = new Map(_totals.map(([key, spend]) => [key, value(spend)]));
+  return html`<div style="display:flex;flex-wrap:wrap;gap:4px 14px;${MUTED}">
+		${series.map((key, index) => html`<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:8px;height:8px;border-radius:2px;background:${colourOf(index)}"></span>${name(key)}<span style="color:var(--pi-text);font-variant-numeric:tabular-nums">${figure(totals.get(key) ?? 0)}</span></span>`)}
+		<span>${figure(value(all))} total</span>
+	</div>`;
+}
+function renderHeatmap(html, _svg, buckets, metric, figure, value, scaleOf, dimension, name, scale) {
+  const totals = buckets.map((bucket) => Object.values(scaleOf(bucket)).reduce((sum, spend) => sum + value(spend), 0));
+  const max = Math.max(0, ...totals);
+  const columns = scale === "hours" ? 12 : 7;
+  const strongest = buckets.map((bucket) => {
+    const picked = scaleOf(bucket);
+    return Object.entries(picked).sort((a, b) => value(b[1]) - value(a[1]))[0];
+  });
+  const when = (start) => scale === "hours" ? hourLabel(start) : dayLabel(start);
+  return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
+		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${scale === "hours" ? "hour" : "day"} · the darkest cell is ${figure(max)}</div>
+		<div style="display:grid;grid-template-columns:repeat(${String(columns)},minmax(0,1fr));gap:2px">
+			${buckets.map((bucket, index) => html`<div title=${`${when(bucket.start)} \xB7 ${figure(totals[index])}`} style="height:26px;border-radius:3px;background:${totals[index] === 0 ? TRACK : `color-mix(in srgb, ${strongest[index] === void 0 ? NEUTRAL : colourOf(dimension === "models" ? 1 : 0)} ${String(Math.round(18 + (max === 0 ? 0 : totals[index] / max * 82)))}%, transparent)`}"></div>`)}
+		</div>
+		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${when(buckets[0].start)}</span><span>now</span></div>
+		<div style=${MUTED}>${strongest.some(Boolean) ? `busiest: ${[...new Set(strongest.filter(Boolean).map((entry) => name(entry[0])))].slice(0, 3).join(", ")}` : ""}</div>
 	</div>`;
 }
 function renderAccountCharts(html, svg, input) {
@@ -922,8 +976,14 @@ function page(html, svg, call, ui, context, state) {
 					<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]], state.dimension, (value) => {
         state.dimension = value;
       })}</div>
+					<div style="display:flex;gap:6px">${choice([["tokens", "Tokens"], ["cost", "Cost"]], state.metric, (value) => {
+        state.metric = value;
+      })}</div>
+					<div style="display:flex;gap:6px">${choice([["stacked", "Stacked"], ["bars", "Bars"], ["heatmap", "Heat map"]], state.view, (value) => {
+        state.view = value;
+      })}</div>
 				</div>
-				${renderSpendChart(html, svg, state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel)}`;
+				${renderSpendChart(html, svg, state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel, state.view, state.metric)}`;
     }
   };
   const watchStore = () => {
@@ -963,7 +1023,7 @@ var plugin = {
   name: "Accounts",
   activate: (context) => {
     const call = context.callOperation === void 0 ? void 0 : (operation, input) => context.callOperation(operation, input);
-    const state = { families: [], routing: { pools: [], routes: [] }, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "" };
+    const state = { families: [], routing: { pools: [], routes: [] }, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "" };
     return {
       // A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
       dispose: () => {

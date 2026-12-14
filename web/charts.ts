@@ -257,53 +257,107 @@ export function renderSpendChart(
 	scale: "hours" | "days",
 	dimension: Dimension,
 	label: (key: string) => string,
+	view: "bars" | "stacked" | "heatmap" = "stacked",
+	metric: "tokens" | "cost" = "tokens",
 ) {
 	const pick = by(dimension);
 	const series = seriesOf(buckets, pick);
 	if (series.length === 0)
 		return html`<p style=${MUTED}>No turns recorded in this window yet. Turns are counted from this version on, in pi sessions and through the gateway.</p>`;
+	// One series is one colour axis: tokens and money come from the same buckets, only the figure changes.
+	const value = (spend: Spend): number => (metric === "cost" ? spend.cost : spend.tokens);
+	const figure = (n: number): string => (metric === "cost" ? money(n) : compact(n));
+	const scaleOf = (bucket: Pick2): Readonly<Record<string, Spend>> => {
+		const picked = pick(bucket);
+		if (metric === "tokens") return picked;
+		return Object.fromEntries(Object.entries(picked).map(([key, spend]) => [key, { ...spend, tokens: spend.cost }]));
+	};
+	if (view === "heatmap") return renderHeatmap(html, svg, buckets, metric, figure, value, scaleOf, dimension, label, scale);
 	const W = 480;
 	const H = 140;
 	// Bars stand on the bottom guide and stop at the top one.
-	const { rects, max } = stackedBars(buckets, series, W, H - 6, pick);
+	// Bars draws the largest series alone; stacked draws all of them on one column.
+	const drawn = view === "bars" ? series.slice(0, 1) : series;
+	const { rects, max } = stackedBars(buckets, drawn, W, H - 6, scaleOf);
 	const { all, series: totals } = totalsOf(buckets, pick);
 	const name = dimension === "accounts" ? label : (key: string) => key;
 	const when = (start: number): string => (scale === "hours" ? hourLabel(start) : dayLabel(start));
 	const unit = scale === "hours" ? "hour" : "day";
 	const hover = pointer(buckets.length, true, (slot) => {
 		const bucket = pick(buckets[slot]!);
-		const rows = series.map((key, index) => ({ key, index, tokens: bucket[key]?.tokens ?? 0 })).filter((row) => row.tokens > 0).sort((a, b) => b.tokens - a.tokens);
-		const total = rows.reduce((sum, row) => sum + row.tokens, 0);
+		const rows = series.map((key, index) => ({ key, index, amount: bucket[key] === undefined ? 0 : value(bucket[key]!) })).filter((row) => row.amount > 0).sort((a, b) => b.amount - a.amount);
+		const total = rows.reduce((sum, row) => sum + row.amount, 0);
 		return {
-			head: `${slot === buckets.length - 1 ? `this ${unit}` : when(buckets[slot]!.start)} · ${compact(total)} tok`,
-			rows: rows.length === 0 ? [{ name: "no turns", text: "" }] : rows.map((row) => ({ colour: colourOf(row.index), name: name(row.key), text: compact(row.tokens) })),
+			head: `${slot === buckets.length - 1 ? `this ${unit}` : when(buckets[slot]!.start)} · ${figure(total)}`,
+			rows: rows.length === 0 ? [{ name: "no turns", text: "" }] : rows.map((row) => ({ colour: colourOf(row.index), name: name(row.key), text: figure(row.amount) })),
 		};
 	});
 	return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style=${MUTED}>tokens per ${unit}</div>
+		<div style=${MUTED}>${metric === "cost" ? "cost per" : "tokens per"} ${unit}${metric === "cost" ? " · card rates" : ""}</div>
 		${plotFrame(html, svg, {
 			height: H,
 			label: `Tokens per ${unit} by ${dimension.slice(0, -1)}`,
-			top: compact(max),
+			top: figure(max),
 			bottom: "0",
 			first: when(buckets[0]!.start),
 			last: "now",
-			body: svg`<g transform="translate(0,3)">${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${colourOf(rect.series)}></rect>`)}</g>`,
+			body: svg`<g transform="translate(0,3)">${rects.map((rect) => svg`<rect x=${rect.x} y=${rect.y} width=${rect.width} height=${rect.height} fill=${drawn.length === 1 ? NEUTRAL : colourOf(rect.series)}></rect>`)}</g>`,
 			hover,
 		})}
-		<table style="width:100%;border-collapse:collapse;font-size:var(--pi-text-xs,12px)">
-			<thead><tr style="color:var(--pi-muted);text-align:right"><th style="text-align:left;font-weight:normal;padding:2px 0">${dimension === "accounts" ? "account" : dimension === "models" ? "model" : "provider"}</th><th style="font-weight:normal">tokens</th><th style="font-weight:normal">share</th><th style="font-weight:normal">turns</th><th style="font-weight:normal">cost</th></tr></thead>
-			<tbody>
-				${totals.map(([key, spend]) => html`<tr style="text-align:right;border-top:1px solid var(--pi-border-muted, rgba(127,127,127,.2))">
-					<td style="text-align:left;padding:3px 0;max-width:0;width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:6px;background:${colourOf(Math.max(0, series.indexOf(key)))}"></span>${name(key)}</td>
-					<td>${compact(spend.tokens)}</td>
-					<td>${all.tokens === 0 ? "–" : `${String(Math.round((spend.tokens / all.tokens) * 100))}%`}</td>
-					<td>${String(spend.turns)}</td>
-					<td>${spend.cost > 0 ? money(spend.cost) : "–"}</td>
-				</tr>`)}
-			</tbody>
-		</table>
+		${legendWithTotals(html, totals, drawn, name, value, figure, all)}
 		<div style=${MUTED}>tokens are input + output + cache writes; cache reads (${compact(all.cacheRead)}) are left out</div>
+	</div>`;
+}
+
+/** The legend is the table: each entry carries its total, so no separate table is repeated under the chart. */
+function legendWithTotals(
+	html: HtmlTemplateTag,
+	_totals: readonly [string, Spend][],
+	series: readonly string[],
+	name: (key: string) => string,
+	value: (spend: Spend) => number,
+	figure: (n: number) => string,
+	all: Spend,
+) {
+	const totals = new Map(_totals.map(([key, spend]) => [key, value(spend)]));
+	return html`<div style="display:flex;flex-wrap:wrap;gap:4px 14px;${MUTED}">
+		${series.map((key, index) => html`<span style="display:inline-flex;align-items:center;gap:5px"><span style="width:8px;height:8px;border-radius:2px;background:${colourOf(index)}"></span>${name(key)}<span style="color:var(--pi-text);font-variant-numeric:tabular-nums">${figure(totals.get(key) ?? 0)}</span></span>`)}
+		<span>${figure(value(all))} total</span>
+	</div>`;
+}
+
+/**
+ * A heatmap of the same buckets: one cell per bucket, intensity by the metric, a single sequential
+ * ramp. The only view that reads "when" instead of "how much", and the only one where colour encodes a
+ * magnitude rather than a series.
+ */
+function renderHeatmap(
+	html: HtmlTemplateTag,
+	_svg: SvgTag,
+	buckets: readonly Bucket[],
+	metric: "tokens" | "cost",
+	figure: (n: number) => string,
+	value: (spend: Spend) => number,
+	scaleOf: (bucket: Pick2) => Readonly<Record<string, Spend>>,
+	dimension: Dimension,
+	name: (key: string) => string,
+	scale: "hours" | "days",
+) {
+	const totals = buckets.map((bucket) => Object.values(scaleOf(bucket)).reduce((sum, spend) => sum + value(spend), 0));
+	const max = Math.max(0, ...totals);
+	const columns = scale === "hours" ? 12 : 7;
+	const strongest = buckets.map((bucket) => {
+		const picked = scaleOf(bucket);
+		return Object.entries(picked).sort((a, b) => value(b[1]) - value(a[1]))[0];
+	});
+	const when = (start: number): string => (scale === "hours" ? hourLabel(start) : dayLabel(start));
+	return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
+		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${scale === "hours" ? "hour" : "day"} · the darkest cell is ${figure(max)}</div>
+		<div style="display:grid;grid-template-columns:repeat(${String(columns)},minmax(0,1fr));gap:2px">
+			${buckets.map((bucket, index) => html`<div title=${`${when(bucket.start)} · ${figure(totals[index]!)}`} style="height:26px;border-radius:3px;background:${totals[index] === 0 ? TRACK : `color-mix(in srgb, ${strongest[index] === undefined ? NEUTRAL : colourOf(dimension === "models" ? 1 : 0)} ${String(Math.round(18 + (max === 0 ? 0 : (totals[index]! / max) * 82)))}%, transparent)`}"></div>`)}
+		</div>
+		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${when(buckets[0]!.start)}</span><span>now</span></div>
+		<div style=${MUTED}>${strongest.some(Boolean) ? `busiest: ${[...new Set(strongest.filter(Boolean).map((entry) => name(entry![0])))].slice(0, 3).join(", ")}` : ""}</div>
 	</div>`;
 }
 

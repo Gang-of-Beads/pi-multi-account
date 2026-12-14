@@ -280,14 +280,14 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 		Date.now(),
 		control.value,
 	);
-	assert.deepEqual([group(model, "usage")!.headingAction!.label, group(model, "usage")!.headingAction!.disabled], ["Reading…", true]);
+	assert.deepEqual([group(model, "verdict")!.headingAction!.label, group(model, "verdict")!.headingAction!.disabled], ["Reading…", true], "the refresh sits on the page's own line");
 	assert.equal(group(model, "anthropic")!.headingAction!.label, "Add account");
 	assert.equal(group(model, "anthropic")!.actions, undefined, "no full-width button row under each group");
 	group(model, "openai-codex")!.headingAction!.run();
 	assert.equal(group(model, "radius")!.headingAction, undefined, "a provider the page cannot sign in to offers no add");
 	const idle = accountsListModel([family({ accounts: [account("work")] })], Date.now(), controls().value);
-	assert.equal(group(idle, "usage")!.headingAction!.label, "Refresh usage");
-	group(idle, "usage")!.headingAction!.run();
+	assert.equal(group(idle, "verdict")!.headingAction!.label, "Refresh usage");
+	group(idle, "verdict")!.headingAction!.run();
 	assert.deepEqual(control.calls, ["signin openai-codex (new)"]);
 	console.log("ok: one Refresh usage on the overview; Add account in each provider's heading");
 }
@@ -296,14 +296,14 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 {
 	const control = controls();
 	const model = accountsListModel([family({ accounts: [account("work")] })], Date.now(), control.value, undefined, { pools: [{ name: "anthropic", provider: "anthropic", order: ["work"] }], routes: [] });
-	assert.deepEqual(model.groups.map((g) => g.id), ["usage", "routing", "anthropic"], "overview, then how requests are served, then the accounts");
-	const usage = model.groups[0]!.rows[0]!;
+	assert.deepEqual(model.groups.map((g) => g.id), ["verdict", "routing", "usage", "anthropic"], "the verdict, then the chains, then spend, then the accounts");
+	const usage = model.groups[2]!.rows[0]!;
 	assert.equal(usage.title, "Usage · 24 h");
 	assert.equal(usage.value, "2.1M tok · 142 turns · $14");
 	assert.equal(usage.expansion!.expanded, false, "closed until asked for");
 	assert.equal(usage.expansion!.body(), "[chart]");
 	const reading = accountsListModel([family({ accounts: [account("work")] })], Date.now(), { ...control.value, spendSummary: () => undefined });
-	assert.deepEqual([reading.groups[0]!.rows[0]!.title, reading.groups[0]!.rows[0]!.value], ["Usage", "reading…"]);
+	assert.deepEqual([reading.groups[2]!.rows[0]!.title, reading.groups[2]!.rows[0]!.value], ["Usage", "reading…"]);
 	assert.equal(accountsListModel([family({ accounts: [login()] })], Date.now(), control.value).groups.find((g) => g.id === "usage"), undefined, "nothing stored, nothing to chart");
 	console.log("ok: usage is a closed overview line that opens to its chart");
 }
@@ -571,15 +571,15 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	page.openRow("Usage · 24 h");
 	const opened = page.render();
 	assert.match(opened, /tokens per hour/);
-	assert.match(opened, />account</, "by account first");
+	assert.match(opened, /total/, "the legend carries the totals instead of a table");
 	assert.match(opened, /Anthropic · w/, "an account is named by its provider's label");
 	page.press("7 d");
 	page.press("By model");
 	const switched = page.render();
 	assert.match(switched, /Usage · 7 d 400 tok · 2 turns · \$1\.00/, "the line follows the window");
 	assert.match(switched, /tokens per day/);
-	assert.match(switched, />model</);
-	assert.match(switched, /claude-x[^]*300[^]*75%[^]*grok[^]*100[^]*25%/, "the table is the breakdown, biggest first, with shares");
+	assert.match(switched, /total/, "the legend replaces the table header");
+	assert.match(switched, /claude-x[^]*300[^]*grok[^]*100[^]*total/, "the legend is the breakdown, biggest first, with its totals");
 	page.dispose();
 	console.log("ok: the overview opens, and switches window and breakdown");
 }
@@ -768,4 +768,22 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	page.dispose();
 	assert.deepEqual(cancelled, ["login-4-4", "login-5-5"], "a page that goes away cancels its running sign-in");
 	console.log("ok: no sign-in is left running unseen");
+}
+
+// Two pools with the same members in the same order are one chain: the alias is a count, not a row.
+{
+	const routing: Routing = {
+		pools: [
+			{ name: "anthropic", provider: "anthropic", order: ["personal", "work"] },
+			{ name: "everything", provider: "anthropic", order: ["personal", "work"] },
+			{ name: "chain", provider: "anthropic", order: ["work", "personal"] },
+		],
+		routes: [],
+	};
+	const model = accountsListModel([family({ accounts: [account("personal"), account("work")] })], Date.now(), controls().value, undefined, routing);
+	const rows = group(model, "routing")!.rows;
+	assert.deepEqual(rows.map((row) => row.title), ["anthropic/*", "chain/*"], "the twin folds away, a different order stays");
+	assert.equal(rows[0]!.value, "+1 alias");
+	assert.equal(rows[1]!.value, undefined);
+	console.log("ok: a twin pool is a count on one row");
 }

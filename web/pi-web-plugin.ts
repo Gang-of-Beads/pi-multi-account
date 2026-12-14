@@ -152,6 +152,8 @@ interface PageState {
 	history?: History;
 	scale: "hours" | "days";
 	dimension: Dimension;
+	view: "bars" | "stacked" | "heatmap";
+	metric: "tokens" | "cost";
 	/** The sign-in being set up or running; one at a time. */
 	login?: LoginState;
 	notes: Map<string, string>;
@@ -448,8 +450,10 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			return html`<div style="display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0 2px">
 					<div style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"]] as const, state.scale, (value) => { state.scale = value; })}</div>
 					<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]] as const, state.dimension, (value) => { state.dimension = value; })}</div>
+					<div style="display:flex;gap:6px">${choice([["tokens", "Tokens"], ["cost", "Cost"]] as const, state.metric, (value) => { state.metric = value; })}</div>
+					<div style="display:flex;gap:6px">${choice([["stacked", "Stacked"], ["bars", "Bars"], ["heatmap", "Heat map"]] as const, state.view, (value) => { state.view = value; })}</div>
 				</div>
-				${renderSpendChart(html, svg, state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel)}`;
+				${renderSpendChart(html, svg, state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel, state.view, state.metric)}`;
 		},
 	};
 	/**
@@ -496,7 +500,7 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
+		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
 		return {
 			// A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
 			dispose: (): void => {
