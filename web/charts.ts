@@ -370,7 +370,7 @@ function renderHeatmap(
 	}
 	const busy = [...new Set(strongest.filter(Boolean).map((entry) => name(entry![0])))].slice(0, 3);
 	return html`<div style="display:grid;gap:6px;padding:4px 0 8px">
-		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${perWeek ? "hour, this week" : `hour, this ${scale === "hours" ? "day" : "week"}`} · the darkest cell is ${figure(max)}</div>
+		<div style=${MUTED}>${metric === "cost" ? "cost" : "tokens"} per ${perWeek ? "hour, this week" : scale === "hours" ? "hour, today" : "day, this week"} · the darkest cell is ${figure(max)}</div>
 		${rows}
 		<div style="display:flex;justify-content:space-between;${AXIS}"><span>${hourLabel(buckets[0]!.start)}</span><span>now</span></div>
 		${busy.length === 0 ? "" : html`<div style=${MUTED}>busiest: ${busy.join(", ")}</div>`}

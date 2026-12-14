@@ -334,6 +334,7 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	assert.deepEqual(await ops["accounts.view.save"]!({ metric: "cost", view: "heatmap", scale: "week", dimension: "models" }, { signal }), { metric: "cost", view: "heatmap", scale: "week", dimension: "models" });
 	assert.deepEqual(await ops["accounts.view.read"]!({}, { signal }), { metric: "cost", view: "heatmap", scale: "week", dimension: "models" }, "a saved view comes back whole");
 	assert.deepEqual(await ops["accounts.view.save"]!({ metric: "money", view: "pie", scale: "month" }, { signal }), { metric: "tokens", view: "stacked", scale: "hours", dimension: "accounts" }, "unknown values fall back instead of being stored");
+	assert.equal((await ops["accounts.view.save"]!({ scale: "days" }, { signal }) as { scale: string }).scale, "days", "the 7 d window is saveable too");
 	await ops["accounts.view.reset"]!({}, { signal });
 	assert.equal(await ops["accounts.view.read"]!({}, { signal }), null, "reset forgets it");
 	console.log("ok: the saved view reads, saves, resets and rejects junk");
@@ -345,8 +346,15 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), { "claude-x": { input: 3, output: 15, cacheRead: 0.3 } });
 	await assert.rejects(ops["accounts.rates.save"]!({ model: "claude-y", input: 3 }, { signal }), /both the input and the output/);
 	await ops["accounts.rates.save"]!({ model: "claude-x", input: 4, output: 16 }, { signal });
-	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), { "claude-x": { input: 4, output: 16 } }, "a re-save replaces, it does not merge");
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), { "claude-x": { input: 4, output: 16, cacheRead: 0.3 } }, "the sent fields replace, the rest is kept");
+	// Nothing sent at all is an explicit "no declared rate".
 	await ops["accounts.rates.save"]!({ model: "claude-x" }, { signal });
-	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {}, "clearing both numbers drops the model");
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {}, "an empty save drops the model");
+	// A partial save keeps the other half: the editor only sends the field that changed.
+	await ops["accounts.rates.save"]!({ model: "claude-z", input: 3, output: 15, cacheRead: 0.3 }, { signal });
+	await ops["accounts.rates.save"]!({ model: "claude-z", input: 4 }, { signal });
+	assert.deepEqual((await ops["accounts.rates.read"]!({}, { signal }))["claude-z"], { input: 4, output: 15, cacheRead: 0.3 }, "the output and cache rate survive a one-field save");
+	await ops["accounts.rates.save"]!({ model: "claude-z", output: 15 }, { signal });
+	assert.deepEqual((await ops["accounts.rates.read"]!({}, { signal }))["claude-z"], { input: 4, output: 15, cacheRead: 0.3 }, "one side alone keeps the model");
 	console.log("ok: prices save whole, replace, and drop");
 }

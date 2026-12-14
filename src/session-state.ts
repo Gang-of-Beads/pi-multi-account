@@ -189,7 +189,7 @@ export async function followActiveAccount(ctx: ExtensionContext, accountName: st
 	const pinned = `anthropic-${accountName}/${modelId}`;
 	const canonical = `anthropic/${modelId}`;
 	try {
-		await pi_setModel(ctx, canonical);
+		await pi_setModel(ctx, "anthropic", modelId);
 		ctx.ui.notify(`Account "${accountName}" is gone; this session now follows the active account (${canonical}).`, "warning");
 	} catch (error) {
 		logError("alias.follow_failed", { pinned, detail: errorMessage(error) });
@@ -197,9 +197,14 @@ export async function followActiveAccount(ctx: ExtensionContext, accountName: st
 	}
 }
 
-/** pi's model switch, through the context the session hooks get. */
-async function pi_setModel(ctx: ExtensionContext, model: string): Promise<void> {
-	const withSwitch = ctx as unknown as { setModel?: (id: string) => Promise<void> };
+/**
+ * pi's model switch. It takes a resolved `Model`, not an id, so the canonical provider's copy of the
+ * same model is looked up in the registry first.
+ */
+async function pi_setModel(ctx: ExtensionContext, provider: string, modelId: string): Promise<void> {
+	const model = ctx.modelRegistry?.find(provider, modelId);
+	if (model === undefined) throw new Error(`no ${provider}/${modelId} in the registry`);
+	const withSwitch = ctx as unknown as { setModel?: (next: unknown) => Promise<unknown> };
 	if (withSwitch.setModel === undefined) throw new Error("this host cannot change the model");
 	await withSwitch.setModel(model);
 }
@@ -311,12 +316,14 @@ const STALE_STATUS_KEY = "pma-stale";
 
 /** The session id, or a stable per-context stand-in when the host has none. */
 const contextIds = new WeakMap<object, string>();
+let contextSeq = 0;
 export function sessionKeyOf(ctx: ExtensionContext): string {
 	const id = ctx.sessionManager?.getSessionId?.();
 	if (typeof id === "string" && id !== "") return id;
 	let made = contextIds.get(ctx);
 	if (made === undefined) {
-		made = `ctx-${(ctx as unknown as { sessionId?: string }).sessionId ?? Object.keys(contextIds).length }`;
+		contextSeq += 1;
+		made = `ctx-${String(contextSeq)}`;
 		contextIds.set(ctx, made);
 	}
 	return made;

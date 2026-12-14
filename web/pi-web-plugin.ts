@@ -453,7 +453,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			// Two small switches: the window, and what the spend is broken down by.
 			// Save appears only when the current combination differs from the saved one: a saved view that
 			// is already on screen needs no second press.
-			const current = `${state.metric}|${state.view}|${state.scale}|${state.dimension}`;
+			const current = `${state.view}|${state.metric}|${state.scale}|${state.dimension}`;
 			const viewActions = () => [
 				// Unsaved as the default is still unsaved: without a record there is nothing to keep.
 				...(state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => { void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => { state.saved = current; redraw(); }).catch(() => undefined); } }]),

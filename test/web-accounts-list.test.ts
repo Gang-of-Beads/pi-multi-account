@@ -345,6 +345,7 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 
 /** A page wired to a fake daemon; `render` returns the flat text a test can read. */
 function harness(daemon: (operation: string, input?: unknown) => Promise<unknown>, ui: Record<string, unknown> = {}) {
+	let rendered: { groups: { id: string; rows: { title: string }[] }[] } = { groups: [] };
 	const clickable: unknown[] = [];
 	const ops: [string, unknown][] = [];
 	let renders = 0;
@@ -362,6 +363,7 @@ function harness(daemon: (operation: string, input?: unknown) => Promise<unknown
 		},
 		ui: {
 			renderList: (model: { read: string; words: Record<string, string>; groups: { headingAction?: unknown; actions?: unknown[]; rows: { title: string; status?: { label: string }; value?: string; detail?: string; expansion?: { body: () => unknown } }[] }[] }): string => {
+				rendered = model as unknown as { groups: { id: string; rows: { title: string }[] }[] };
 				const rows = model.groups.flatMap((g) => g.rows);
 				clickable.push(...model.groups.flatMap((g) => [...(g.headingAction === undefined ? [] : [g.headingAction]), ...(g.actions ?? [])]));
 				clickable.push(...rows, ...rows.flatMap((row) => { const action = (row as { action?: unknown }).action; return action === undefined ? [] : [action]; }));
@@ -402,6 +404,8 @@ function harness(daemon: (operation: string, input?: unknown) => Promise<unknown
 			row.expansion.onToggle();
 		},
 		clickFunction: (): void => { (clickable.filter((value) => typeof value === "function").at(-1) as () => void)(); },
+		groups: (): { id: string; rows: { title: string }[] }[] => rendered.groups,
+		labels: (): string[] => clickable.filter((value): value is { label: string } => typeof value === "object" && value !== null && "label" in value).map((value) => value.label),
 	};
 }
 const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
@@ -569,7 +573,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.match(closed, /Usage · 24 h 300 tok · 1 turns · \$0\.50/, "the closed line has the headline numbers");
 	assert.match(closed, /anthropic\/\* no fallback w only/, "the chain names the account the rows mark active");
 	assert.doesNotMatch(closed, /tokens per hour/, "the chart waits until asked for");
-	page.openRow("Usage · 24 h");
+	page.openRow(page.groups().find((g) => g.id === "usage")!.rows[0]!.title);
 	const opened = page.render();
 	assert.match(opened, /tokens per hour/);
 	assert.match(opened, /total/, "the legend carries the totals instead of a table");
@@ -801,4 +805,24 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	const fine = accountsListModel([family({ accounts: [account("w")] })], Date.now(), controls().value);
 	assert.equal(group(fine, "verdict")!.rows[0]!.action, undefined, "nothing to fix, no button");
 	console.log("ok: the verdict row offers the fix only when there is one");
+}
+
+// A view loaded from the server is the saved one already: no Save view until it changes.
+{
+	const page = harness(async (operation) => {
+		if (operation === "accounts.view.read") return { view: "bars", metric: "cost", scale: "days", dimension: "models" };
+		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", active: "w", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] } };
+		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
+		return undefined;
+	});
+	page.render();
+	await settled();
+	page.render();
+	page.openRow(page.groups().find((g) => g.id === "usage")!.rows[0]!.title);
+	page.render();
+	assert.equal(page.labels().includes("Save view"), false, "the saved view loads without demanding a save");
+	page.press("By provider");
+	page.render();
+	assert.equal(page.labels().includes("Save view"), true, "changing anything offers the save again");
+	console.log("ok: a loaded view is the saved one, and changing it offers a save");
 }

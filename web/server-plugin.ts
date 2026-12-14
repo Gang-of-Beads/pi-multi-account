@@ -315,11 +315,16 @@ export function operationsFor(
 				return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
 			};
 			const rates = readRates(agentDir);
-			const input$ = number("input");
-			const output = number("output");
-			if (input$ === undefined && output === undefined) delete rates[model];
+			// A field left as it was is not sent back: merge with what is stored rather than demand both.
+			const stored = rates[model];
+			const input$ = number("input") ?? stored?.input;
+			const output = number("output") ?? stored?.output;
+			const cacheRead = number("cacheRead") ?? stored?.cacheRead;
+			// Nothing sent at all is an explicit "no declared rate"; one side alone keeps the model.
+			const empty = ["input", "output", "cacheRead"].every((key) => number(key) === undefined);
+			if (empty) delete rates[model];
 			else if (input$ === undefined || output === undefined) throw new Error("both the input and the output rate are needed");
-			else rates[model] = { input: input$, output, ...(number("cacheRead") === undefined ? {} : { cacheRead: number("cacheRead")! }) };
+			else rates[model] = { input: input$, output, ...(cacheRead === undefined ? {} : { cacheRead }) };
 			writeRates(rates, agentDir);
 			return rates as unknown as JsonValue;
 		},
@@ -340,7 +345,7 @@ export function operationsFor(
 
 const VIEWS = ["bars", "stacked", "heatmap"] as const;
 const METRICS = ["tokens", "cost"] as const;
-const SCALES = ["hours", "week"] as const;
+const SCALES = ["hours", "days", "week"] as const;
 const DIMENSIONS = ["accounts", "models", "providers"] as const;
 
 /** A saved view, with anything unknown dropped rather than stored as a broken preference. */

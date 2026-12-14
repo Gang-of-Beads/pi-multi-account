@@ -236,10 +236,11 @@ export function registerPiProviders(
 				watcher = watch(engine.agentDir, (_event, file) => {
 					if (!file || !WATCHED_FILES.has(String(file))) return;
 					if (debounce) clearTimeout(debounce);
+					// The footer follows the store at once; only the catalogue re-sync is debounced.
+					if (!stopped) onStoreChange?.([...sessions.values()]);
 					debounce = setTimeout(() => {
 						if (!stopped)
 							void sync(undefined, true).catch(() => logError("catalog.sync_failed", { detail: "Retained previous model registrations" }));
-					onStoreChange?.([...sessions.values()]);
 					}, 200);
 				});
 			} catch (error) {
