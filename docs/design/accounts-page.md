@@ -94,6 +94,91 @@ Therefore, in order of value and cost:
 - `aggregate:` / `route,` prefixes (`route` is already a tag).
 - The three-node "Other providers" note about `/accounts`: it becomes the h1 hint, once.
 
+## 1. The verdict line
+
+**What it counts: chains, not accounts.** A chain is what a request meets; an account is detail two
+levels down. A count of accounts overstates (three dead accounts in one chain are one problem) and
+understates (one dead account in a one-member chain is an outage).
+
+Severity ladder, highest first — the line shows the top rung that has members, and a second clause only
+when it is a *different* kind:
+
+| rung | state | wording |
+|---|---|---|
+| 1 | a chain with no usable member | `2 chains cannot answer` |
+| 2 | accounts needing a sign-in | `1 account needs signing in` |
+| 3 | accounts at a limit, chain still usable | `1 account at the limit` + badge `still serving` |
+| 4 | nothing wrong | `Every chain can answer` + badge `ok` |
+
+Rules: no number at zero; no adjectives in the sentence (the badge carries the state); the row's action
+is the **fix** for the rung (open the broken chain, or open the account to sign in), with `Refresh
+usage` beside it as the second action. Rung 4 keeps the row (a page that starts blank reads as broken)
+but drops its action to `Refresh usage` only.
+
+## 2. Heatmap and remembering the view
+
+**Shape**: 7 rows (weekday) × 24 columns (hour), Monday first, midnight left. Sources converge on
+day × hour for "when is it busy"; 24 rows is too tall to scroll past on a phone, 7 × 24 compresses to
+~12 px columns which still taps. A single sequential ramp, 5 steps, `TRACK` for "no turns" so empty is
+distinguishable from the lightest step. One tab stop for the grid, arrow keys move the active cell, each
+cell has a name of the form `Wed 14:00 · 1.2k tok`.
+
+Availability: `host.settings` does not write. The daemon-side plugin has `storage` (`read`/`write`/
+`remove`, host-owned) — the saved view lives there under `view`, as `{metric, view, window, dimension}`,
+with the ship defaults used when it is absent.
+
+Saving is explicit, as asked: a **Save view** button shows only when the current combination differs
+from the saved one; the saved one loads on open; **Reset** clears the record. Runs of the same
+combination do not re-save.
+
+## 3. Rates — research, no design yet
+
+What the field does:
+
+- **Unit**: every cost map stores *per token* with separate fields for input, output and cache reads
+  (LiteLLM: `input_cost_per_token`, `output_cost_per_token`, `cache_read_input_token_cost`); docs and
+  dashboards show per 1M because that is the scale humans read. Per-token is needed for precision on
+  small models (a cheap model can be $0.0000002/token).
+- **Inheritance**: a shipped default map plus per-deployment overrides and an explicit "custom map"
+  escape hatch; entries are per model, never per account.
+- **Snapshot vs recompute**: billing systems snapshot the rate on the row they bill (an invoice cannot
+  change); analytics tools recompute (a corrected price fixes history). Mixing them silently is the
+  mistake: it makes yesterday's figure change tomorrow.
+- **Subscription accounts do not bill per token at all.** A declared rate on an OAuth account is
+  "what this would have cost", not spend. That is a different noun from the API-key rows, where it is
+  real money.
+
+Consequences to decide together:
+
+1. Store per token (precision) and *show* per 1M (readability), or store what is typed?
+2. Per model with inherited defaults — who supplies the default (ship a card, or read pi's own model
+   metadata)?
+3. Snapshot per turn, or recompute history? Recommendation: snapshot for API-key accounts (real money),
+   recompute for subscription accounts (an estimate), and label the column by which it is.
+4. Currency: single (USD, the card's), no FX — confirm.
+5. Where the editor lives: in the chart's Cost state, or a separate Rates section? (Leaning: the Cost
+   state, inline, because that is where the missing number is felt.)
+
+## Issue #16 against the code today
+
+Status per item, from `src/pool.ts`, `src/session-state.ts`, `src/pi-adapter.ts`:
+
+1. **A switch reaches every live session — partly there.** A store change already re-syncs providers and
+   the catalog, and the next turn resolves the new account. The footer does not refresh until a turn
+   starts, and a pinned session says only `anthropic-<name> · subscription billing` — no word that a
+   switch elsewhere does not move it. Missing: refresh on store change, "pinned to `<name>`" wording, and
+   an offer to follow when the account is gone (today: `notify` "re-add it with /accounts").
+2. **Quota as a failover trigger — there, with a wording gap.** 429 is already a failover status and an
+   exhausted balance is `out-of-credit` (400/402 + phrase). A *subscription* limit is described as "is
+   out of credit", which reads wrong for a plan window. Never failing over after output started is
+   already enforced by the callers.
+3. **A failed turn on an account that is no longer active — missing.** Nothing marks the last turn as
+   having failed on a stale account, and no retry is offered.
+
+Plan if wanted: 2 is a one-line wording fix plus a test; 1 is a status-refresh hook on store change plus
+the pinned wording and a follow action; 3 is a session flag set on failure, cleared on the next success,
+with a `Retry on <active>` notice button.
+
 ## Open questions for review
 
 1. Should the verdict line count *pools*, *accounts*, or *both*? (Leaning: accounts, one sentence, no
