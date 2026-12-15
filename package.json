@@ -1,6 +1,6 @@
 {
 	"name": "@gang-of-beads/pi-multi-account",
-	"version": "1.9.0",
+	"version": "1.9.1",
 	"description": "Shared multi-account model runtime, Pi extension and optional subscription API gateway",
 	"bin": {
 		"pi-multi-account": "bin/pi-multi-account.mjs"
@@ -85,7 +85,7 @@
 			{
 				"id": "accounts",
 				"browserRoot": "dist/web/browser",
-				"module": "dist/web/browser/pi-web-plugin.1.9.0.js",
+				"module": "dist/web/browser/pi-web-plugin.1.9.1.js",
 				"serverModule": "dist/web/server-plugin.js"
 			}
 		]

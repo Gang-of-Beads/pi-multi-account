@@ -1,3 +1,8 @@
+## 1.9.1
+
+The same release as 1.9.0 below: its first publish run left 1.9.0 staged and the retried run
+collided with it, so the tree is tagged again under a fresh number.
+
 ## 1.9.0
 
 The Accounts page stops being a form and becomes a picture of what the machine can do right now.
