@@ -339,29 +339,12 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	assert.equal(await ops["accounts.view.read"]!({}, { signal }), null, "reset forgets it");
 	console.log("ok: the saved view reads, saves, resets and rejects junk");
 
-	// Prices: both halves are required to declare one, and clearing them drops the model again.
-	process.env.PI_CODING_AGENT_DIR = dir;
-	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {});
-	await ops["accounts.rates.save"]!({ model: "claude-x", input: 3, output: 15, cacheRead: 0.3 }, { signal });
-	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), { "claude-x": { input: 3, output: 15, cacheRead: 0.3 } });
-	await assert.rejects(ops["accounts.rates.save"]!({ model: "claude-y", input: 3 }, { signal }), /both the input and the output/);
-	await ops["accounts.rates.save"]!({ model: "claude-x", input: 4, output: 16 }, { signal });
-	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), { "claude-x": { input: 4, output: 16, cacheRead: 0.3 } }, "the sent fields replace, the rest is kept");
-	// Nothing sent at all is an explicit "no declared rate".
-	await ops["accounts.rates.save"]!({ model: "claude-x" }, { signal });
-	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {}, "an empty save drops the model");
-	// A partial save keeps the other half: the editor only sends the field that changed.
-	await ops["accounts.rates.save"]!({ model: "claude-z", input: 3, output: 15, cacheRead: 0.3 }, { signal });
-	await ops["accounts.rates.save"]!({ model: "claude-z", input: 4 }, { signal });
-	assert.deepEqual((await ops["accounts.rates.read"]!({}, { signal }))["claude-z"], { input: 4, output: 15, cacheRead: 0.3 }, "the output and cache rate survive a one-field save");
-	await ops["accounts.rates.save"]!({ model: "claude-z", output: 15 }, { signal });
-	assert.deepEqual((await ops["accounts.rates.read"]!({}, { signal }))["claude-z"], { input: 4, output: 15, cacheRead: 0.3 }, "one side alone keeps the model");
-	// A blanked field is sent as null and is really cleared, while the rest stays.
-	await ops["accounts.rates.save"]!({ model: "claude-z", cacheRead: null }, { signal });
-	assert.deepEqual((await ops["accounts.rates.read"]!({}, { signal }))["claude-z"], { input: 4, output: 15 }, "a cleared field goes away");
-	await ops["accounts.rates.save"]!({ model: "claude-z", input: null }, { signal });
-	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {}, "clearing a half drops the model");
-	await assert.rejects(ops["accounts.rates.save"]!({ model: "claude-w", input: -1, output: 2 }, { signal }), /number of 0 or more/, "a bad price is refused, not silently replaced");
-	await assert.rejects(ops["accounts.rates.save"]!({ model: "claude-w", input: "abc", output: 2 }, { signal }), /number of 0 or more/);
-	console.log("ok: prices save whole, replace, and drop");
+	// Prices are pi's models.json: the operation only reads it, models and overrides alike.
+	writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: {
+		anthropic: { models: [{ id: "claude-x", cost: { input: 3, output: 15 } }], modelOverrides: { "claude-x": { cost: { cacheRead: 0.3 } } } },
+	} }));
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), { "claude-x": { input: 3, output: 15, cacheRead: 0.3 } }, "the read folds in an override field");
+	writeFileSync(join(dir, "models.json"), "{ not json");
+	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {}, "a broken file is no prices, not a failure");
+	console.log("ok: prices are read from models.json");
 }

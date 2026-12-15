@@ -16,8 +16,8 @@ var CHANNELS = {
   viewRead: "accounts.view.read",
   viewSave: "accounts.view.save",
   viewReset: "accounts.view.reset",
-  ratesRead: "accounts.rates.read",
-  ratesSave: "accounts.rates.save"
+  ratesRead: "accounts.rates.read"
+  /** Prices are read from pi's models.json; the page no longer writes them. */
 };
 var SIGNIN_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"]);
 var RETIRED = /* @__PURE__ */ new Set(["google-antigravity"]);
@@ -1007,33 +1007,11 @@ function page(html, svg, call, ui, context, state) {
         } }]
       ].map((item) => host.renderButton({ label: item.label, primary: item.primary === true, run: item.run }));
       const priced = Object.keys(state.rates ?? {}).length > 0;
-      const ratesEditor = () => {
-        const models = [.../* @__PURE__ */ new Set([...state.history === void 0 ? [] : [...state.history.hours, ...state.history.week, ...state.history.days].flatMap((bucket) => Object.keys(bucket.models ?? {})), ...Object.keys(state.rates ?? {})])].sort().slice(0, 12);
-        if (models.length === 0) return "";
-        const field2 = (model2, key, placeholder) => html`<input inputmode="decimal" placeholder=${placeholder} value=${state.rates?.[model2]?.[key] === void 0 ? "" : String(state.rates[model2][key])} style="width:52px;padding:3px 5px;font-size:var(--pi-text-xs,12px);background:transparent;color:var(--pi-text);border:1px solid var(--pi-border);border-radius:6px" @change=${(event) => {
-          const text = event.target.value.trim();
-          const value = text === "" ? void 0 : Number(text);
-          if (value !== void 0 && !Number.isFinite(value)) return;
-          const held = { ...state.rates?.[model2] ?? { input: 0, output: 0 } };
-          if (value === void 0) delete held[key];
-          else held[key] = value;
-          void call(CHANNELS.ratesSave, { model: model2, ...held }).then((answer2) => {
-            if (typeof answer2 === "object" && answer2 !== null) state.rates = answer2;
-            redraw();
-          }).catch(() => void 0);
-        }}>`;
-        return html`<div style="display:grid;gap:6px;padding:6px 0;border-top:1px solid var(--pi-border);margin-top:6px">
-					<div style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Prices · USD per 1M tokens, blank uses the built-in card</div>
-					${models.map((model2) => html`<div style="display:grid;grid-template-columns:minmax(84px,1fr) auto auto auto;align-items:center;gap:6px;font-size:var(--pi-text-xs,12px)"><span title=${model2} style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${model2}</span>${field2(model2, "input", "in")}${field2(model2, "output", "out")}${field2(model2, "cacheRead", "cache")}</div>`)}
-				</div>`;
-      };
-      const choice = (options, current2, pick) => (
-        // The chosen one is the highlighted one; pressing it again changes nothing.
-        options.map(([value, label]) => host.renderButton({ label, primary: value === current2, run: () => {
-          pick(value);
-          redraw();
-        } }))
-      );
+      const pricesNote = html`<div style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px);padding:4px 0">Prices come from <span style="font-family:var(--pi-font-mono,monospace)">models.json</span> (cost per model); a model without one uses the built-in card.</div>`;
+      const choice = (options, chosen, pick) => options.map(([value, label]) => host.renderButton({ label, primary: value === chosen, run: () => {
+        pick(value);
+        redraw();
+      } }));
       const viewName = `${state.metric === "cost" ? "Cost" : "Tokens"} \xB7 ${state.view === "heatmap" ? "heat map" : state.view} \xB7 ${state.dimension === "accounts" ? "by account" : state.dimension === "models" ? "by model" : "by provider"}`;
       return html`<div style="display:grid;gap:6px;padding:6px 0 2px">
 					<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
@@ -1058,7 +1036,7 @@ function page(html, svg, call, ui, context, state) {
       })}</div>
 					</div>` : ""}
 				</div>
-				${state.metric !== "cost" ? "" : ratesEditor()}
+				${state.metric !== "cost" ? "" : pricesNote}
 				${renderSpendChart(html, svg, state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days, state.scale, state.dimension, keyLabel, state.view, state.metric, priced ? "own" : "card")}`;
     }
   };

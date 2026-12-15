@@ -60,16 +60,16 @@ One control, two axes: **metric** (Tokens | Cost) × **view** (Bars | Stacked | 
 - Bars: one series selected in the breakdown; Stacked: the breakdown's series; Heatmap: a single-series
   grid (day × hour) with one sequential ramp — the only view that reads well when the question is
   "when", not "how much".
-- Cost appears only when a rate is declared: the built-in card is a default, and a row can override it.
-  Without any rate the Cost axis says "set a price" and opens the rates editor instead of drawing a
-  guess. (Today cost comes from the card and is shown as if it were money.)
+- Cost is priced from pi's own `models.json` (`cost` per model, `modelOverrides` winning). The page
+  reads it and says where it lives; there is no second price file and no editor. A model without a
+  declared price keeps the card pi recorded, and the caption names which of the two is in play.
 - No table under the chart: the legend is the table, and each legend entry carries its total.
 
-## Rates
+## Prices
 
-Per model, `$ / 1M input`, `$ / 1M output`, `$ / 1M cache read`, with the built-in card as inherited
-default. Inline, three small fields, one row per model, "inherited" shown as the placeholder. Cost is
-derived, never stored on the activity log, so changing a rate re-prices history.
+Owner decision (2026-12-15): prices belong in pi's configuration, not on the page — `models.json`
+already carries `cost` per model, with `modelOverrides` for a built-in. So the page only reads them:
+one line naming the file, no editor. Cost stays derived (re-priced per read), never billed.
 
 ## Multi-machine
 

@@ -1,7 +1,6 @@
 // web/server-plugin.ts
 import { readFileSync as readFileSync2, statSync } from "node:fs";
 import { open } from "node:fs/promises";
-import { homedir as homedir2 } from "node:os";
 import { pathToFileURL } from "node:url";
 
 // web/accountsList.ts
@@ -16,27 +15,13 @@ function windowLabel(id, windowSeconds) {
   return id.replace(/_/g, " ");
 }
 
-// src/rates.ts
-import { readFileSync, writeFileSync } from "node:fs";
+// src/model-costs.ts
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 var agentDirFrom = (env = process.env) => env["PI_CODING_AGENT_DIR"] ?? join(homedir(), ".pi", "agent");
-var ratesPath = (dir = agentDirFrom()) => join(dir, "pi-multi-account-rates.json");
-function readRates(dir = agentDirFrom()) {
-  try {
-    const parsed = JSON.parse(readFileSync(ratesPath(dir), "utf8"));
-    if (typeof parsed !== "object" || parsed === null) return {};
-    const out = {};
-    for (const [model, value] of Object.entries(parsed)) {
-      const rate = rateOf(value);
-      if (rate !== void 0) out[model] = rate;
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-function rateOf(value) {
+var modelsConfigPath = (dir = agentDirFrom()) => join(dir, "models.json");
+var priceOf = (value) => {
   if (typeof value !== "object" || value === null) return void 0;
   const number = (key) => {
     const held = Reflect.get(value, key);
@@ -46,16 +31,44 @@ function rateOf(value) {
   const output = number("output");
   if (input === void 0 || output === void 0) return void 0;
   const cacheRead = number("cacheRead");
-  return { input, output, ...cacheRead === void 0 ? {} : { cacheRead } };
+  const cacheWrite = number("cacheWrite");
+  return { input, output, ...cacheRead === void 0 ? {} : { cacheRead }, ...cacheWrite === void 0 ? {} : { cacheWrite } };
+};
+function pricesFromModels(dir = agentDirFrom()) {
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync(modelsConfigPath(dir), "utf8"));
+  } catch {
+    return {};
+  }
+  if (typeof parsed !== "object" || parsed === null) return {};
+  const out = {};
+  const providers = Reflect.get(parsed, "providers");
+  if (typeof providers !== "object" || providers === null) return out;
+  for (const provider of Object.values(providers)) {
+    if (typeof provider !== "object" || provider === null) continue;
+    const models = Reflect.get(provider, "models");
+    for (const model of Array.isArray(models) ? models : []) {
+      if (typeof model !== "object" || model === null) continue;
+      const id = Reflect.get(model, "id");
+      const price = priceOf(Reflect.get(model, "cost"));
+      if (typeof id === "string" && price !== void 0) out[id] = price;
+    }
+    const overrides = Reflect.get(provider, "modelOverrides");
+    if (typeof overrides !== "object" || overrides === null) continue;
+    for (const [id, entry] of Object.entries(overrides)) {
+      if (typeof entry !== "object" || entry === null) continue;
+      const base = out[id];
+      const price = priceOf({ ...base ?? {}, ...Reflect.get(entry, "cost") });
+      if (price !== void 0) out[id] = price;
+    }
+  }
+  return out;
 }
-function writeRates(rates, dir = agentDirFrom()) {
-  writeFileSync(ratesPath(dir), `${JSON.stringify(rates, null, "	")}
-`, "utf8");
-}
-function declaredCost(rate, tokens) {
-  if (rate === void 0) return void 0;
-  const perMillion = (count, usd) => count / 1e6 * usd;
-  return perMillion(tokens.input + tokens.cacheWrite, rate.input) + perMillion(tokens.output, rate.output) + perMillion(tokens.cacheRead, rate.cacheRead ?? rate.input);
+function declaredCost(price, tokens) {
+  if (price === void 0) return void 0;
+  const perMillion = (count, usd) => usd === void 0 ? 0 : count / 1e6 * usd;
+  return perMillion(tokens.input, price.input) + perMillion(tokens.cacheWrite, price.cacheWrite ?? price.input) + perMillion(tokens.output, price.output) + perMillion(tokens.cacheRead, price.cacheRead ?? price.input);
 }
 
 // web/history.ts
@@ -166,7 +179,7 @@ function quotaOf(text, now) {
   return quota;
 }
 function historyOf(texts, now) {
-  const rates = readRates();
+  const rates = pricesFromModels();
   const turns = turnsOf(texts.activity, texts.gateway, rates);
   const end = (Math.floor(now / HOUR) + 1) * HOUR;
   return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), week: buckets(turns, end, 7 * 24, HOUR), quota: quotaOf(texts.quota, now) };
@@ -294,9 +307,7 @@ async function list(run, agentDir, signal) {
   return { families, routing: routingOf(agentDir, states.get("anthropic")), at: now };
 }
 function agentDirOf(env) {
-  if (env["PI_CODING_AGENT_DIR"]) return env["PI_CODING_AGENT_DIR"];
-  if (env["PI_WEB_AGENT_DIR"]) return env["PI_WEB_AGENT_DIR"];
-  return join2(homedir2(), ".pi", "agent");
+  return env["PI_WEB_AGENT_DIR"] ?? agentDirFrom(env);
 }
 function cliPath(context) {
   return join2(context.packageRoot, "bin", "pi-multi-account.mjs");
@@ -391,38 +402,8 @@ ${await tail(join2(agentDir, file))}`;
       await storage?.remove("view");
       return null;
     },
-    // Declared prices, per model. The page re-prices from them; nothing bills on them.
-    "accounts.rates.read": async () => readRates(agentDir),
-    "accounts.rates.save": async (input) => {
-      const model = stringField(input, "model");
-      if (model === void 0) throw new Error("a model is needed");
-      const field = (key) => {
-        if (!(key in input)) return void 0;
-        const value = Reflect.get(input, key);
-        if (value === null) return null;
-        const parsed = typeof value === "number" ? value : Number(value);
-        if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`the ${key} price must be a number of 0 or more`);
-        return parsed;
-      };
-      const rates = readRates(agentDir);
-      const stored = rates[model];
-      const pick = (key) => {
-        const sent = field(key);
-        if (sent === null) return void 0;
-        return sent ?? stored?.[key];
-      };
-      const anySent = ["input", "output", "cacheRead"].some((key) => key in input);
-      const input$ = pick("input");
-      const output = pick("output");
-      const cacheRead = pick("cacheRead");
-      if (!anySent) delete rates[model];
-      else if (input$ === void 0 || output === void 0) {
-        if (stored !== void 0) delete rates[model];
-        else throw new Error("both the input and the output rate are needed");
-      } else rates[model] = { input: input$, output, ...cacheRead === void 0 ? {} : { cacheRead } };
-      writeRates(rates, agentDir);
-      return rates;
-    },
+    // Declared prices come from pi's own models.json, so the page only reads them.
+    "accounts.rates.read": async () => pricesFromModels(agentDir),
     "accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
     "accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
     // Every subscription at once (no provider), one provider's, or one account's.

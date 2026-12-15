@@ -28,7 +28,8 @@ export const CHANNELS = {
 	viewSave: "accounts.view.save",
 	viewReset: "accounts.view.reset",
 	ratesRead: "accounts.rates.read",
-	ratesSave: "accounts.rates.save",
+	/** Prices are read from pi's models.json; the page no longer writes them. */
+
 } as const;
 
 /** Providers the page can sign in to; Radius needs a session's model registry, so `/accounts` only. */

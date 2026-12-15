@@ -159,7 +159,7 @@ interface PageState {
 	/** The view the user saved, as `view|metric|scale|dimension` (the order it is read back in). */
 	saved: string | undefined;
 	/** Declared prices per model, as the editor holds them; undefined when not read yet. */
-	rates: Record<string, { input: number; output: number; cacheRead?: number }> | undefined;
+	rates: Record<string, { input: number; output: number; cacheRead?: number; cacheWrite?: number }> | undefined;
 	/** The sign-in being set up or running; one at a time. */
 	login?: LoginState;
 	notes: Map<string, string>;
@@ -461,33 +461,12 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 				...(state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => { void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => { state.saved = current; redraw(); }).catch(() => undefined); } }]),
 				...(state.saved === undefined ? [] : [{ label: "Reset", run: () => { void call(CHANNELS.viewReset).then(() => { state.saved = undefined; redraw(); }).catch(() => undefined); } }]),
 			].map((item) => host.renderButton({ label: item.label, primary: item.primary === true, run: item.run }));
-			// Prices are edited where the missing money is felt: in the cost view. One row per model the
-			// chart has seen, three small fields, blank means "no declared rate" (the card is used).
-			// Any declared price for a model on this page means the figures below are the reader's own.
+			// Prices are pi's own (`models.json`, cost per model): the page states where they live.
 			const priced = Object.keys(state.rates ?? {}).length > 0;
-			const ratesEditor = () => {
-				const models = [...new Set([...(state.history === undefined ? [] : [...state.history.hours, ...state.history.week, ...state.history.days].flatMap((bucket) => Object.keys(bucket.models ?? {}))), ...Object.keys(state.rates ?? {})])].sort().slice(0, 12);
-				if (models.length === 0) return "";
-				const field = (model: string, key: "input" | "output" | "cacheRead", placeholder: string) =>
-					html`<input inputmode="decimal" placeholder=${placeholder} value=${state.rates?.[model]?.[key] === undefined ? "" : String(state.rates[model]![key])} style="width:52px;padding:3px 5px;font-size:var(--pi-text-xs,12px);background:transparent;color:var(--pi-text);border:1px solid var(--pi-border);border-radius:6px" @change=${(event: Event) => {
-						const text = (event.target as HTMLInputElement).value.trim();
-						const value = text === "" ? undefined : Number(text);
-						if (value !== undefined && !Number.isFinite(value)) return;
-						const held = { ...(state.rates?.[model] ?? { input: 0, output: 0 }) };
-						if (value === undefined) delete (held as Record<string, number | undefined>)[key];
-						else (held as Record<string, number | undefined>)[key] = value;
-						void call(CHANNELS.ratesSave, { model, ...held }).then((answer) => { if (typeof answer === "object" && answer !== null) state.rates = answer as PageState["rates"]; redraw(); }).catch(() => undefined);
-					}}>`;
-				return html`<div style="display:grid;gap:6px;padding:6px 0;border-top:1px solid var(--pi-border);margin-top:6px">
-					<div style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Prices · USD per 1M tokens, blank uses the built-in card</div>
-					${models.map((model) => html`<div style="display:grid;grid-template-columns:minmax(84px,1fr) auto auto auto;align-items:center;gap:6px;font-size:var(--pi-text-xs,12px)"><span title=${model} style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${model}</span>${field(model, "input", "in")}${field(model, "output", "out")}${field(model, "cacheRead", "cache")}</div>`)}
-				</div>`;
-			};
-			const choice = <T extends string>(options: readonly [T, string][], current: T, pick: (value: T) => void) =>
-				// The chosen one is the highlighted one; pressing it again changes nothing.
-				options.map(([value, label]) => host.renderButton({ label, primary: value === current, run: () => { pick(value); redraw(); } }));
-			// One line: the window, then one control that names the current view. The three groups live
-			// behind it, so eleven buttons do not stare back from a phone.
+			const pricesNote = html`<div style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px);padding:4px 0">Prices come from <span style="font-family:var(--pi-font-mono,monospace)">models.json</span> (cost per model); a model without one uses the built-in card.</div>`;
+			const choice = <T extends string>(options: readonly [T, string][], chosen: T, pick: (value: T) => void) =>
+				options.map(([value, label]) => host.renderButton({ label, primary: value === chosen, run: () => { pick(value); redraw(); } }));
+			// One line: the window, then one control that names the current view.
 			const viewName = `${state.metric === "cost" ? "Cost" : "Tokens"} · ${state.view === "heatmap" ? "heat map" : state.view} · ${state.dimension === "accounts" ? "by account" : state.dimension === "models" ? "by model" : "by provider"}`;
 			return html`<div style="display:grid;gap:6px;padding:6px 0 2px">
 					<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
@@ -501,7 +480,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 						<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]] as const, state.dimension, (value) => { state.dimension = value; })}</div>
 					</div>` : ""}
 				</div>
-				${state.metric !== "cost" ? "" : ratesEditor()}
+				${state.metric !== "cost" ? "" : pricesNote}
 				${renderSpendChart(html, svg, (state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days), state.scale, state.dimension, keyLabel, state.view, state.metric, priced ? "own" : "card")}`;
 		},
 	};

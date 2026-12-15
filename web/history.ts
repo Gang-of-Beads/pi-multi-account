@@ -1,5 +1,5 @@
 import { windowLabel } from "./accountsList.js";
-import { declaredCost, readRates, type Rate } from "../src/rates.ts";
+import { declaredCost, pricesFromModels, type ModelPrice } from "../src/model-costs.ts";
 
 /**
  * The Accounts page's history, built on the server from three append-only logs in the agent dir:
@@ -78,7 +78,7 @@ interface Turn {
 }
 
 /** Session turns and gateway requests as one list of spends. */
-export function turnsOf(activity: string, gateway: string, rates: Record<string, Rate> = {}): Turn[] {
+export function turnsOf(activity: string, gateway: string, rates: Record<string, ModelPrice> = {}): Turn[] {
 	const turns: Turn[] = [];
 	for (const line of parseLines(activity)) {
 		const provider = str(get(line, "provider"));
@@ -181,7 +181,7 @@ export function quotaOf(text: string, now: number): History["quota"] {
 }
 
 export function historyOf(texts: { activity: string; gateway: string; quota: string }, now: number): History {
-	const rates = readRates();
+	const rates = pricesFromModels();
 	const turns = turnsOf(texts.activity, texts.gateway, rates);
 	// Buckets end at the next hour boundary, so the current hour is the last bar and fills as it goes.
 	const end = (Math.floor(now / HOUR) + 1) * HOUR;

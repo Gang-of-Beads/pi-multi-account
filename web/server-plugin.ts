@@ -4,7 +4,7 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { historyOf } from "./history.js";
-import { readRates, writeRates } from "../src/rates.ts";
+import { agentDirFrom, pricesFromModels } from "../src/model-costs.ts";
 import { join } from "node:path";
 
 /**
@@ -185,9 +185,9 @@ async function list(run: CliRunner, agentDir: string, signal: AbortSignal): Prom
  * directory is only a fallback because a host may run PI WEB without any profile.
  */
 export function agentDirOf(env: Record<string, string | undefined>): string {
-	if (env["PI_CODING_AGENT_DIR"]) return env["PI_CODING_AGENT_DIR"];
-	if (env["PI_WEB_AGENT_DIR"]) return env["PI_WEB_AGENT_DIR"];
-	return join(homedir(), ".pi", "agent");
+	// PI WEB's own override first, then pi's data directory rule (`agentDirFrom`, shared with the
+	// price reader so both answer the same place).
+	return env["PI_WEB_AGENT_DIR"] ?? agentDirFrom(env);
 }
 
 /** The CLI path of this package, beside the server module that asks for it. */
@@ -305,42 +305,8 @@ export function operationsFor(
 			await storage?.remove("view");
 			return null;
 		},
-		// Declared prices, per model. The page re-prices from them; nothing bills on them.
-		"accounts.rates.read": async (): Promise<JsonValue> => readRates(agentDir) as unknown as JsonValue,
-		"accounts.rates.save": async (input): Promise<JsonValue> => {
-			const model = stringField(input, "model");
-			if (model === undefined) throw new Error("a model is needed");
-			/** A key absent from the payload keeps its stored value; `null` clears it; anything else is a rate. */
-			const field = (key: string): number | null | undefined => {
-				if (!(key in (input as object))) return undefined;
-				const value = Reflect.get(input as object, key);
-				if (value === null) return null;
-				const parsed = typeof value === "number" ? value : Number(value);
-				if (!Number.isFinite(parsed) || parsed < 0) throw new Error(`the ${key} price must be a number of 0 or more`);
-				return parsed;
-			};
-			const rates = readRates(agentDir);
-			const stored = rates[model];
-			const pick = (key: "input" | "output" | "cacheRead"): number | undefined => {
-				const sent = field(key);
-				if (sent === null) return undefined;
-				return sent ?? stored?.[key];
-			};
-			// No rate key at all is the editor saying "nothing declared here any more".
-			const anySent = (["input", "output", "cacheRead"] as const).some((key) => key in (input as object));
-			const input$ = pick("input");
-			const output = pick("output");
-			const cacheRead = pick("cacheRead");
-			// A price needs both halves. On an existing model a cleared half drops the whole declaration;
-			// on a new one it is an error, because nothing says what the other half would be.
-			if (!anySent) delete rates[model];
-			else if (input$ === undefined || output === undefined) {
-				if (stored !== undefined) delete rates[model];
-				else throw new Error("both the input and the output rate are needed");
-			} else rates[model] = { input: input$, output, ...(cacheRead === undefined ? {} : { cacheRead }) };
-			writeRates(rates, agentDir);
-			return rates as unknown as JsonValue;
-		},
+		// Declared prices come from pi's own models.json, so the page only reads them.
+		"accounts.rates.read": async (): Promise<JsonValue> => pricesFromModels(agentDir) as unknown as JsonValue,
 		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
 		"accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
 		// Every subscription at once (no provider), one provider's, or one account's.
