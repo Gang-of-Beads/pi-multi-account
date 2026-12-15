@@ -444,14 +444,16 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	await settled();
 	const text = page.render();
 	assert.deepEqual(page.ops.map(([operation]) => operation).filter((operation) => operation !== "accounts.revision" && operation !== "accounts.view.read" && operation !== "accounts.rates.read").slice(0, 3).sort(), ["accounts.history", "accounts.list", "accounts.usage"]);
-	assert.deepEqual(page.ops.find(([operation]) => operation === "accounts.usage")![1], {}, "one call for every account");
+	// The page asks account by account so the server can reuse a fresh answer and honour one account's
+	// 429 wait; the set of accounts asked is still every subscribed row.
+	assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").map(([, input]) => input), [{ provider: "anthropic", name: "w" }, { provider: "anthropic", name: "x" }], "one call per account");
 	assert.match(text, /anthropic\/\* 2 accounts, fails over w → x/);
 	assert.match(text, /Usage · 24 h/, "the overview line is there once the history is read");
 	assert.match(text, /w \(active\) ready 1st in fallback · 7d 75% left/);
 	assert.match(text, /x ready 2nd in fallback · not reported/, "an account the answer skipped says so");
 	page.press("Refresh usage");
 	await settled();
-	assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], {}, "one refresh reads every account");
+	assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], { provider: "anthropic", name: "x" }, "a refresh walks every account of the provider");
 	page.dispose();
 	console.log("ok: allowances are read once for all, then per provider on Refresh usage");
 }
@@ -522,7 +524,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 		let revision = "1";
 		const page = harness(async (operation) => {
 			if (operation === "accounts.revision") return { at: revision };
-			if (operation === "accounts.list") return { families: [] };
+			if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }] };
 			if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
 			return [];
 		});
@@ -543,7 +545,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 		const histories = count("accounts.history");
 		const usages = count("accounts.usage");
 		mock.timers.tick(2000 * 27);
-		await settled();
+		for (let round = 0; round < 6; round += 1) await settled();
 		// The minute tick re-reads the charts, and the 45 s tick asks for allowances (which re-reads the
 		// charts too, since the read leaves a quota sample).
 		assert.ok(count("accounts.history") > histories, "the charts re-read on the minute");
@@ -692,7 +694,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 		assert.match(done, /Signed in\. fresh is saved; open its row to use it/);
 		const ops = page.ops.map(([operation]) => operation);
 		assert.ok(ops.lastIndexOf("accounts.list") > ops.indexOf("accounts.login.answer"), "the list is read again after the sign-in");
-		assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], { provider: "anthropic" }, "and that provider's usage");
+		assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], { provider: "anthropic", name: "w" }, "and that provider's account");
 		const answers = page.ops.filter(([operation]) => operation === "accounts.login.answer").map(([, input]) => (input as { text: string }).text);
 		assert.deepEqual(answers, ["copy_code", "abc#def"]);
 		const states = page.ops.filter(([operation]) => operation === "accounts.login.state").length;
@@ -848,4 +850,97 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	page.render();
 	assert.equal(page.labels().includes("Save view"), true, "changing anything offers the save again");
 	console.log("ok: a loaded view is the saved one, and changing it offers a save");
+}
+
+// The page paints the last answer from the browser first, says when it was read, and replaces it.
+{
+	const snap = { at: Date.now() - 90_000, families: [{ provider: "xai", label: "xAI", accounts: [{ name: "old", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] }, usage: [["xai/old", { kind: "read", windows: [] }]] };
+	const store = new Map<string, string>([["pma.accounts.snapshot", JSON.stringify(snap)]]);
+	(globalThis as { localStorage?: unknown }).localStorage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } };
+	const page = harness(async (operation) => {
+		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "new", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] } };
+		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
+		return undefined;
+	});
+	const first = page.render();
+	assert.match(first, /old/, "the cached account is on screen before any read answers");
+	assert.match(first, /Showing the last read/, "and the page says where it came from");
+	await settled();
+	page.render();
+	const fresh = page.render();
+	assert.match(fresh, /new/, "the real read replaces it");
+	assert.doesNotMatch(fresh, /Showing the last read/, "and the marker goes away");
+	assert.match(store.get("pma.accounts.snapshot") ?? "", /"new"/, "the new answer is cached for the next open");
+	delete (globalThis as { localStorage?: unknown }).localStorage;
+	console.log("ok: the page paints the cached answer first, then the fresh one");
+}
+
+// A snapshot on screen does not swallow the fresh answer: the allowance is asked again, and its error survives the redraw.
+{
+	const snap = { at: Date.now() - 60_000, families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "work", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] }, usage: [["anthropic/work", { kind: "loading" }]] };
+	const store = new Map<string, string>([["pma.accounts.snapshot", JSON.stringify(snap)]]);
+	(globalThis as { localStorage?: unknown }).localStorage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } };
+	const page = harness(async (operation) => {
+		if (operation === "accounts.list") return { families: snap.families, routing: snap.routing };
+		if (operation === "accounts.usage") throw new Error("HTTP 401");
+		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
+		return undefined;
+	});
+	page.render();
+	await settled();
+	assert.match(page.render(), /HTTP 401/, "the cached allowance is read again, and its failure is not overwritten by the cache");
+	delete (globalThis as { localStorage?: unknown }).localStorage;
+	console.log("ok: a cached open re-reads the allowance and keeps its error");
+}
+
+// A restored page asks its allowance again, and a slower second tab cannot clobber a newer snapshot.
+{
+	const older = { at: Date.now() - 5 * 60_000, origin: "http://x", families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "old", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] }, usage: [] };
+	const store = new Map<string, string>([["pma.accounts.snapshot", JSON.stringify(older)]]);
+	(globalThis as { localStorage?: unknown }).localStorage = { getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); }, removeItem: (key: string) => { store.delete(key); } };
+	const usage: string[] = [];
+	const page = harness(async (operation) => {
+		if (operation === "accounts.view.read") return {};
+		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "new", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] } };
+		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
+		if (operation === "accounts.usage") {
+			usage.push("asked");
+			// Another tab writes a newer snapshot while this one is mid-read.
+			store.set("pma.accounts.snapshot", JSON.stringify({ ...older, at: Date.now() + 60_000, families: [{ provider: "xai", label: "xAI", accounts: [{ name: "other-tab", kind: "oauth", state: "ok" }] }] }));
+			return [{ provider: "anthropic", account: "new", windows: [{ id: "seven_day", usedPercent: 5 }] }];
+		}
+		return undefined;
+	});
+	page.render();
+	for (let round = 0; round < 6; round += 1) await settled();
+	assert.ok(usage.length > 0, "the restored page re-reads the allowance instead of trusting the cache");
+	assert.match(store.get("pma.accounts.snapshot") ?? "", /other-tab/, "the newer snapshot survives this tab's write");
+	delete (globalThis as { localStorage?: unknown }).localStorage;
+	console.log("ok: a cached open re-reads the allowance and keeps its error");
+}
+
+// A second read does not turn rows with an answer back into spinners.
+{
+	const releases: (() => void)[] = [];
+	const page = harness(async (operation) => {
+		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] } };
+		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
+		if (operation === "accounts.usage") return new Promise((resolve) => { releases.push(() => { resolve([{ provider: "anthropic", account: "w", windows: [{ id: "seven_day", usedPercent: 9 }] }]); }); });
+		return undefined;
+	});
+	page.render();
+	await settled();
+	await settled();
+	// First answer lands, then a refresh is asked and left hanging.
+	releases[0]!();
+	await settled();
+	const held = page.render();
+	assert.match(held, /91% left/, "the first answer is on the row");
+	page.press("Refresh usage");
+	await settled();
+	assert.doesNotMatch(page.render(), /reading usage/, "a refresh keeps the known value instead of a spinner");
+	assert.match(page.render(), /91% left/, "and the value is still the last one");
+	releases[1]?.();
+	page.dispose();
+	console.log("ok: a refresh does not blank rows that already have an answer");
 }

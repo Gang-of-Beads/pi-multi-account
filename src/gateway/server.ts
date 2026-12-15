@@ -158,7 +158,7 @@ const routeRestartSeconds = (): number => {
 	return Number.isFinite(v) && v >= 0 ? v : 180;
 };
 export const restingTargets = resting;
-function retryAfterSeconds(value: unknown, message = ""): number | undefined {
+export function retryAfterSeconds(value: unknown, message = ""): number | undefined {
 	const n = typeof value === "string" ? Number(value) || Math.ceil((Date.parse(value) - Date.now()) / 1000) : typeof value === "number" ? value : NaN;
 	if (Number.isFinite(n) && n > 0) return n;
 	const m = /try again in ~?\s*(\d+(?:\.\d+)?)\s*(s|sec|second|m|min|minute|h|hour)/i.exec(message);

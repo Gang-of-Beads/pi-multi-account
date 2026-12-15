@@ -170,6 +170,10 @@ interface PageState {
 	failed: boolean;
 	/** The store fingerprint the page last saw, and the tick that watches for a change elsewhere. */
 	seen: string;
+	/** When the cache on screen was read, so the words can say "showing 14:03" instead of a blank page. */
+	cachedAt?: number;
+	/** The snapshot is restored once per activation, before the first paint. */
+	restored?: boolean;
 	ticking?: ReturnType<typeof setInterval>;
 }
 
@@ -204,19 +208,31 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	};
 	/** Read the allowance of every subscription account, or of one provider's; the rows say "reading" meanwhile. */
 	const readUsage = async (provider?: string): Promise<void> => {
-		const targets = state.families
+		const wanted = state.families
 			.filter((family) => provider === undefined || family.provider === provider)
-			.flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => `${family.provider}/${account.name}`));
-		for (const key of targets) state.usage.set(key, { kind: "loading" });
+			.flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => ({ provider: family.provider, name: account.name, key: `${family.provider}/${account.name}` })));
+		// Only rows without an answer blink: on a slow read the four already-known ones keep their
+		// values instead of turning into spinners every tick.
+		for (const target of wanted) if (state.usage.get(target.key) === undefined) state.usage.set(target.key, { kind: "loading" });
 		redraw();
 		try {
-			const views = usageViews(await call(CHANNELS.usage, provider === undefined ? {} : { provider }));
-			// The read just left a quota sample; the charts take it in.
+			// One account per call: the server can then reuse a fresh answer and honour that account's
+			// 429 wait, which a whole-provider read would walk straight past.
+			for (const target of wanted) {
+				try {
+					const views = usageViews(await call(CHANNELS.usage, { provider: target.provider, name: target.name }));
+					state.usage.set(target.key, views.get(target.key) ?? { kind: "failed", error: "not reported" });
+				} catch (error) {
+					state.usage.set(target.key, { kind: "failed", error: error instanceof Error ? error.message.slice(0, 120) : "could not be read" });
+				}
+				redraw();
+			}
+			// The read just left quota samples; the charts take them in.
 			void readHistory();
-			for (const key of targets) state.usage.set(key, views.get(key) ?? { kind: "failed", error: "not reported" });
+			saveSnapshot();
 		} catch (error) {
 			const message = error instanceof Error ? error.message.slice(0, 120) : "could not be read";
-			for (const key of targets) state.usage.set(key, { kind: "failed", error: message });
+			for (const target of wanted) state.usage.set(target.key, { kind: "failed", error: message });
 		}
 		redraw();
 	};
@@ -238,19 +254,79 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		const family = state.families.find((candidate) => candidate.provider === provider);
 		return `${family?.label ?? provider ?? key}${account === undefined ? "" : ` · ${account}`}`;
 	};
+	/**
+	 * The last read, in the browser.
+	 *
+	 * A phone on a tailnet takes a second or two to list accounts; showing the previous answer at once
+	 * and replacing it when the new one lands is the difference between a page and a blank screen. It is
+	 * a hint, not truth: the words say when it was read, and a real read always follows.
+	 */
+	const SNAPSHOT_KEY = "pma.accounts.snapshot";
+	const SNAPSHOT_MAX_AGE_MS = 12 * 3_600_000;
+	// Two hosts behind one origin must not swap lists.
+	const SNAPSHOT_ORIGIN = globalThis.location?.origin ?? "";
+
+	const restoreSnapshot = (): void => {
+		if (state.restored === true) return;
+		state.restored = true;
+		try {
+			const held = globalThis.localStorage?.getItem(SNAPSHOT_KEY);
+			if (held === null || held === undefined) return;
+			const parsed = JSON.parse(held) as { at?: number; origin?: string; families?: unknown; routing?: unknown; usage?: unknown };
+			if (parsed.origin !== undefined && parsed.origin !== SNAPSHOT_ORIGIN) return;
+			if (typeof parsed.at !== "number" || Date.now() - parsed.at > SNAPSHOT_MAX_AGE_MS) return;
+			// Families are stored as the answer's own `families` array, inside the same wrapper the reader takes.
+			const families = familiesOf({ families: parsed.families });
+			if (families.length === 0) return;
+			state.families = families;
+			state.routing = routingOf(parsed.routing);
+			// A half-written entry must not reach the model: keep only the shapes it reads.
+			if (Array.isArray(parsed.usage)) {
+				const kept = parsed.usage.filter((entry): entry is [string, UsageView] =>
+					Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "object" && entry[1] !== null && "kind" in entry[1]);
+				state.usage = new Map(kept.map(([key, view]) => [key, view.kind === "read" ? { ...view, windows: Array.isArray(view.windows) ? view.windows : [] } : view]));
+			}
+			state.cachedAt = parsed.at;
+		} catch {
+			// A cache that cannot be read is not a page failure; one that parses to nothing is dropped.
+			try { globalThis.localStorage?.removeItem(SNAPSHOT_KEY); } catch { /* same */ }
+		}
+	};
+
+	const saveSnapshot = (): void => {
+		try {
+			// Before any list lands there is no `at`: fall back to the snapshot's own time, or a refresh
+			// pressed early would stamp 0 and the next open would throw the entry away.
+			const at = state.at || state.cachedAt || 0;
+			if (at === 0) return;
+			// A tab still showing an older snapshot must not clobber a newer one from another tab.
+			const held = globalThis.localStorage?.getItem(SNAPSHOT_KEY);
+			if (held !== null && held !== undefined) {
+				const stored = JSON.parse(held) as { at?: number };
+				if (typeof stored.at === "number" && stored.at > at) return;
+			}
+			globalThis.localStorage?.setItem(SNAPSHOT_KEY, JSON.stringify({ at, origin: SNAPSHOT_ORIGIN, families: state.families, routing: state.routing, usage: [...state.usage] }));
+		} catch {
+			// Storage full or denied: the page works without it.
+		}
+	};
+
 	const read = async (): Promise<void> => {
 		try {
 			const answer = await call(CHANNELS.list);
 			state.families = familiesOf(answer);
 			state.routing = routingOf(answer);
 			// The allowance is network work: once per page, after the accounts it belongs to are known.
-			if (!state.usageStarted) {
+			// A restored page counts as not-yet-read: cached shares are minutes old by definition.
+			if (!state.usageStarted || state.cachedAt !== undefined) {
 				state.usageStarted = true;
 				void readUsage();
 				void readHistory();
 			}
 			state.at = Date.now();
+			state.cachedAt = undefined;
 			state.failed = false;
+			saveSnapshot();
 		} catch (error) {
 			state.notes.set("page", error instanceof Error ? error.message : "the account list could not be read");
 			state.failed = true;
@@ -530,6 +606,8 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		state.saved = held.join("|");
 		redraw();
 	}).catch(() => undefined);
+	// The cached answer is laid down before the first paint; the real read replaces it.
+	restoreSnapshot();
 	// The very first render starts the read; afterwards the store watch, a press or Try again does.
 	// shortcut: no timer retry, the reader presses Try again; upgrade if failures turn out transient-common
 	if (state.at === 0 && !state.reading && !state.failed) {
@@ -537,7 +615,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		void read().then(redraw);
 	}
 	const pageNote = state.notes.get("page");
-	const model = accountsListModel(state.families, Date.now(), controls, { reading: state.reading, failed: state.failed }, state.routing);
+	const model = accountsListModel(state.families, Date.now(), controls, { reading: state.reading, failed: state.failed, cachedAt: state.cachedAt }, state.routing);
 	return html`${pageNote === undefined ? "" : html`<p>${pageNote}</p>`}${state.failed ? html`<button type="button" @click=${(): void => { state.notes.delete("page"); state.failed = false; state.reading = true; redraw(); void read().then(redraw); }}>Try again</button>` : ""}${ui.renderList(model)}`;
 }
 
@@ -546,7 +624,7 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: undefined, rates: undefined, notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
+		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: undefined, rates: undefined, notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "", cachedAt: undefined, restored: false };
 		return {
 			// A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
 			dispose: (): void => {

@@ -308,12 +308,20 @@ export function operationsFor(
 		// Declared prices come from pi's own models.json, so the page only reads them.
 		"accounts.rates.read": async (): Promise<JsonValue> => pricesFromModels(agentDir) as unknown as JsonValue,
 		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
-		"accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
+		"accounts.remove": async (input, { signal }): Promise<JsonValue> => {
+			const provider = providerOf(input);
+			const name = nameOf(input);
+			const answer = await write((value) => ["account", "remove", providerOf(value), nameOf(value)])(input, { signal });
+			const key = usageKey(agentDir, provider, name);
+			usageCache.delete(key);
+			usageRetryAfter.delete(key);
+			return answer;
+		},
 		// Every subscription at once (no provider), one provider's, or one account's.
 		"accounts.usage": async (input, { signal }): Promise<JsonValue> => {
 			const provider = stringField(input, "provider") === undefined ? undefined : providerOf(input);
 			const name = provider === undefined || stringField(input, "name") === undefined ? undefined : nameOf(input);
-			const answer = await readUsage(run, provider, name, signal);
+			const answer = await readUsage(run, agentDir, provider, name, signal);
 			// Nothing to ask is an empty answer, not a failure: a key-only provider has no allowance.
 			if (answer === undefined) return [];
 			// Every entry failed and none carried data: a real failure, said as one. A single failed
@@ -363,7 +371,8 @@ const usageRetryAfter = new Map<string, number>();
 /** One read at a time across the process: a burst, not a press, is what trips the 429. */
 let usageQueue: Promise<unknown> = Promise.resolve();
 
-const usageKey = (provider: string, account: string): string => `${provider}\u0000${account}`;
+/** Per profile as well as per account: two agent dirs behind one daemon must not share an answer. */
+const usageKey = (agentDir: string, provider: string, account: string): string => `${agentDir}\u0000${provider}\u0000${account}`;
 
 /** Tests: forget cached answers, which a real daemon keeps for its lifetime. */
 export function resetUsageCacheForTesting(): void {
@@ -377,25 +386,31 @@ export function resetUsageCacheForTesting(): void {
  * An account inside its retry window answers from cache (or says how long to wait), so pressing
  * Refresh repeatedly costs at most one request per account per minute.
  */
-async function readUsage(run: CliRunner, provider: string | undefined, name: string | undefined, signal: AbortSignal): Promise<JsonValue | undefined> {
+async function readUsage(run: CliRunner, agentDir: string, provider: string | undefined, name: string | undefined, signal: AbortSignal): Promise<JsonValue | undefined> {
 	const queued = <T>(task: () => Promise<T>): Promise<T> => {
 		const next = usageQueue.then(task, task);
 		usageQueue = next.catch(() => undefined);
 		return next;
 	};
-	if (provider === undefined || name === undefined) return await queued(() => invokeUsage(run, provider, name, signal));
+	if (provider === undefined || name === undefined) return await queued(() => invokeUsage(run, agentDir, provider, name, signal));
 	return await queued(async () => {
-		const key = usageKey(provider, name);
+		const key = usageKey(agentDir, provider, name);
 		const cached = usageCache.get(key);
 		const retryAt = usageRetryAfter.get(key);
 		// The wait is checked first: an entry cached from a failure is fresh, but the honest answer while
 		// the endpoint said "later" is how long, not the same complaint again.
 		if (retryAt !== undefined && Date.now() < retryAt) {
-			if (cached !== undefined && (Reflect.get(cached.value as object, "error") === undefined)) return [cached.value];
-			return [{ provider, account: name, windows: [], error: `HTTP 429, retry in ${String(Math.ceil((retryAt - Date.now()) / 1000))}s` }];
+			const wait = `${String(Math.ceil((retryAt - Date.now()) / 1000))}s`;
+			// Keep what the last answer said (an error or the allowance) and only add how long to wait:
+			// a reader must not be told "rate limited" when the real failure was a 401.
+			if (cached !== undefined) {
+				const previous = cached.value as { error?: string };
+				return [{ ...(cached.value as object), ...(previous.error === undefined ? {} : { error: `${previous.error}, retry in ${wait}` }) }];
+			}
+			return [{ provider, account: name, windows: [], error: `HTTP 429, retry in ${wait}` }];
 		}
 		if (cached !== undefined && Date.now() - cached.at < USAGE_FRESH_MS) return [cached.value];
-		const answer = await invokeUsage(run, provider, name, signal);
+		const answer = await invokeUsage(run, agentDir, provider, name, signal);
 		if (answer === undefined) return undefined;
 		const single = Array.isArray(answer) ? answer[0] : undefined;
 		if (single !== undefined && typeof single === "object" && single !== null) {
@@ -410,7 +425,7 @@ async function readUsage(run: CliRunner, provider: string | undefined, name: str
 }
 
 /** One CLI call; `undefined` when there is nothing to ask. */
-async function invokeUsage(run: CliRunner, provider: string | undefined, name: string | undefined, signal: AbortSignal): Promise<JsonValue | undefined> {
+async function invokeUsage(run: CliRunner, agentDir: string, provider: string | undefined, name: string | undefined, signal: AbortSignal): Promise<JsonValue | undefined> {
 	const { stdout, stderr, code } = await run(["usage", ...(provider === undefined ? [] : [provider]), ...(name === undefined ? [] : [name]), "--json"], signal, USAGE_TIMEOUT_MS);
 	if (code !== 0 && /no OAuth account/.test(stderr)) return undefined;
 	if (code !== 0) {
@@ -433,14 +448,14 @@ export const SAMPLE_EVERY_MS = 15 * 60_000;
 let sampler: ReturnType<typeof setInterval> | undefined;
 
 /** One sampler per process: a re-activation replaces it instead of adding a second. */
-function startQuotaSampler(run: CliRunner): void {
+function startQuotaSampler(run: CliRunner, agentDir: string): void {
 	if (sampler !== undefined) clearInterval(sampler);
 	sampler = setInterval(() => {
 		const controller = new AbortController();
-		// The CLI records each read itself, and renews a token that is within 20 minutes of lapsing:
-		// this daemon is often the only thing running here, so without it an idle account's token
-		// expires and its refresh token dies with it.
-		void run(["usage", "--json"], controller.signal, USAGE_TIMEOUT_MS).catch(() => undefined);
+		// Through the same path as a page read: it honours the cache and the 429 waits, and does not
+		// burst alongside a poll. The CLI renews a token within 20 minutes of lapsing, which is what
+		// keeps an idle account here from losing its refresh token.
+		void readUsage(run, agentDir, undefined, undefined, controller.signal).catch(() => undefined);
 	}, SAMPLE_EVERY_MS);
 	sampler.unref?.();
 }
@@ -450,7 +465,7 @@ const plugin: PiWebServerPlugin = {
 	name: "Account manager",
 	activate: (context) => {
 		const run = runnerFor(context);
-		startQuotaSampler(run);
+		startQuotaSampler(run, agentDirOf(process.env));
 		// Loaded once, on the first sign-in: it is large and most page loads never need it.
 		let loaded: Promise<LoginModule> | undefined;
 		// A failed load (the bundle mid-update) is not kept: the next sign-in tries again.

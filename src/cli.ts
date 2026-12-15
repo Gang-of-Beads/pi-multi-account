@@ -144,12 +144,13 @@ export async function main(argv: string[]): Promise<void> {
 		// One request at a time with a beat between: the endpoint answers a burst with 429, and the
 		// accounts are independent so the extra wall time buys a complete read.
 		const usages: Awaited<ReturnType<typeof readAccountUsage>>[] = [];
-		for (const target of targets) {
+		for (const [index, target] of targets.entries()) {
+			// A beat between accounts, before the next one is asked.
+			if (index > 0) await new Promise((resolve) => setTimeout(resolve, USAGE_GAP_MS));
 			const usage = target.renewal === undefined
 				? await readAccountUsage(target.provider, target.account, target.token)
 				: { provider: target.provider, account: target.account, windows: [], error: target.renewal };
 			usages.push(usage);
-			if (usages.length > 1) await new Promise((resolve) => setTimeout(resolve, USAGE_GAP_MS));
 		}
 		await recordQuotaSamples(dir, usages);
 		if (values.json) process.stdout.write(`${JSON.stringify(usages, null, 2)}\n`);

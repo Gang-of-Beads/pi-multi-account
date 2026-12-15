@@ -1,3 +1,24 @@
+## 1.9.0
+
+The Accounts page stops being a form and becomes a picture of what the machine can do right now.
+
+- **A verdict, then the chains**: the page opens on one sentence about the chains and the fix for it,
+  spend below, accounts under the chains. `anth/*`-style duplicates fold into a count, routes join the
+  same list.
+- **Sign-in from the page**: re-sign-in on a refused account, add a named account, and "Other
+  providers" behind one row. The flow lives in the row it was started from. The daemon runs it, so a
+  phone needs no local callback.
+- **Spend that reads**: stacked, bars and a 7×24 heat map, tokens or cost, one saved view (explicitly
+  saved, reset by hand). Prices are declared in pi's own `models.json` and re-price the figures.
+- **Allowances refresh often without tripping the endpoint**: measured five reads in a burst, then
+  429 with `retry-after`; the server now answers from a 60 s per-account cache, honours that header,
+  serialises reads, and the CLI spaces accounts 1.2 s apart. A page polls every 45 s.
+- **The page paints the last answer first** from the browser, says when it was read, and replaces it
+  when the live one lands; a second tab cannot clobber a newer snapshot.
+- **Issue #16**: a switch reaches every live session's footer, a pinned session says it is pinned and
+  follows the active account when its own is gone, a spent plan window is `out-of-quota`, and a turn
+  that failed on an unused account says so until one succeeds.
+
 ## Unreleased
 
 - **Sign-in works on an install without pi's peer packages.** Reported from the tablet as a red

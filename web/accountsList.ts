@@ -366,6 +366,8 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 export interface ReadState {
 	readonly reading: boolean;
 	readonly failed: boolean;
+	/** When a snapshot from the browser cache is on screen (the read above it is under way). */
+	readonly cachedAt?: number;
 }
 
 /** The page: routing, one group per provider with accounts, pi's own logins, and the rest in a line. */
@@ -505,8 +507,8 @@ export function accountsListModel(
 		read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
 		words: {
 			empty: "No accounts on this machine yet.",
-			reading: "Reading the accounts…",
-			failed: "The accounts could not be read.",
+			reading: readState.cachedAt === undefined ? "Reading the accounts…" : `Showing the last read from ${new Date(readState.cachedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}; reading again…`,
+			failed: readState.cachedAt === undefined ? "The accounts could not be read." : "The last read failed; what an earlier read found is still shown.",
 			stale: "The last read failed; what an earlier read found is still shown.",
 		},
 		groups,

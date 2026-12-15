@@ -405,12 +405,20 @@ ${await tail(join2(agentDir, file))}`;
     // Declared prices come from pi's own models.json, so the page only reads them.
     "accounts.rates.read": async () => pricesFromModels(agentDir),
     "accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
-    "accounts.remove": write((input) => ["account", "remove", providerOf(input), nameOf(input)]),
+    "accounts.remove": async (input, { signal }) => {
+      const provider = providerOf(input);
+      const name = nameOf(input);
+      const answer = await write((value) => ["account", "remove", providerOf(value), nameOf(value)])(input, { signal });
+      const key = usageKey(agentDir, provider, name);
+      usageCache.delete(key);
+      usageRetryAfter.delete(key);
+      return answer;
+    },
     // Every subscription at once (no provider), one provider's, or one account's.
     "accounts.usage": async (input, { signal }) => {
       const provider = stringField(input, "provider") === void 0 ? void 0 : providerOf(input);
       const name = provider === void 0 || stringField(input, "name") === void 0 ? void 0 : nameOf(input);
-      const answer = await readUsage(run, provider, name, signal);
+      const answer = await readUsage(run, agentDir, provider, name, signal);
       if (answer === void 0) return [];
       const entries = Array.isArray(answer) ? answer : [answer];
       const failed = entries.filter((entry) => typeof entry === "object" && entry !== null && Reflect.get(entry, "error") !== void 0 && Reflect.get(entry, "windows")?.length === 0);
@@ -438,28 +446,32 @@ var USAGE_BLIND_BACKOFF_MS = 5 * 6e4;
 var usageCache = /* @__PURE__ */ new Map();
 var usageRetryAfter = /* @__PURE__ */ new Map();
 var usageQueue = Promise.resolve();
-var usageKey = (provider, account) => `${provider}\0${account}`;
+var usageKey = (agentDir, provider, account) => `${agentDir}\0${provider}\0${account}`;
 function resetUsageCacheForTesting() {
   usageCache.clear();
   usageRetryAfter.clear();
 }
-async function readUsage(run, provider, name, signal) {
+async function readUsage(run, agentDir, provider, name, signal) {
   const queued = (task) => {
     const next = usageQueue.then(task, task);
     usageQueue = next.catch(() => void 0);
     return next;
   };
-  if (provider === void 0 || name === void 0) return await queued(() => invokeUsage(run, provider, name, signal));
+  if (provider === void 0 || name === void 0) return await queued(() => invokeUsage(run, agentDir, provider, name, signal));
   return await queued(async () => {
-    const key = usageKey(provider, name);
+    const key = usageKey(agentDir, provider, name);
     const cached = usageCache.get(key);
     const retryAt = usageRetryAfter.get(key);
     if (retryAt !== void 0 && Date.now() < retryAt) {
-      if (cached !== void 0 && Reflect.get(cached.value, "error") === void 0) return [cached.value];
-      return [{ provider, account: name, windows: [], error: `HTTP 429, retry in ${String(Math.ceil((retryAt - Date.now()) / 1e3))}s` }];
+      const wait = `${String(Math.ceil((retryAt - Date.now()) / 1e3))}s`;
+      if (cached !== void 0) {
+        const previous = cached.value;
+        return [{ ...cached.value, ...previous.error === void 0 ? {} : { error: `${previous.error}, retry in ${wait}` } }];
+      }
+      return [{ provider, account: name, windows: [], error: `HTTP 429, retry in ${wait}` }];
     }
     if (cached !== void 0 && Date.now() - cached.at < USAGE_FRESH_MS) return [cached.value];
-    const answer = await invokeUsage(run, provider, name, signal);
+    const answer = await invokeUsage(run, agentDir, provider, name, signal);
     if (answer === void 0) return void 0;
     const single = Array.isArray(answer) ? answer[0] : void 0;
     if (single !== void 0 && typeof single === "object" && single !== null) {
@@ -471,7 +483,7 @@ async function readUsage(run, provider, name, signal) {
     return answer;
   });
 }
-async function invokeUsage(run, provider, name, signal) {
+async function invokeUsage(run, agentDir, provider, name, signal) {
   const { stdout, stderr, code } = await run(["usage", ...provider === void 0 ? [] : [provider], ...name === void 0 ? [] : [name], "--json"], signal, USAGE_TIMEOUT_MS);
   if (code !== 0 && /no OAuth account/.test(stderr)) return void 0;
   if (code !== 0) {
@@ -488,11 +500,11 @@ async function invokeUsage(run, provider, name, signal) {
 }
 var SAMPLE_EVERY_MS = 15 * 6e4;
 var sampler;
-function startQuotaSampler(run) {
+function startQuotaSampler(run, agentDir) {
   if (sampler !== void 0) clearInterval(sampler);
   sampler = setInterval(() => {
     const controller = new AbortController();
-    void run(["usage", "--json"], controller.signal, USAGE_TIMEOUT_MS).catch(() => void 0);
+    void readUsage(run, agentDir, void 0, void 0, controller.signal).catch(() => void 0);
   }, SAMPLE_EVERY_MS);
   sampler.unref?.();
 }
@@ -501,7 +513,7 @@ var plugin = {
   name: "Account manager",
   activate: (context) => {
     const run = runnerFor(context);
-    startQuotaSampler(run);
+    startQuotaSampler(run, agentDirOf(process.env));
     let loaded;
     const login = () => loaded ??= import(pathToFileURL(join2(context.packageRoot, "dist", "cli.js")).href).catch((error) => {
       loaded = void 0;

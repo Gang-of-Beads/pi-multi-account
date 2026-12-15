@@ -312,8 +312,8 @@ function accountsListModel(families, now, controls, readState = { reading: false
     read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
     words: {
       empty: "No accounts on this machine yet.",
-      reading: "Reading the accounts\u2026",
-      failed: "The accounts could not be read.",
+      reading: readState.cachedAt === void 0 ? "Reading the accounts\u2026" : `Showing the last read from ${new Date(readState.cachedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}; reading again\u2026`,
+      failed: readState.cachedAt === void 0 ? "The accounts could not be read." : "The last read failed; what an earlier read found is still shown.",
       stale: "The last read failed; what an earlier read found is still shown."
     },
     groups,
@@ -755,16 +755,24 @@ function page(html, svg, call, ui, context, state) {
     });
   };
   const readUsage = async (provider) => {
-    const targets = state.families.filter((family) => provider === void 0 || family.provider === provider).flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => `${family.provider}/${account.name}`));
-    for (const key of targets) state.usage.set(key, { kind: "loading" });
+    const wanted = state.families.filter((family) => provider === void 0 || family.provider === provider).flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => ({ provider: family.provider, name: account.name, key: `${family.provider}/${account.name}` })));
+    for (const target of wanted) if (state.usage.get(target.key) === void 0) state.usage.set(target.key, { kind: "loading" });
     redraw();
     try {
-      const views = usageViews(await call(CHANNELS.usage, provider === void 0 ? {} : { provider }));
+      for (const target of wanted) {
+        try {
+          const views = usageViews(await call(CHANNELS.usage, { provider: target.provider, name: target.name }));
+          state.usage.set(target.key, views.get(target.key) ?? { kind: "failed", error: "not reported" });
+        } catch (error) {
+          state.usage.set(target.key, { kind: "failed", error: error instanceof Error ? error.message.slice(0, 120) : "could not be read" });
+        }
+        redraw();
+      }
       void readHistory();
-      for (const key of targets) state.usage.set(key, views.get(key) ?? { kind: "failed", error: "not reported" });
+      saveSnapshot();
     } catch (error) {
       const message = error instanceof Error ? error.message.slice(0, 120) : "could not be read";
-      for (const key of targets) state.usage.set(key, { kind: "failed", error: message });
+      for (const target of wanted) state.usage.set(target.key, { kind: "failed", error: message });
     }
     redraw();
   };
@@ -787,18 +795,61 @@ function page(html, svg, call, ui, context, state) {
     const family = state.families.find((candidate) => candidate.provider === provider);
     return `${family?.label ?? provider ?? key}${account === void 0 ? "" : ` \xB7 ${account}`}`;
   };
+  const SNAPSHOT_KEY = "pma.accounts.snapshot";
+  const SNAPSHOT_MAX_AGE_MS = 12 * 36e5;
+  const SNAPSHOT_ORIGIN = globalThis.location?.origin ?? "";
+  const restoreSnapshot = () => {
+    if (state.restored === true) return;
+    state.restored = true;
+    try {
+      const held = globalThis.localStorage?.getItem(SNAPSHOT_KEY);
+      if (held === null || held === void 0) return;
+      const parsed = JSON.parse(held);
+      if (parsed.origin !== void 0 && parsed.origin !== SNAPSHOT_ORIGIN) return;
+      if (typeof parsed.at !== "number" || Date.now() - parsed.at > SNAPSHOT_MAX_AGE_MS) return;
+      const families = familiesOf({ families: parsed.families });
+      if (families.length === 0) return;
+      state.families = families;
+      state.routing = routingOf(parsed.routing);
+      if (Array.isArray(parsed.usage)) {
+        const kept = parsed.usage.filter((entry) => Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "object" && entry[1] !== null && "kind" in entry[1]);
+        state.usage = new Map(kept.map(([key, view]) => [key, view.kind === "read" ? { ...view, windows: Array.isArray(view.windows) ? view.windows : [] } : view]));
+      }
+      state.cachedAt = parsed.at;
+    } catch {
+      try {
+        globalThis.localStorage?.removeItem(SNAPSHOT_KEY);
+      } catch {
+      }
+    }
+  };
+  const saveSnapshot = () => {
+    try {
+      const at = state.at || state.cachedAt || 0;
+      if (at === 0) return;
+      const held = globalThis.localStorage?.getItem(SNAPSHOT_KEY);
+      if (held !== null && held !== void 0) {
+        const stored = JSON.parse(held);
+        if (typeof stored.at === "number" && stored.at > at) return;
+      }
+      globalThis.localStorage?.setItem(SNAPSHOT_KEY, JSON.stringify({ at, origin: SNAPSHOT_ORIGIN, families: state.families, routing: state.routing, usage: [...state.usage] }));
+    } catch {
+    }
+  };
   const read = async () => {
     try {
       const answer2 = await call(CHANNELS.list);
       state.families = familiesOf(answer2);
       state.routing = routingOf(answer2);
-      if (!state.usageStarted) {
+      if (!state.usageStarted || state.cachedAt !== void 0) {
         state.usageStarted = true;
         void readUsage();
         void readHistory();
       }
       state.at = Date.now();
+      state.cachedAt = void 0;
       state.failed = false;
+      saveSnapshot();
     } catch (error) {
       state.notes.set("page", error instanceof Error ? error.message : "the account list could not be read");
       state.failed = true;
@@ -1071,12 +1122,13 @@ function page(html, svg, call, ui, context, state) {
     state.saved = held.join("|");
     redraw();
   }).catch(() => void 0);
+  restoreSnapshot();
   if (state.at === 0 && !state.reading && !state.failed) {
     state.reading = true;
     void read().then(redraw);
   }
   const pageNote = state.notes.get("page");
-  const model = accountsListModel(state.families, Date.now(), controls, { reading: state.reading, failed: state.failed }, state.routing);
+  const model = accountsListModel(state.families, Date.now(), controls, { reading: state.reading, failed: state.failed, cachedAt: state.cachedAt }, state.routing);
   return html`${pageNote === void 0 ? "" : html`<p>${pageNote}</p>`}${state.failed ? html`<button type="button" @click=${() => {
     state.notes.delete("page");
     state.failed = false;
@@ -1090,7 +1142,7 @@ var plugin = {
   name: "Accounts",
   activate: (context) => {
     const call = context.callOperation === void 0 ? void 0 : (operation, input) => context.callOperation(operation, input);
-    const state = { families: [], routing: { pools: [], routes: [] }, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: void 0, rates: void 0, notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "" };
+    const state = { families: [], routing: { pools: [], routes: [] }, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: void 0, rates: void 0, notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "", cachedAt: void 0, restored: false };
     return {
       // A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
       dispose: () => {

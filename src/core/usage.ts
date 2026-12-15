@@ -135,6 +135,8 @@ export function parseGrokUsage(body: unknown): UsageWindow[] {
 	return windows;
 }
 
+import { retryAfterSeconds } from "../gateway/server.ts";
+
 const ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
@@ -201,10 +203,11 @@ export async function readAccountUsage(
 			signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(HTTP_TIMEOUT_MS)]),
 		});
 		if (!response.ok) {
-			// The usage endpoint answers a burst with 429 + `retry-after`; carrying it lets the caller
-			// wait exactly that long instead of guessing.
-			const wait = Number(response.headers.get("retry-after"));
-			return { ...base, error: `HTTP ${String(response.status)}`, ...(Number.isFinite(wait) && wait > 0 ? { retryAfterS: wait } : {}) };
+			// The usage endpoint answers a burst with 429 + `retry-after` (seconds or an HTTP date);
+			// carrying it lets the caller wait exactly that long. Only a 429 means "wait": another
+			// status's header is not this read's business.
+			const wait = response.status === 429 ? retryAfterSeconds(response.headers.get("retry-after")) : undefined;
+			return { ...base, error: `HTTP ${String(response.status)}`, ...(wait === undefined ? {} : { retryAfterS: wait }) };
 		}
 		const body: unknown = await response.json();
 		if (provider === "anthropic") return { ...base, windows: parseAnthropicUsage(body) };

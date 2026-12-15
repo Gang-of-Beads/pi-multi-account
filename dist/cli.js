@@ -201524,7 +201524,7 @@ __export(activity_exports, {
   resolveAccount: () => resolveAccount
 });
 import { appendFile, open as open5, rename as rename2, stat as stat6, unlink as unlink2 } from "node:fs/promises";
-import { join as join48 } from "node:path";
+import { join as join50 } from "node:path";
 function resolveAccount(providerId, lookup) {
   if (lookup.isPool(providerId)) return { provider: "anthropic", account: lookup.poolAccount(providerId) ?? lookup.accounts("anthropic").active };
   const native = NATIVE[providerId];
@@ -201591,7 +201591,7 @@ var init_activity = __esm({
     PREFIXES = { anthropic: "anthropic", codex: "openai-codex", xai: "xai", copilot: "github-copilot" };
     NATIVE = { anthropic: "anthropic", "openai-codex": "openai-codex", codex: "openai-codex", xai: "xai", "github-copilot": "github-copilot", copilot: "github-copilot" };
     MAX_BYTES = 8 * 1024 * 1024;
-    activityPath = (dir = getAgentDir()) => join48(dir, "pi-multi-account-activity.jsonl");
+    activityPath = (dir = getAgentDir()) => join50(dir, "pi-multi-account-activity.jsonl");
   }
 });
 
@@ -203887,184 +203887,17 @@ var RouteRouter = class {
   }
 };
 
-// src/core/usage.ts
-var ANTHROPIC_WINDOW = /^[a-z0-9_]+$/;
-var HTTP_TIMEOUT_MS = 1e4;
-function record2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function seconds(value) {
-  if (typeof value === "number" && Number.isFinite(value)) return value > 1e11 ? Math.round(value / 1e3) : Math.round(value);
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? Math.round(parsed / 1e3) : void 0;
-  }
-  return void 0;
-}
-function percent(value) {
-  return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : void 0;
-}
-function parseAnthropicUsage(body) {
-  if (!record2(body)) return [];
-  const windows = [];
-  for (const [id, value] of Object.entries(body)) {
-    if (id.includes(":") || !ANTHROPIC_WINDOW.test(id) || !record2(value)) continue;
-    const used = percent(value["utilization"]);
-    const reset = seconds(value["resets_at"]);
-    const usedDollars = typeof value["used_dollars"] === "number" ? value["used_dollars"] : void 0;
-    const limitDollars = typeof value["limit_dollars"] === "number" ? value["limit_dollars"] : void 0;
-    if (used === void 0 && reset === void 0 && usedDollars === void 0) continue;
-    windows.push({
-      id,
-      ...used === void 0 ? {} : { usedPercent: used },
-      ...reset === void 0 ? {} : { resetAt: reset },
-      ...usedDollars === void 0 ? {} : { usedDollars },
-      ...limitDollars === void 0 ? {} : { limitDollars }
-    });
-  }
-  return windows;
-}
-function parseCodexUsage(body) {
-  if (!record2(body)) return { windows: [] };
-  const windows = [];
-  const window2 = (prefix, value) => {
-    if (!record2(value)) return;
-    const used = percent(value["used_percent"]);
-    const reset = seconds(value["reset_at"]);
-    const length = typeof value["limit_window_seconds"] === "number" ? value["limit_window_seconds"] : void 0;
-    if (used === void 0 && reset === void 0) return;
-    windows.push({
-      id: `${prefix}${length === void 0 ? "" : ` (${String(Math.round(length / 3600))}h)`}`,
-      ...used === void 0 ? {} : { usedPercent: used },
-      ...reset === void 0 ? {} : { resetAt: reset },
-      ...length === void 0 ? {} : { windowSeconds: length }
-    });
-  };
-  const rate = body["rate_limit"];
-  if (record2(rate)) {
-    window2("five_hour_or_week", rate["primary_window"]);
-    window2("secondary", rate["secondary_window"]);
-  }
-  for (const extra of Array.isArray(body["additional_rate_limits"]) ? body["additional_rate_limits"] : []) {
-    if (!record2(extra)) continue;
-    const name = typeof extra["limit_name"] === "string" ? extra["limit_name"] : "additional";
-    window2(name, extra["rate_limit"]);
-  }
-  const plan = typeof body["plan_type"] === "string" ? body["plan_type"] : void 0;
-  const allowed = record2(rate) && typeof rate["allowed"] === "boolean" ? rate["allowed"] : void 0;
-  return { windows, plan, allowed };
-}
-function parseGrokUsage(body) {
-  if (!record2(body) || !record2(body["config"])) return [];
-  const config = body["config"];
-  const windows = [];
-  const period = record2(config["currentPeriod"]) ? config["currentPeriod"] : void 0;
-  const type = typeof period?.["type"] === "string" ? period["type"].replace("USAGE_PERIOD_TYPE_", "").toLowerCase() : void 0;
-  if (period !== void 0) {
-    windows.push({
-      id: type ?? "allowance",
-      usedPercent: percent(config["creditUsagePercent"]) ?? 0,
-      resetAt: seconds(period["end"])
-    });
-  }
-  const cap = record2(config["onDemandCap"]) ? Number(config["onDemandCap"]["val"]) : 0;
-  if (Number.isFinite(cap) && cap > 0) {
-    const spent = record2(config["onDemandUsed"]) ? Number(config["onDemandUsed"]["val"]) : 0;
-    windows.push({ id: "on_demand", usedPercent: percent(100 * spent / cap), resetAt: seconds(period?.["end"]) });
-  }
-  return windows;
-}
-var ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-var CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-var GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
-function grokHeaders(token) {
-  return { authorization: `Bearer ${token}`, "x-grok-client-version": clientVersion("xai"), accept: "application/json" };
-}
-function anthropicHeaders(token) {
-  return {
-    authorization: `Bearer ${token}`,
-    "anthropic-version": "2023-06-01",
-    "anthropic-beta": "oauth-2025-04-20",
-    // The endpoint answers the client Claude Code is, so the request says it is Claude Code.
-    "user-agent": `claude-cli/${clientVersion("anthropic")} (external, cli)`,
-    "x-app": "cli"
-  };
-}
-function codexHeaders(token) {
-  const id = chatgptAccountId(token);
-  return {
-    authorization: `Bearer ${token}`,
-    ...id === void 0 ? {} : { "chatgpt-account-id": id },
-    "user-agent": `codex_cli_rs/${clientVersion("openai-codex")}`,
-    accept: "application/json"
-  };
-}
-var quotaPath = (dir) => `${dir}/pi-multi-account-quota.jsonl`;
-async function recordQuotaSamples(dir, usages, now = Date.now()) {
-  const { appendRotating: appendRotating2 } = await Promise.resolve().then(() => (init_activity(), activity_exports));
-  const lines = usages.filter((usage) => usage.error === void 0 && usage.windows.length > 0).map((usage) => JSON.stringify({ at: now, provider: usage.provider, account: usage.account, windows: usage.windows.map((w) => ({ id: w.id, used: w.usedPercent, ...w.windowSeconds === void 0 ? {} : { seconds: w.windowSeconds }, ...w.resetAt === void 0 ? {} : { resetAt: w.resetAt } })) }));
-  if (lines.length === 0) return;
-  await appendRotating2(quotaPath(dir), `${lines.join("\n")}
-`);
-}
-var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
-async function readAccountUsage(provider2, account, token, options = {}) {
-  const base = { provider: provider2, account, windows: [] };
-  if (!USAGE_PROVIDERS.has(provider2)) return { ...base, error: `${provider2} has no usage endpoint` };
-  if (offline()) return { ...base, error: "offline (PI_OFFLINE)" };
-  const url = provider2 === "anthropic" ? ANTHROPIC_USAGE_URL : provider2 === "xai" ? GROK_USAGE_URL : CODEX_USAGE_URL;
-  const call2 = options.fetch ?? fetch;
-  try {
-    const response = await call2(url, {
-      headers: provider2 === "anthropic" ? anthropicHeaders(token) : provider2 === "xai" ? grokHeaders(token) : codexHeaders(token),
-      signal: AbortSignal.any([...options.signal ? [options.signal] : [], AbortSignal.timeout(HTTP_TIMEOUT_MS)])
-    });
-    if (!response.ok) {
-      const wait = Number(response.headers.get("retry-after"));
-      return { ...base, error: `HTTP ${String(response.status)}`, ...Number.isFinite(wait) && wait > 0 ? { retryAfterS: wait } : {} };
-    }
-    const body = await response.json();
-    if (provider2 === "anthropic") return { ...base, windows: parseAnthropicUsage(body) };
-    if (provider2 === "xai") return { ...base, windows: parseGrokUsage(body) };
-    const parsed = parseCodexUsage(body);
-    return { ...base, windows: parsed.windows, ...parsed.plan === void 0 ? {} : { plan: parsed.plan }, ...parsed.allowed === void 0 ? {} : { allowed: parsed.allowed } };
-  } catch (error) {
-    return { ...base, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-function clock(at2) {
-  return new Date(at2 * 1e3).toISOString().replace("T", " ").slice(0, 16);
-}
-function usageLines(usages) {
-  const lines = [];
-  for (const usage of usages) {
-    lines.push(`${usage.provider} ${usage.account}${usage.plan === void 0 ? "" : ` (${usage.plan})`}`);
-    if (usage.error !== void 0) lines.push(`  could not read: ${usage.error}`);
-    if (usage.allowed === false) lines.push("  the vendor says this account may not run now");
-    for (const window2 of usage.windows) {
-      const left = window2.usedPercent === void 0 ? "?" : `${String(Math.round(100 - window2.usedPercent))}% left`;
-      const reset = window2.resetAt === void 0 ? "" : ` \xB7 resets ${clock(window2.resetAt)}`;
-      const money = window2.limitDollars === void 0 ? "" : ` \xB7 $${(window2.usedDollars ?? 0).toFixed(2)} of $${window2.limitDollars.toFixed(2)}`;
-      lines.push(`  ${window2.id}: ${left}${money}${reset}`);
-    }
-    if (usage.windows.length === 0 && usage.error === void 0) lines.push("  the vendor reported no window");
-  }
-  return lines;
-}
-async function accountUsages(engine, signal) {
-  const targets = [];
-  for (const provider2 of USAGE_PROVIDERS) {
-    const state3 = await engine.store.readProviderAsync(provider2, signal);
-    for (const [account, credential] of Object.entries(state3.accounts))
-      if (credential.type === "oauth" && credential.access) targets.push({ provider: provider2, account, token: credential.access });
-  }
-  return Promise.all(targets.map((target) => readAccountUsage(target.provider, target.account, target.token, { signal })));
-}
+// src/gateway/server.ts
+import { createServer as createServer2 } from "node:http";
+import { hostname as hostname2 } from "node:os";
+import { isIP as isIP2 } from "node:net";
+import { randomUUID as randomUUID11, createHash as createHash12 } from "node:crypto";
+import { join as join49 } from "node:path";
 
 // src/gateway/access.ts
 import { createHash as createHash11, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
 import { appendFileSync as appendFileSync5, mkdirSync as mkdirSync17, openSync as openSync4, closeSync as closeSync4, fstatSync as fstatSync4, fchmodSync as fchmodSync3, readSync, constants as constants11 } from "node:fs";
-import { join as join49 } from "node:path";
+import { join as join48 } from "node:path";
 var GatewayError = class extends Error {
   constructor(status, message, code = "gateway_error") {
     super(message);
@@ -204074,7 +203907,7 @@ var GatewayError = class extends Error {
   status;
   code;
 };
-var keysPath = (dir) => join49(dir, "pi-multi-account-gateway.json");
+var keysPath = (dir) => join48(dir, "pi-multi-account-gateway.json");
 function validateKeys(raw) {
   if (!record(raw) || raw.version !== 1 || !Array.isArray(raw.keys)) throw new Error("Invalid gateway keys file");
   const ids = /* @__PURE__ */ new Set();
@@ -204134,7 +203967,7 @@ var GatewayUsage = class {
   path;
   constructor(dir) {
     mkdirSync17(dir, { recursive: true, mode: 448 });
-    this.path = join49(dir, "pi-multi-account-usage.jsonl");
+    this.path = join48(dir, "pi-multi-account-usage.jsonl");
     this.fd = openSync4(this.path, constants11.O_RDWR | constants11.O_APPEND | constants11.O_CREAT | (constants11.O_NOFOLLOW ?? 0), 384);
     try {
       if (!fstatSync4(this.fd).isFile()) throw new Error("Usage ledger must be a regular file");
@@ -204240,13 +204073,6 @@ var GatewayUsage = class {
     }
   }
 };
-
-// src/gateway/server.ts
-import { createServer as createServer2 } from "node:http";
-import { hostname as hostname2 } from "node:os";
-import { isIP as isIP2 } from "node:net";
-import { randomUUID as randomUUID11, createHash as createHash12 } from "node:crypto";
-import { join as join50 } from "node:path";
 
 // src/gateway/protocols.ts
 import { randomUUID as randomUUID10 } from "node:crypto";
@@ -205137,7 +204963,7 @@ function alive(pid) {
   }
 }
 async function claim(dir) {
-  const path17 = join50(dir, "pi-multi-account-gateway-owner.json");
+  const path17 = join49(dir, "pi-multi-account-gateway-owner.json");
   const mine = { pid: process.pid, host: hostname2(), nonce: randomUUID11() };
   await updateJson(path17, null, async (owner) => {
     if (owner !== null && (!record(owner) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || owner.host !== mine.host || alive(owner.pid)))
@@ -205593,6 +205419,180 @@ async function startGateway(engine, options = {}, router = new RouteRouter(engin
   };
 }
 
+// src/core/usage.ts
+var ANTHROPIC_WINDOW = /^[a-z0-9_]+$/;
+var HTTP_TIMEOUT_MS = 1e4;
+function record2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function seconds(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value > 1e11 ? Math.round(value / 1e3) : Math.round(value);
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? Math.round(parsed / 1e3) : void 0;
+  }
+  return void 0;
+}
+function percent(value) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : void 0;
+}
+function parseAnthropicUsage(body) {
+  if (!record2(body)) return [];
+  const windows = [];
+  for (const [id, value] of Object.entries(body)) {
+    if (id.includes(":") || !ANTHROPIC_WINDOW.test(id) || !record2(value)) continue;
+    const used = percent(value["utilization"]);
+    const reset = seconds(value["resets_at"]);
+    const usedDollars = typeof value["used_dollars"] === "number" ? value["used_dollars"] : void 0;
+    const limitDollars = typeof value["limit_dollars"] === "number" ? value["limit_dollars"] : void 0;
+    if (used === void 0 && reset === void 0 && usedDollars === void 0) continue;
+    windows.push({
+      id,
+      ...used === void 0 ? {} : { usedPercent: used },
+      ...reset === void 0 ? {} : { resetAt: reset },
+      ...usedDollars === void 0 ? {} : { usedDollars },
+      ...limitDollars === void 0 ? {} : { limitDollars }
+    });
+  }
+  return windows;
+}
+function parseCodexUsage(body) {
+  if (!record2(body)) return { windows: [] };
+  const windows = [];
+  const window2 = (prefix, value) => {
+    if (!record2(value)) return;
+    const used = percent(value["used_percent"]);
+    const reset = seconds(value["reset_at"]);
+    const length = typeof value["limit_window_seconds"] === "number" ? value["limit_window_seconds"] : void 0;
+    if (used === void 0 && reset === void 0) return;
+    windows.push({
+      id: `${prefix}${length === void 0 ? "" : ` (${String(Math.round(length / 3600))}h)`}`,
+      ...used === void 0 ? {} : { usedPercent: used },
+      ...reset === void 0 ? {} : { resetAt: reset },
+      ...length === void 0 ? {} : { windowSeconds: length }
+    });
+  };
+  const rate = body["rate_limit"];
+  if (record2(rate)) {
+    window2("five_hour_or_week", rate["primary_window"]);
+    window2("secondary", rate["secondary_window"]);
+  }
+  for (const extra of Array.isArray(body["additional_rate_limits"]) ? body["additional_rate_limits"] : []) {
+    if (!record2(extra)) continue;
+    const name = typeof extra["limit_name"] === "string" ? extra["limit_name"] : "additional";
+    window2(name, extra["rate_limit"]);
+  }
+  const plan = typeof body["plan_type"] === "string" ? body["plan_type"] : void 0;
+  const allowed = record2(rate) && typeof rate["allowed"] === "boolean" ? rate["allowed"] : void 0;
+  return { windows, plan, allowed };
+}
+function parseGrokUsage(body) {
+  if (!record2(body) || !record2(body["config"])) return [];
+  const config = body["config"];
+  const windows = [];
+  const period = record2(config["currentPeriod"]) ? config["currentPeriod"] : void 0;
+  const type = typeof period?.["type"] === "string" ? period["type"].replace("USAGE_PERIOD_TYPE_", "").toLowerCase() : void 0;
+  if (period !== void 0) {
+    windows.push({
+      id: type ?? "allowance",
+      usedPercent: percent(config["creditUsagePercent"]) ?? 0,
+      resetAt: seconds(period["end"])
+    });
+  }
+  const cap = record2(config["onDemandCap"]) ? Number(config["onDemandCap"]["val"]) : 0;
+  if (Number.isFinite(cap) && cap > 0) {
+    const spent = record2(config["onDemandUsed"]) ? Number(config["onDemandUsed"]["val"]) : 0;
+    windows.push({ id: "on_demand", usedPercent: percent(100 * spent / cap), resetAt: seconds(period?.["end"]) });
+  }
+  return windows;
+}
+var ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+var CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+var GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
+function grokHeaders(token) {
+  return { authorization: `Bearer ${token}`, "x-grok-client-version": clientVersion("xai"), accept: "application/json" };
+}
+function anthropicHeaders(token) {
+  return {
+    authorization: `Bearer ${token}`,
+    "anthropic-version": "2023-06-01",
+    "anthropic-beta": "oauth-2025-04-20",
+    // The endpoint answers the client Claude Code is, so the request says it is Claude Code.
+    "user-agent": `claude-cli/${clientVersion("anthropic")} (external, cli)`,
+    "x-app": "cli"
+  };
+}
+function codexHeaders(token) {
+  const id = chatgptAccountId(token);
+  return {
+    authorization: `Bearer ${token}`,
+    ...id === void 0 ? {} : { "chatgpt-account-id": id },
+    "user-agent": `codex_cli_rs/${clientVersion("openai-codex")}`,
+    accept: "application/json"
+  };
+}
+var quotaPath = (dir) => `${dir}/pi-multi-account-quota.jsonl`;
+async function recordQuotaSamples(dir, usages, now = Date.now()) {
+  const { appendRotating: appendRotating2 } = await Promise.resolve().then(() => (init_activity(), activity_exports));
+  const lines = usages.filter((usage) => usage.error === void 0 && usage.windows.length > 0).map((usage) => JSON.stringify({ at: now, provider: usage.provider, account: usage.account, windows: usage.windows.map((w) => ({ id: w.id, used: w.usedPercent, ...w.windowSeconds === void 0 ? {} : { seconds: w.windowSeconds }, ...w.resetAt === void 0 ? {} : { resetAt: w.resetAt } })) }));
+  if (lines.length === 0) return;
+  await appendRotating2(quotaPath(dir), `${lines.join("\n")}
+`);
+}
+var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
+async function readAccountUsage(provider2, account, token, options = {}) {
+  const base = { provider: provider2, account, windows: [] };
+  if (!USAGE_PROVIDERS.has(provider2)) return { ...base, error: `${provider2} has no usage endpoint` };
+  if (offline()) return { ...base, error: "offline (PI_OFFLINE)" };
+  const url = provider2 === "anthropic" ? ANTHROPIC_USAGE_URL : provider2 === "xai" ? GROK_USAGE_URL : CODEX_USAGE_URL;
+  const call2 = options.fetch ?? fetch;
+  try {
+    const response = await call2(url, {
+      headers: provider2 === "anthropic" ? anthropicHeaders(token) : provider2 === "xai" ? grokHeaders(token) : codexHeaders(token),
+      signal: AbortSignal.any([...options.signal ? [options.signal] : [], AbortSignal.timeout(HTTP_TIMEOUT_MS)])
+    });
+    if (!response.ok) {
+      const wait = response.status === 429 ? retryAfterSeconds(response.headers.get("retry-after")) : void 0;
+      return { ...base, error: `HTTP ${String(response.status)}`, ...wait === void 0 ? {} : { retryAfterS: wait } };
+    }
+    const body = await response.json();
+    if (provider2 === "anthropic") return { ...base, windows: parseAnthropicUsage(body) };
+    if (provider2 === "xai") return { ...base, windows: parseGrokUsage(body) };
+    const parsed = parseCodexUsage(body);
+    return { ...base, windows: parsed.windows, ...parsed.plan === void 0 ? {} : { plan: parsed.plan }, ...parsed.allowed === void 0 ? {} : { allowed: parsed.allowed } };
+  } catch (error) {
+    return { ...base, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+function clock(at2) {
+  return new Date(at2 * 1e3).toISOString().replace("T", " ").slice(0, 16);
+}
+function usageLines(usages) {
+  const lines = [];
+  for (const usage of usages) {
+    lines.push(`${usage.provider} ${usage.account}${usage.plan === void 0 ? "" : ` (${usage.plan})`}`);
+    if (usage.error !== void 0) lines.push(`  could not read: ${usage.error}`);
+    if (usage.allowed === false) lines.push("  the vendor says this account may not run now");
+    for (const window2 of usage.windows) {
+      const left = window2.usedPercent === void 0 ? "?" : `${String(Math.round(100 - window2.usedPercent))}% left`;
+      const reset = window2.resetAt === void 0 ? "" : ` \xB7 resets ${clock(window2.resetAt)}`;
+      const money = window2.limitDollars === void 0 ? "" : ` \xB7 $${(window2.usedDollars ?? 0).toFixed(2)} of $${window2.limitDollars.toFixed(2)}`;
+      lines.push(`  ${window2.id}: ${left}${money}${reset}`);
+    }
+    if (usage.windows.length === 0 && usage.error === void 0) lines.push("  the vendor reported no window");
+  }
+  return lines;
+}
+async function accountUsages(engine, signal) {
+  const targets = [];
+  for (const provider2 of USAGE_PROVIDERS) {
+    const state3 = await engine.store.readProviderAsync(provider2, signal);
+    for (const [account, credential] of Object.entries(state3.accounts))
+      if (credential.type === "oauth" && credential.access) targets.push({ provider: provider2, account, token: credential.access });
+  }
+  return Promise.all(targets.map((target) => readAccountUsage(target.provider, target.account, target.token, { signal })));
+}
+
 // src/cli.ts
 async function readStdin() {
   if (process.stdin.isTTY) return "";
@@ -205682,10 +205682,10 @@ async function main2(argv) {
     );
     if (targets.length === 0) throw new Error(`no OAuth account to ask${only ? ` for ${only}` : ""}`);
     const usages = [];
-    for (const target of targets) {
+    for (const [index3, target] of targets.entries()) {
+      if (index3 > 0) await new Promise((resolve14) => setTimeout(resolve14, USAGE_GAP_MS));
       const usage = target.renewal === void 0 ? await readAccountUsage(target.provider, target.account, target.token) : { provider: target.provider, account: target.account, windows: [], error: target.renewal };
       usages.push(usage);
-      if (usages.length > 1) await new Promise((resolve14) => setTimeout(resolve14, USAGE_GAP_MS));
     }
     await recordQuotaSamples(dir, usages);
     if (values.json) process.stdout.write(`${JSON.stringify(usages, null, 2)}
