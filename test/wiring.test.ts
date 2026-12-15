@@ -62,3 +62,12 @@ assert.equal(typeof startup.pid, "number");
 assert.equal(typeof startup.rt, "string", "each process needs its own id to be told apart in a shared log");
 
 console.log("ok: extension wiring + log sink");
+
+// IPv4 first: this host resolves api.anthropic.com to IPv6 only and has no working IPv6 egress,
+// so every request died as ECONNRESET after the whole pool had been tried (2026-12-15).
+{
+	const dns = await import("node:dns");
+	await import("../src/index.ts");
+	assert.equal(dns.getDefaultResultOrder(), "ipv4first");
+	console.log("ok: the extension asks the runtime for IPv4 first");
+}

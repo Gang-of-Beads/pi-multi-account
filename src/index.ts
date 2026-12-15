@@ -49,6 +49,7 @@
  *     shows up in `/model` and stays selected as `anthropic-<name>/<model>`
  *     (disable with PI_MULTI_ACCOUNT_ALIASES=0).
  */
+import { setDefaultResultOrder } from "node:dns";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { LocklessReadAccountStore } from "./account-store.ts";
 import { registerAccountsCommandOverride } from "./accounts-menu.ts";
@@ -94,7 +95,25 @@ import {
 } from "./subscription-import.ts";
 import { detectSubscriptionAccounts, type SubscriptionAccount } from "./subscription-credentials.ts";
 
+/**
+ * Answer IPv4 first.
+ *
+ * This machine resolves `api.anthropic.com` to IPv6 only, has no working IPv6 egress, and every
+ * request then dies as "Client network socket disconnected before secure TLS connection was
+ * established (ECONNRESET)" after every account has been tried — measured 2026-12-15: five IPv6
+ * connects failed, five IPv4 connects succeeded. The order is process-wide and harmless where IPv6
+ * works.
+ */
+function preferIpv4(): void {
+	try {
+		setDefaultResultOrder("ipv4first");
+	} catch {
+		// An older runtime without the call keeps its own order.
+	}
+}
+
 export default async function (pi: ExtensionAPI): Promise<void> {
+	preferIpv4();
 	const store = new LocklessReadAccountStore();
 	const providers = patchedProviders();
 	anthropicAdapter(); // Fail fast if pi-accounts stops shipping the Anthropic adapter.

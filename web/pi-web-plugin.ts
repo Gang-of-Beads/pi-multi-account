@@ -154,6 +154,8 @@ interface PageState {
 	dimension: Dimension;
 	view: "bars" | "stacked" | "heatmap";
 	metric: "tokens" | "cost";
+	/** Whether the view groups are open; closed by default so the switches stay a single line. */
+	viewOpen: boolean;
 	/** The view the user saved, as `view|metric|scale|dimension` (the order it is read back in). */
 	saved: string | undefined;
 	/** Declared prices per model, as the editor holds them; undefined when not read yet. */
@@ -484,12 +486,20 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			const choice = <T extends string>(options: readonly [T, string][], current: T, pick: (value: T) => void) =>
 				// The chosen one is the highlighted one; pressing it again changes nothing.
 				options.map(([value, label]) => host.renderButton({ label, primary: value === current, run: () => { pick(value); redraw(); } }));
-			return html`<div style="display:flex;flex-wrap:wrap;gap:6px 14px;padding:6px 0 2px">
-					<div style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"], ["week", "7 d · hours"]] as const, state.scale, (value) => { state.scale = value; })}</div>
-					<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]] as const, state.dimension, (value) => { state.dimension = value; })}</div>
-					<div style="display:flex;gap:6px">${choice([["tokens", "Tokens"], ["cost", "Cost"]] as const, state.metric, (value) => { state.metric = value; })}</div>
-					<div style="display:flex;gap:6px">${choice([["stacked", "Stacked"], ["bars", "Bars"], ["heatmap", "Heat map"]] as const, state.view, (value) => { state.view = value; })}</div>
-					<div style="display:flex;gap:6px;margin-left:auto">${viewActions()}</div>
+			// One line: the window, then one control that names the current view. The three groups live
+			// behind it, so eleven buttons do not stare back from a phone.
+			const viewName = `${state.metric === "cost" ? "Cost" : "Tokens"} · ${state.view === "heatmap" ? "heat map" : state.view} · ${state.dimension === "accounts" ? "by account" : state.dimension === "models" ? "by model" : "by provider"}`;
+			return html`<div style="display:grid;gap:6px;padding:6px 0 2px">
+					<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+						<span style="display:flex;gap:6px">${choice([["hours", "24 h"], ["days", "7 d"], ["week", "7 d · hours"]] as const, state.scale, (value) => { state.scale = value; })}</span>
+						${host.renderButton({ label: `${state.viewOpen ? "▾" : "▸"} ${viewName}`, run: () => { state.viewOpen = !state.viewOpen; redraw(); } })}
+						<span style="display:flex;gap:6px;margin-left:auto">${viewActions()}</span>
+					</div>
+					${state.viewOpen ? html`<div style="display:grid;gap:6px;padding:6px 0">
+						<div style="display:flex;gap:6px">${choice([["tokens", "Tokens"], ["cost", "Cost"]] as const, state.metric, (value) => { state.metric = value; })}</div>
+						<div style="display:flex;gap:6px">${choice([["stacked", "Stacked"], ["bars", "Bars"], ["heatmap", "Heat map"]] as const, state.view, (value) => { state.view = value; })}</div>
+						<div style="display:flex;gap:6px">${choice([["accounts", "By account"], ["models", "By model"], ["providers", "By provider"]] as const, state.dimension, (value) => { state.dimension = value; })}</div>
+					</div>` : ""}
 				</div>
 				${state.metric !== "cost" ? "" : ratesEditor()}
 				${renderSpendChart(html, svg, (state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days), state.scale, state.dimension, keyLabel, state.view, state.metric, priced ? "own" : "card")}`;
@@ -553,7 +563,7 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", saved: undefined, rates: undefined, notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
+		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: undefined, rates: undefined, notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "" };
 		return {
 			// A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
 			dispose: (): void => {

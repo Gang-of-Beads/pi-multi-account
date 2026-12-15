@@ -579,6 +579,8 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.match(opened, /total/, "the legend carries the totals instead of a table");
 	assert.match(opened, /Anthropic · w/, "an account is named by its provider's label");
 	page.press("7 d");
+	page.press("▸ Tokens · stacked · by account");
+	page.render();
 	page.press("By model");
 	const switched = page.render();
 	assert.match(switched, /Usage · 7 d 400 tok · 2 turns · \$1\.00/, "the line follows the window");
@@ -836,6 +838,8 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	page.openRow(page.groups().find((g) => g.id === "usage")!.rows[0]!.title);
 	page.render();
 	assert.equal(page.labels().includes("Save view"), false, "the saved view loads without demanding a save");
+	page.press(page.labels().find((label) => label.startsWith("▸ ") || label.startsWith("▾ "))!);
+	page.render();
 	page.press("By provider");
 	page.render();
 	assert.equal(page.labels().includes("Save view"), true, "changing anything offers the save again");
