@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.8.2
+
+- Models GitHub Copilot serves to the account now reach `/model` even before pi-ai ships them (e.g. `gpt-6.3-astra`). Copilot answers `/models` with 400 ("missing Editor-Version header for IDE auth") without its IDE headers; discovery sent only the bearer token, swallowed the failure and kept pi-ai's static list. The catalogue request now carries the headers pi-ai sends on its built-in Copilot models, and discovered Copilot models keep them, so chat on a model only the live catalogue lists is not rejected the same way.
+
 ## 1.8.1
 
 - A git install works again. 1.7.8 made `prepare` run `build.mjs`, and npm runs `prepare` on every install, including a git install with `--omit=dev` (how pi installs extensions), where `esbuild` is absent, so `pi install` / `pi update --extensions` failed with `Cannot find package 'esbuild'`. `dist/` is committed, so an install needs no build; the build now runs on `prepublishOnly`, before `npm publish`.
