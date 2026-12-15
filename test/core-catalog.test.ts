@@ -60,6 +60,32 @@ const body = {
 	assert.deepEqual(parseModels("xai", { data: [{ id: "text-embedding-3" }, { id: "abc", capabilities: { type: "embeddings" } }] }, []), []);
 }
 {
+	// Copilot rejects /models and chat without its IDE headers; a model only the live catalogue lists needs them too.
+	delete process.env.PI_OFFLINE;
+	const ide = { "Editor-Version": "vscode/9.9.9", "Copilot-Integration-Id": "vscode-chat" };
+	const known = { ...baseline[0], id: "gpt-known", provider: "github-copilot", api: "openai-responses", headers: ide } as Model<Api>;
+	const live = { data: [{ id: "gpt-known" }, { id: "gpt-new", supported_endpoints: ["/responses"] }] };
+	let sent: Headers | undefined;
+	const catalog = new ModelCatalog(dir(), (async (_url, init) => {
+		sent = new Headers(init?.headers);
+		return Response.json(live);
+	}) as typeof fetch);
+	const entry = await catalog.discover("github-copilot", "copilot-one", { apiKey: "fixture-token" }, [known], {
+		signal: AbortSignal.timeout(2000),
+	});
+	assert.equal(sent?.get("editor-version"), "vscode/9.9.9", "the catalogue request carries Copilot's IDE headers");
+	assert.equal(sent?.get("authorization"), "Bearer fixture-token");
+	assert.deepEqual(
+		entry.models.map((m) => [m.id, m.headers?.["Editor-Version"]]),
+		[
+			["gpt-known", "vscode/9.9.9"],
+			["gpt-new", "vscode/9.9.9"],
+		],
+	);
+	assert.ok(parseModels("github-copilot", live, [])[1].headers?.["Editor-Version"], "no baseline still sends an IDE identity");
+	assert.equal(parseModels("xai", live, [])[0].headers, undefined, "other providers gain no headers");
+}
+{
 	delete process.env.PI_OFFLINE;
 	let calls = 0;
 	let release!: () => void;
