@@ -313,11 +313,15 @@ export function operationsFor(
 		"accounts.usage": async (input, { signal }): Promise<JsonValue> => {
 			const provider = stringField(input, "provider") === undefined ? undefined : providerOf(input);
 			const name = provider === undefined || stringField(input, "name") === undefined ? undefined : nameOf(input);
-			const { stdout, stderr, code } = await run(["usage", ...(provider === undefined ? [] : [provider]), ...(name === undefined ? [] : [name]), "--json"], signal, USAGE_TIMEOUT_MS);
+			const answer = await readUsage(run, provider, name, signal);
 			// Nothing to ask is an empty answer, not a failure: a key-only provider has no allowance.
-			if (code !== 0 && /no OAuth account/.test(stderr)) return [];
-			if (code !== 0) throw new Error(stderr.trim() || "usage could not be read");
-			return JSON.parse(stdout) as JsonValue;
+			if (answer === undefined) return [];
+			// Every entry failed and none carried data: a real failure, said as one. A single failed
+			// account among good ones stays data, so the rows can show "failed" side by side.
+			const entries = Array.isArray(answer) ? answer : [answer];
+			const failed = entries.filter((entry) => typeof entry === "object" && entry !== null && Reflect.get(entry, "error") !== undefined && (Reflect.get(entry, "windows") as unknown[] | undefined)?.length === 0);
+			if (entries.length > 0 && failed.length === entries.length) throw new Error(String(Reflect.get(failed[0] as object, "error")));
+			return answer;
 		},
 	};
 }
@@ -337,6 +341,91 @@ export function savedViewOf(input: unknown): JsonValue {
 		scale: pick("scale", SCALES, "hours"),
 		dimension: pick("dimension", DIMENSIONS, "accounts"),
 	};
+}
+
+/**
+ * How long an answer is reused before the same account is asked again.
+ *
+ * Measured 2026-12-15: the endpoint answered five reads in a few seconds, then 429 with
+ * `retry-after: 178`. Spacing lives here, per account, so a page may poll freely — 60 s stays well
+ * inside that budget and still feels live.
+ */
+export const USAGE_FRESH_MS = 60_000;
+/** Wait after a 429 that came without a `retry-after`. */
+const USAGE_BLIND_BACKOFF_MS = 5 * 60_000;
+
+interface UsageCacheEntry {
+	readonly at: number;
+	readonly value: JsonValue;
+}
+const usageCache = new Map<string, UsageCacheEntry>();
+const usageRetryAfter = new Map<string, number>();
+/** One read at a time across the process: a burst, not a press, is what trips the 429. */
+let usageQueue: Promise<unknown> = Promise.resolve();
+
+const usageKey = (provider: string, account: string): string => `${provider}\u0000${account}`;
+
+/** Tests: forget cached answers, which a real daemon keeps for its lifetime. */
+export function resetUsageCacheForTesting(): void {
+	usageCache.clear();
+	usageRetryAfter.clear();
+}
+
+/**
+ * Read allowances, spending a request only where the last answer is old.
+ *
+ * An account inside its retry window answers from cache (or says how long to wait), so pressing
+ * Refresh repeatedly costs at most one request per account per minute.
+ */
+async function readUsage(run: CliRunner, provider: string | undefined, name: string | undefined, signal: AbortSignal): Promise<JsonValue | undefined> {
+	const queued = <T>(task: () => Promise<T>): Promise<T> => {
+		const next = usageQueue.then(task, task);
+		usageQueue = next.catch(() => undefined);
+		return next;
+	};
+	if (provider === undefined || name === undefined) return await queued(() => invokeUsage(run, provider, name, signal));
+	return await queued(async () => {
+		const key = usageKey(provider, name);
+		const cached = usageCache.get(key);
+		const retryAt = usageRetryAfter.get(key);
+		// The wait is checked first: an entry cached from a failure is fresh, but the honest answer while
+		// the endpoint said "later" is how long, not the same complaint again.
+		if (retryAt !== undefined && Date.now() < retryAt) {
+			if (cached !== undefined && (Reflect.get(cached.value as object, "error") === undefined)) return [cached.value];
+			return [{ provider, account: name, windows: [], error: `HTTP 429, retry in ${String(Math.ceil((retryAt - Date.now()) / 1000))}s` }];
+		}
+		if (cached !== undefined && Date.now() - cached.at < USAGE_FRESH_MS) return [cached.value];
+		const answer = await invokeUsage(run, provider, name, signal);
+		if (answer === undefined) return undefined;
+		const single = Array.isArray(answer) ? answer[0] : undefined;
+		if (single !== undefined && typeof single === "object" && single !== null) {
+			const waitS = Number(Reflect.get(single, "retryAfterS"));
+			// A 429 carries `retry-after`; anything else clears the wait.
+			if (Number.isFinite(waitS) && waitS > 0) usageRetryAfter.set(key, Date.now() + waitS * 1000);
+			else usageRetryAfter.delete(key);
+			usageCache.set(key, { at: Date.now(), value: single as JsonValue });
+		}
+		return answer;
+	});
+}
+
+/** One CLI call; `undefined` when there is nothing to ask. */
+async function invokeUsage(run: CliRunner, provider: string | undefined, name: string | undefined, signal: AbortSignal): Promise<JsonValue | undefined> {
+	const { stdout, stderr, code } = await run(["usage", ...(provider === undefined ? [] : [provider]), ...(name === undefined ? [] : [name]), "--json"], signal, USAGE_TIMEOUT_MS);
+	if (code !== 0 && /no OAuth account/.test(stderr)) return undefined;
+	if (code !== 0) {
+		// The CLI reports the status only, not the endpoint's headers, so a 429 gets the blind wait
+		// through the same field the reader honours; the caller's single write path applies it.
+		const rate = /HTTP 429/u.test(stderr);
+		return [{
+			provider: provider ?? "",
+			account: name ?? "",
+			windows: [],
+			error: stderr.trim() || "usage could not be read",
+			...(rate ? { retryAfterS: USAGE_BLIND_BACKOFF_MS / 1000 } : {}),
+		}];
+	}
+	return JSON.parse(stdout) as JsonValue;
 }
 
 /** How often the allowance is sampled while PI WEB runs, so the quota curve has points with the page closed. */

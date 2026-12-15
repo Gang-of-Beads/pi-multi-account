@@ -496,6 +496,10 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			// Turns land in a log the store fingerprint does not cover: the charts re-read once a minute.
 			ticks += 1;
 			if (ticks % 30 === 0) void readHistory();
+			// Every 45 s the allowances are asked again. It costs nothing when the server still holds a
+			// fresh answer (60 s reuse, one request per account at most) and keeps a limit that just
+			// moved visible without a press.
+			if (ticks % 22 === 1 && state.at > 0) void readUsage();
 			void call(CHANNELS.revision)
 				.then((answer) => {
 					const at = typeof answer === "object" && answer !== null ? Reflect.get(answer, "at") : undefined;

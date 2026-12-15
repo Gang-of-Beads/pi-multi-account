@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { SUPPORTED_PROVIDER_IDS } from "@narumitw/pi-accounts/src/oauth.ts";
-import plugin, { agentDirOf, operationsFor, PROVIDERS, routingOf, type CliRunner } from "../web/server-plugin.ts";
+import plugin, { agentDirOf, operationsFor, PROVIDERS, resetUsageCacheForTesting, routingOf, type CliRunner } from "../web/server-plugin.ts";
 
 /** A CLI stand-in: it records argv and answers the shape the real CLI prints. */
 function cli(answers: Record<string, { stdout?: string; stderr?: string; code?: number }>): { run: CliRunner; calls: string[][] } {
@@ -23,7 +23,7 @@ const agentDir = (): string => {
 	writeFileSync(join(dir, "auth.json"), JSON.stringify({ anthropic: { type: "oauth" } }));
 	return dir;
 };
-const ops = (run: CliRunner) => operationsFor(run, agentDir());
+const ops = (run: CliRunner) => { resetUsageCacheForTesting(); return operationsFor(run, agentDir()); };
 
 // The list is per provider, marks the active account, and never repeats a key.
 {
@@ -142,6 +142,7 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 			return { stdout: "[]", stderr: "", exitCode: 0 };
 		},
 	} as never).operations as Record<string, (input: unknown, options: { signal: AbortSignal }) => Promise<unknown>>;
+	resetUsageCacheForTesting();
 	await api["accounts.usage"]!({ provider: "anthropic", name: "personal" }, { signal });
 	assert.deepEqual(seen.at(-1)!.args, [join("/pkg", "bin", "pi-multi-account.mjs"), "usage", "anthropic", "personal", "--json", "--agent-dir", agentDirOf(process.env)]);
 	console.log("ok: the runner appends the daemon profile's agent dir");
@@ -347,4 +348,44 @@ const ops = (run: CliRunner) => operationsFor(run, agentDir());
 	writeFileSync(join(dir, "models.json"), "{ not json");
 	assert.deepEqual(await ops["accounts.rates.read"]!({}, { signal }), {}, "a broken file is no prices, not a failure");
 	console.log("ok: prices are read from models.json");
+}
+
+// The usage endpoint answers a burst with 429, so the server spaces reads per account and reuses an
+// answer for a minute: pressing Refresh cannot spend a request per press.
+{
+	const dir = mkdtempSync(join(tmpdir(), "pma-usage-cache-"));
+	let calls = 0;
+	const answers: (string | Error)[] = [];
+	const runner: CliRunner = async () => {
+		calls += 1;
+		const next = answers.shift();
+		if (next === undefined) return { stdout: JSON.stringify([{ provider: "anthropic", account: "w", windows: [{ id: "seven_day", usedPercent: 10 }] }]), stderr: "", code: 0 };
+		return next instanceof Error ? { stdout: "", stderr: next.message, code: 1 } : { stdout: next, stderr: "", code: 0 };
+	};
+	const api = operationsFor(runner, dir);
+	const signal = new AbortController().signal;
+	const first = (await api["accounts.usage"]!({ provider: "anthropic", name: "w" }, { signal })) as { windows: { id: string }[] }[];
+	assert.equal(first[0]?.windows[0]?.id, "seven_day");
+	assert.equal(calls, 1);
+	const again = (await api["accounts.usage"]!({ provider: "anthropic", name: "w" }, { signal })) as { windows: { id: string }[] }[];
+	assert.equal(calls, 1, "a second press inside the minute is served from the cache");
+	assert.deepEqual(again, first, "and answers the same allowance");
+
+	// A 429 with no earlier answer: the wait is remembered and the next press does not ask again.
+	answers.push(new Error("HTTP 429"));
+	await assert.rejects(api["accounts.usage"]!({ provider: "anthropic", name: "y" }, { signal }), /HTTP 429/);
+	assert.equal(calls, 2);
+	await assert.rejects(api["accounts.usage"]!({ provider: "anthropic", name: "y" }, { signal }), /retry in \d+s/);
+	assert.equal(calls, 2, "the retry window is honoured instead of asking again");
+	console.log("ok: usage reads are cached per account, and a 429 buys a wait");
+}
+
+// The endpoint's own `retry-after` is carried out of the reader so the caller can honour it.
+{
+	const { readAccountUsage } = await import("../src/core/usage.ts");
+	const fake = async () => new Response("{}", { status: 429, headers: { "retry-after": "97" } });
+	const answer = await readAccountUsage("anthropic", "w", "t", { fetch: fake as unknown as typeof fetch });
+	assert.equal(answer.error, "HTTP 429");
+	assert.equal(answer.retryAfterS, 97);
+	console.log("ok: retry-after is kept with the failure");
 }

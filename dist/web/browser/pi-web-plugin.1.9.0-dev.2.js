@@ -1046,6 +1046,7 @@ function page(html, svg, call, ui, context, state) {
     const tick = setInterval(() => {
       ticks += 1;
       if (ticks % 30 === 0) void readHistory();
+      if (ticks % 22 === 1 && state.at > 0) void readUsage();
       void call(CHANNELS.revision).then((answer2) => {
         const at = typeof answer2 === "object" && answer2 !== null ? Reflect.get(answer2, "at") : void 0;
         if (typeof at !== "string" || at === state.seen) return;

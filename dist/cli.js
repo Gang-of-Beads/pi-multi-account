@@ -204019,7 +204019,10 @@ async function readAccountUsage(provider2, account, token, options = {}) {
       headers: provider2 === "anthropic" ? anthropicHeaders(token) : provider2 === "xai" ? grokHeaders(token) : codexHeaders(token),
       signal: AbortSignal.any([...options.signal ? [options.signal] : [], AbortSignal.timeout(HTTP_TIMEOUT_MS)])
     });
-    if (!response.ok) return { ...base, error: `HTTP ${String(response.status)}` };
+    if (!response.ok) {
+      const wait = Number(response.headers.get("retry-after"));
+      return { ...base, error: `HTTP ${String(response.status)}`, ...Number.isFinite(wait) && wait > 0 ? { retryAfterS: wait } : {} };
+    }
     const body = await response.json();
     if (provider2 === "anthropic") return { ...base, windows: parseAnthropicUsage(body) };
     if (provider2 === "xai") return { ...base, windows: parseGrokUsage(body) };
@@ -205624,6 +205627,7 @@ Shared data directory: Pi's agent dir, or --agent-dir <path>.
 The gateway never executes tools or starts an agent session.
 `;
 var USAGE_RENEW_SKEW_MS = 20 * 6e4;
+var USAGE_GAP_MS = 1200;
 async function liveToken(store, provider2, name, credential, renew, adapter = patchedProviders().find((candidate) => candidate.id === provider2)) {
   if (!renew || !backgroundRefreshEnabled() || credential.expires === void 0 || credential.expires > Date.now() + USAGE_RENEW_SKEW_MS) return { token: credential.access };
   if (adapter === void 0) return { token: credential.access };
@@ -205677,9 +205681,12 @@ async function main2(argv) {
       wanted.map(async (target) => ({ provider: target.provider, account: target.account, ...await liveToken(store, target.provider, target.account, target.credential, values["no-renew"] !== true) }))
     );
     if (targets.length === 0) throw new Error(`no OAuth account to ask${only ? ` for ${only}` : ""}`);
-    const usages = await Promise.all(
-      targets.map(async (t2) => t2.renewal === void 0 ? readAccountUsage(t2.provider, t2.account, t2.token) : { provider: t2.provider, account: t2.account, windows: [], error: t2.renewal })
-    );
+    const usages = [];
+    for (const target of targets) {
+      const usage = target.renewal === void 0 ? await readAccountUsage(target.provider, target.account, target.token) : { provider: target.provider, account: target.account, windows: [], error: target.renewal };
+      usages.push(usage);
+      if (usages.length > 1) await new Promise((resolve14) => setTimeout(resolve14, USAGE_GAP_MS));
+    }
     await recordQuotaSamples(dir, usages);
     if (values.json) process.stdout.write(`${JSON.stringify(usages, null, 2)}
 `);

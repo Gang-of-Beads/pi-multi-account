@@ -58,6 +58,9 @@ The gateway never executes tools or starts an agent session.
  */
 const USAGE_RENEW_SKEW_MS = 20 * 60_000;
 
+/** A beat between two accounts: measured, five reads in a few seconds is what trips the 429. */
+const USAGE_GAP_MS = 1_200;
+
 /**
  * The token a usage read may send. A lapsed one is renewed first, under the per-account refresh lock
  * the runtime also takes, so a machine nobody used for a day reads its allowance instead of answering
@@ -138,9 +141,16 @@ export async function main(argv: string[]): Promise<void> {
 			wanted.map(async (target) => ({ provider: target.provider, account: target.account, ...(await liveToken(store, target.provider, target.account, target.credential, values["no-renew"] !== true)) })),
 		);
 		if (targets.length === 0) throw new Error(`no OAuth account to ask${only ? ` for ${only}` : ""}`);
-		const usages = await Promise.all(
-			targets.map(async (t) => (t.renewal === undefined ? readAccountUsage(t.provider, t.account, t.token) : { provider: t.provider, account: t.account, windows: [], error: t.renewal })),
-		);
+		// One request at a time with a beat between: the endpoint answers a burst with 429, and the
+		// accounts are independent so the extra wall time buys a complete read.
+		const usages: Awaited<ReturnType<typeof readAccountUsage>>[] = [];
+		for (const target of targets) {
+			const usage = target.renewal === undefined
+				? await readAccountUsage(target.provider, target.account, target.token)
+				: { provider: target.provider, account: target.account, windows: [], error: target.renewal };
+			usages.push(usage);
+			if (usages.length > 1) await new Promise((resolve) => setTimeout(resolve, USAGE_GAP_MS));
+		}
 		await recordQuotaSamples(dir, usages);
 		if (values.json) process.stdout.write(`${JSON.stringify(usages, null, 2)}\n`);
 		else process.stdout.write(`${usageLines(usages).join("\n")}\n`);

@@ -410,10 +410,12 @@ ${await tail(join2(agentDir, file))}`;
     "accounts.usage": async (input, { signal }) => {
       const provider = stringField(input, "provider") === void 0 ? void 0 : providerOf(input);
       const name = provider === void 0 || stringField(input, "name") === void 0 ? void 0 : nameOf(input);
-      const { stdout, stderr, code } = await run(["usage", ...provider === void 0 ? [] : [provider], ...name === void 0 ? [] : [name], "--json"], signal, USAGE_TIMEOUT_MS);
-      if (code !== 0 && /no OAuth account/.test(stderr)) return [];
-      if (code !== 0) throw new Error(stderr.trim() || "usage could not be read");
-      return JSON.parse(stdout);
+      const answer = await readUsage(run, provider, name, signal);
+      if (answer === void 0) return [];
+      const entries = Array.isArray(answer) ? answer : [answer];
+      const failed = entries.filter((entry) => typeof entry === "object" && entry !== null && Reflect.get(entry, "error") !== void 0 && Reflect.get(entry, "windows")?.length === 0);
+      if (entries.length > 0 && failed.length === entries.length) throw new Error(String(Reflect.get(failed[0], "error")));
+      return answer;
     }
   };
 }
@@ -430,6 +432,59 @@ function savedViewOf(input) {
     scale: pick("scale", SCALES, "hours"),
     dimension: pick("dimension", DIMENSIONS, "accounts")
   };
+}
+var USAGE_FRESH_MS = 6e4;
+var USAGE_BLIND_BACKOFF_MS = 5 * 6e4;
+var usageCache = /* @__PURE__ */ new Map();
+var usageRetryAfter = /* @__PURE__ */ new Map();
+var usageQueue = Promise.resolve();
+var usageKey = (provider, account) => `${provider}\0${account}`;
+function resetUsageCacheForTesting() {
+  usageCache.clear();
+  usageRetryAfter.clear();
+}
+async function readUsage(run, provider, name, signal) {
+  const queued = (task) => {
+    const next = usageQueue.then(task, task);
+    usageQueue = next.catch(() => void 0);
+    return next;
+  };
+  if (provider === void 0 || name === void 0) return await queued(() => invokeUsage(run, provider, name, signal));
+  return await queued(async () => {
+    const key = usageKey(provider, name);
+    const cached = usageCache.get(key);
+    const retryAt = usageRetryAfter.get(key);
+    if (retryAt !== void 0 && Date.now() < retryAt) {
+      if (cached !== void 0 && Reflect.get(cached.value, "error") === void 0) return [cached.value];
+      return [{ provider, account: name, windows: [], error: `HTTP 429, retry in ${String(Math.ceil((retryAt - Date.now()) / 1e3))}s` }];
+    }
+    if (cached !== void 0 && Date.now() - cached.at < USAGE_FRESH_MS) return [cached.value];
+    const answer = await invokeUsage(run, provider, name, signal);
+    if (answer === void 0) return void 0;
+    const single = Array.isArray(answer) ? answer[0] : void 0;
+    if (single !== void 0 && typeof single === "object" && single !== null) {
+      const waitS = Number(Reflect.get(single, "retryAfterS"));
+      if (Number.isFinite(waitS) && waitS > 0) usageRetryAfter.set(key, Date.now() + waitS * 1e3);
+      else usageRetryAfter.delete(key);
+      usageCache.set(key, { at: Date.now(), value: single });
+    }
+    return answer;
+  });
+}
+async function invokeUsage(run, provider, name, signal) {
+  const { stdout, stderr, code } = await run(["usage", ...provider === void 0 ? [] : [provider], ...name === void 0 ? [] : [name], "--json"], signal, USAGE_TIMEOUT_MS);
+  if (code !== 0 && /no OAuth account/.test(stderr)) return void 0;
+  if (code !== 0) {
+    const rate = /HTTP 429/u.test(stderr);
+    return [{
+      provider: provider ?? "",
+      account: name ?? "",
+      windows: [],
+      error: stderr.trim() || "usage could not be read",
+      ...rate ? { retryAfterS: USAGE_BLIND_BACKOFF_MS / 1e3 } : {}
+    }];
+  }
+  return JSON.parse(stdout);
 }
 var SAMPLE_EVERY_MS = 15 * 6e4;
 var sampler;
@@ -459,10 +514,12 @@ var server_plugin_default = plugin;
 export {
   PROVIDERS,
   SAMPLE_EVERY_MS,
+  USAGE_FRESH_MS,
   USAGE_TIMEOUT_MS,
   agentDirOf,
   server_plugin_default as default,
   operationsFor,
+  resetUsageCacheForTesting,
   routingOf,
   savedViewOf
 };

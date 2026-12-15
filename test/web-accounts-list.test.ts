@@ -541,9 +541,13 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 		await settled();
 		assert.equal(count("accounts.list"), lists + 1, "a move re-reads exactly once");
 		const histories = count("accounts.history");
+		const usages = count("accounts.usage");
 		mock.timers.tick(2000 * 27);
 		await settled();
-		assert.equal(count("accounts.history"), histories + 1, "the charts re-read once a minute");
+		// The minute tick re-reads the charts, and the 45 s tick asks for allowances (which re-reads the
+		// charts too, since the read leaves a quota sample).
+		assert.ok(count("accounts.history") > histories, "the charts re-read on the minute");
+		assert.ok(count("accounts.usage") > usages, "allowances are asked again inside a minute");
 		page.dispose();
 		revision = "3";
 		mock.timers.tick(2000 * 30);

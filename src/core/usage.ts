@@ -35,6 +35,8 @@ export interface AccountUsage {
 	windows: UsageWindow[];
 	/** Why nothing could be read; the account is still listed. */
 	error?: string;
+	/** Seconds the endpoint asked us to wait (`retry-after` on a 429), when it said so. */
+	retryAfterS?: number;
 }
 
 const ANTHROPIC_WINDOW = /^[a-z0-9_]+$/;
@@ -198,7 +200,12 @@ export async function readAccountUsage(
 			headers: provider === "anthropic" ? anthropicHeaders(token) : provider === "xai" ? grokHeaders(token) : codexHeaders(token),
 			signal: AbortSignal.any([...(options.signal ? [options.signal] : []), AbortSignal.timeout(HTTP_TIMEOUT_MS)]),
 		});
-		if (!response.ok) return { ...base, error: `HTTP ${String(response.status)}` };
+		if (!response.ok) {
+			// The usage endpoint answers a burst with 429 + `retry-after`; carrying it lets the caller
+			// wait exactly that long instead of guessing.
+			const wait = Number(response.headers.get("retry-after"));
+			return { ...base, error: `HTTP ${String(response.status)}`, ...(Number.isFinite(wait) && wait > 0 ? { retryAfterS: wait } : {}) };
+		}
 		const body: unknown = await response.json();
 		if (provider === "anthropic") return { ...base, windows: parseAnthropicUsage(body) };
 		if (provider === "xai") return { ...base, windows: parseGrokUsage(body) };
