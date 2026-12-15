@@ -38,6 +38,19 @@ interface CatalogFile {
 	published?: Record<string, { at: number; version: string }>;
 	metadata?: { at: number; data: Record<string, unknown> };
 }
+/**
+ * Copilot identifies the calling IDE on every request: `/models` and chat both answer 400 ("missing
+ * Editor-Version header for IDE auth") without these. pi-ai carries them on its built-in models; a
+ * model only the live catalogue knows has none of its own, so it takes the baseline's.
+ */
+const COPILOT_HEADERS: Record<string, string> = {
+	"User-Agent": "GitHubCopilotChat/0.35.0",
+	"Editor-Version": "vscode/1.107.0",
+	"Editor-Plugin-Version": "copilot-chat/0.35.0",
+	"Copilot-Integration-Id": "vscode-chat",
+};
+export const copilotHeaders = (base: readonly Model<Api>[]): Record<string, string> =>
+	base.find((m) => m.headers?.["Editor-Version"])?.headers ?? COPILOT_HEADERS;
 export const catalogKey = (provider: string, identity: string): string =>
 	`${provider}:${createHash("sha256").update(identity).digest("hex").slice(0, 24)}`;
 
@@ -239,7 +252,10 @@ export class ModelCatalog {
 				headers.delete("authorization");
 				headers.set("x-api-key", auth.apiKey);
 			}
-		} else if (provider === "github-copilot") url = `${auth.baseUrl ?? "https://api.individual.githubcopilot.com"}/models`;
+		} else if (provider === "github-copilot") {
+			url = `${auth.baseUrl ?? "https://api.individual.githubcopilot.com"}/models`;
+			for (const [name, value] of Object.entries(copilotHeaders(base))) if (!headers.has(name)) headers.set(name, value);
+		}
 		else return { at: 0, models: [...base], source: "builtin" };
 		let body = await fetchJson(url, { headers, signal }, this.request, 4 << 20);
 		if (provider === "anthropic" && record(body) && Array.isArray(body.data)) {
@@ -313,7 +329,9 @@ export function parseModels(
 		if (caps.type && caps.type !== "chat") continue;
 		if (/^(text-embedding|whisper|tts-|dall-e|gpt-image)/.test(id)) continue;
 		const known = base.find((m) => m.id === id);
-		const { headers: _headers, ...facts } = known ?? {};
+		const { headers: knownHeaders, ...facts } = known ?? {};
+		// Copilot's IDE headers are the provider's, not a model fact: an unknown model needs them too.
+		const headers = provider === "github-copilot" ? (knownHeaders ?? copilotHeaders(base)) : undefined;
 		const info = record(metadata[id]) ? metadata[id] : {};
 		const limit = record(info.limit) ? info.limit : {};
 		const cost = { ...(record(info.cost) ? info.cost : {}), ...(record(row.cost) ? row.cost : {}) };
@@ -394,6 +412,7 @@ export function parseModels(
 				cacheWrite: number(cost.cache_write, known?.cost.cacheWrite),
 			},
 			...(levels ? { thinkingLevelMap: thinking } : {}),
+			...(headers ? { headers } : {}),
 		});
 		seen.add(id);
 	}

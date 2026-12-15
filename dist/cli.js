@@ -136324,11 +136324,11 @@ function createClient5(model2, context, apiKey, optionsHeaders, identity, fetch3
   const headers = { ...getIdentityHeaders(model2, identity), ...model2.headers };
   if (model2.provider === "github-copilot") {
     const hasImages = hasCopilotVisionInput(context.messages);
-    const copilotHeaders = buildCopilotDynamicHeaders({
+    const copilotHeaders2 = buildCopilotDynamicHeaders({
       messages: context.messages,
       hasImages
     });
-    Object.assign(headers, copilotHeaders);
+    Object.assign(headers, copilotHeaders2);
   }
   if (sessionId && compat.sendSessionAffinityHeaders) {
     if (compat.sessionAffinityFormat === "openrouter") {
@@ -137475,11 +137475,11 @@ function createClient6(model2, context, apiKey, optionsHeaders, identity, fetch3
   const headers = { ...getIdentityHeaders(model2, identity), ...model2.headers };
   if (model2.provider === "github-copilot") {
     const hasImages = hasCopilotVisionInput(context.messages);
-    const copilotHeaders = buildCopilotDynamicHeaders({
+    const copilotHeaders2 = buildCopilotDynamicHeaders({
       messages: context.messages,
       hasImages
     });
-    Object.assign(headers, copilotHeaders);
+    Object.assign(headers, copilotHeaders2);
   }
   if (sessionId) {
     if (compat.sessionAffinityFormat === "openrouter") {
@@ -200961,6 +200961,13 @@ function localVersion(command) {
   if (!cached || Date.now() - cached.at >= 10 * 6e4) local.set(command, { at: Date.now(), version: probeCliVersion(command) });
   return local.get(command)?.version;
 }
+var COPILOT_HEADERS = {
+  "User-Agent": "GitHubCopilotChat/0.35.0",
+  "Editor-Version": "vscode/1.107.0",
+  "Editor-Plugin-Version": "copilot-chat/0.35.0",
+  "Copilot-Integration-Id": "vscode-chat"
+};
+var copilotHeaders = (base) => base.find((m3) => m3.headers?.["Editor-Version"])?.headers ?? COPILOT_HEADERS;
 var catalogKey = (provider2, identity) => `${provider2}:${createHash7("sha256").update(identity).digest("hex").slice(0, 24)}`;
 async function fetchJson(url, init, request2 = fetch, limit3 = 16 << 20) {
   return JSON.parse(await fetchText(url, init, request2, limit3));
@@ -201119,8 +201126,10 @@ var ModelCatalog = class {
         headers.delete("authorization");
         headers.set("x-api-key", auth.apiKey);
       }
-    } else if (provider2 === "github-copilot") url = `${auth.baseUrl ?? "https://api.individual.githubcopilot.com"}/models`;
-    else return { at: 0, models: [...base], source: "builtin" };
+    } else if (provider2 === "github-copilot") {
+      url = `${auth.baseUrl ?? "https://api.individual.githubcopilot.com"}/models`;
+      for (const [name, value] of Object.entries(copilotHeaders(base))) if (!headers.has(name)) headers.set(name, value);
+    } else return { at: 0, models: [...base], source: "builtin" };
     let body = await fetchJson(url, { headers, signal }, this.request, 4 << 20);
     if (provider2 === "anthropic" && record(body) && Array.isArray(body.data)) {
       const rows = [...body.data];
@@ -201185,7 +201194,8 @@ function parseModels(provider2, body, base, metadata = {}) {
     if (caps.type && caps.type !== "chat") continue;
     if (/^(text-embedding|whisper|tts-|dall-e|gpt-image)/.test(id)) continue;
     const known = base.find((m3) => m3.id === id);
-    const { headers: _headers, ...facts } = known ?? {};
+    const { headers: knownHeaders, ...facts } = known ?? {};
+    const headers = provider2 === "github-copilot" ? knownHeaders ?? copilotHeaders(base) : void 0;
     const info = record(metadata[id]) ? metadata[id] : {};
     const limit3 = record(info.limit) ? info.limit : {};
     const cost = { ...record(info.cost) ? info.cost : {}, ...record(row.cost) ? row.cost : {} };
@@ -201229,7 +201239,8 @@ function parseModels(provider2, body, base, metadata = {}) {
         cacheRead: number(cost.cache_read, known?.cost.cacheRead),
         cacheWrite: number(cost.cache_write, known?.cost.cacheWrite)
       },
-      ...levels ? { thinkingLevelMap: thinking } : {}
+      ...levels ? { thinkingLevelMap: thinking } : {},
+      ...headers ? { headers } : {}
     });
     seen.add(id);
   }
