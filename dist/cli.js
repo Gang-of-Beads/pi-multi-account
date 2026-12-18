@@ -202041,6 +202041,7 @@ function probeCliVersion(command) {
 }
 
 // src/core/catalog.ts
+init_dist3();
 import { createHash as createHash7 } from "node:crypto";
 import { join as join40 } from "node:path";
 import { statSync as statSync9 } from "node:fs";
@@ -202306,13 +202307,7 @@ function parseModels(provider2, body, base, metadata = {}) {
     const supports = record(caps.supports) ? caps.supports : {};
     const endpoints2 = Array.isArray(row.supported_endpoints) ? row.supported_endpoints : [];
     const api = provider2 === "github-copilot" && endpoints2.length ? endpoints2.some((e2) => String(e2).endsWith("/messages")) ? "anthropic-messages" : endpoints2.some((e2) => String(e2).endsWith("/responses")) ? "openai-responses" : "openai-completions" : known?.api;
-    const levels = Array.isArray(row.supported_reasoning_levels) ? row.supported_reasoning_levels.map((l3) => record(l3) ? l3.effort : l3).filter((l3) => typeof l3 === "string") : void 0;
-    const thinking = {};
-    if (levels?.length) {
-      for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"]) {
-        thinking[level] = levels.includes(level) ? level : level === "off" && levels.includes("none") ? "none" : null;
-      }
-    }
+    const levels = Array.isArray(row.supported_reasoning_levels) ? row.supported_reasoning_levels.map((item) => record(item) ? item.effort : item).filter((level) => typeof level === "string" && level.length <= 40 && /^[a-z][a-z0-9_-]*$/.test(level) && !(level in Object.prototype) && level !== "prototype") : void 0;
     const modalities = Array.isArray(row.input_modalities) ? row.input_modalities : record(info.modalities) && Array.isArray(info.modalities.input) ? info.modalities.input : void 0;
     const context = [
       row.max_context_window,
@@ -202325,7 +202320,7 @@ function parseModels(provider2, body, base, metadata = {}) {
     ].find(positive) ?? 128e3;
     const output = [row.max_output_tokens, vendorLimits.max_output_tokens, limit3.output, known?.maxTokens].find(positive) ?? Math.min(8192, context);
     const number = (v2, fallback = 0) => typeof v2 === "number" && Number.isFinite(v2) && v2 >= 0 ? v2 : fallback;
-    out.push({
+    const model2 = {
       ...facts,
       id,
       name: String(row.display_name ?? row.name ?? info.name ?? known?.name ?? id),
@@ -202342,9 +202337,16 @@ function parseModels(provider2, body, base, metadata = {}) {
         cacheRead: number(cost.cache_read, known?.cost.cacheRead),
         cacheWrite: number(cost.cache_write, known?.cost.cacheWrite)
       },
-      ...levels ? { thinkingLevelMap: thinking } : {},
       ...headers ? { headers } : {}
-    });
+    };
+    if (levels) {
+      const defaults4 = getSupportedThinkingLevels({ ...model2, reasoning: true, thinkingLevelMap: {} });
+      const thinking = Object.fromEntries(defaults4.map((level) => [level, null]));
+      thinking.off = levels.includes("off") ? "off" : levels.includes("none") ? "none" : "none";
+      for (const level of levels.slice(0, 24)) if (level !== "none" && level !== "off") thinking[level] = level;
+      model2.thinkingLevelMap = thinking;
+    }
+    out.push(model2);
     seen.add(id);
   }
   return out;

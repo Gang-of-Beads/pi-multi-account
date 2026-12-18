@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ModelCatalog, parseModels, catalogKey, fetchJson, CODEX_FLOOR, clientVersion } from "../src/core/catalog.ts";
-import type { Model, Api } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type Model, type Api } from "@earendil-works/pi-ai";
 process.env.PI_MULTI_ACCOUNT_LOG = "0";
 const dir = () => mkdtempSync(join(tmpdir(), "pma-catalog-v1-"));
 const baseline: Model<Api>[] = [
@@ -58,6 +58,35 @@ const body = {
 	assert.equal(enriched[0].contextWindow, 872000, "the vendor's account-specific limit wins over models.dev");
 	assert.throws(() => parseModels("xai", {}, []), /no list/);
 	assert.deepEqual(parseModels("xai", { data: [{ id: "text-embedding-3" }, { id: "abc", capabilities: { type: "embeddings" } }] }, []), []);
+}
+{
+	// Keep vendor opt-ins for a newer pi, but only the host decides what /thinking offers.
+	delete process.env.PI_OFFLINE;
+	const path = dir();
+	let levels: unknown[] = ["none", { effort: "high" }, "max", { effort: "persistent" }, "ultra", "bad name", "__proto__", "constructor"];
+	const catalog = new ModelCatalog(path, async () => Response.json({ models: [{ slug: "gpt-6.3-astra", supported_reasoning_levels: levels }] }));
+	const refresh = async (account: string) => (await catalog.discover("openai-codex", account, {}, [], { signal: AbortSignal.timeout(2000), force: true })).models[0]!;
+	const first = await refresh("one");
+	const map = first.thinkingLevelMap as Record<string, string | null>;
+	assert.equal(map.persistent, "persistent");
+	assert.equal(map.ultra, "ultra");
+	assert.equal(map.max, "max", "a new mode never takes over Max");
+	assert.equal(map.off, "none");
+	for (const bad of ["bad name", "__proto__", "constructor"]) assert.ok(!Object.hasOwn(map, bad));
+	const offered = getSupportedThinkingLevels(first);
+	assert.deepEqual(offered.filter((level) => !["persistent", "ultra"].includes(level)), ["off", "high", "max"]);
+	assert.equal(parseModels("openai-codex", { models: [{ slug: "both", supported_reasoning_levels: ["off", "none", "low"] }] }, [])[0]!.thinkingLevelMap?.off, "off");
+	levels = ["low", "medium"];
+	const other = await refresh("two");
+	assert.deepEqual(getSupportedThinkingLevels(other), ["off", "low", "medium"], "off survives a vendor list without none");
+	const cached = new ModelCatalog(path).get(catalogKey("openai-codex", "one"))!.models[0]!;
+	assert.deepEqual(cached.thinkingLevelMap, map, "a different account's refresh cannot replace this model's levels");
+	levels = [{ effort: "high" }, "xhigh"];
+	const changed = await refresh("one");
+	assert.deepEqual(getSupportedThinkingLevels(changed), ["off", "high", "xhigh"]);
+	assert.ok(!Object.hasOwn(changed.thinkingLevelMap!, "persistent"), "withdrawn levels do not survive a refresh");
+	assert.equal(changed.thinkingLevelMap?.off, "none", "the vendor cannot take thinking off away");
+	console.log("ok: thinking levels follow the vendor per account and pi controls the picker");
 }
 {
 	// Copilot rejects /models and chat without its IDE headers; a model only the live catalogue lists needs them too.

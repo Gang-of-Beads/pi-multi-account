@@ -280,8 +280,28 @@ function accountStatus(provider: string, account: AccountRow | undefined, contro
 const TAG: Record<string, string> = { "needs sign-in": "sign-in", "limit reached": "limit", "on extra usage": "extra", "rate limited": "rate-limited", "not signed in": "not signed in" };
 const tagged = (name: string, status: PluginListStatus | undefined): string => (status === undefined ? name : `${name} (${TAG[status.label] ?? status.label})`);
 
-/** Whether an account can take a request now; a spent window without overage or a dead token cannot. */
-const usable = (status: PluginListStatus | undefined): boolean => status !== undefined && status.tone !== "problem" && status.label !== "limit reached";
+/**
+ * A member's own warning (e.g. overage) need not prevent a chain from serving. `undefined` means the
+ * account a chain names is gone, which is worse than one whose allowance was merely not read.
+ */
+const OVERAGE: PluginListStatus = { label: "on extra usage", tone: "attention" };
+function memberTone(status: PluginListStatus | undefined): PluginListStatus["tone"] {
+	// Signing in is the whole repair, whatever tone the refusal itself carries.
+	if (status?.label === "needs sign-in" || status?.label === "not signed in") return "attention";
+	if (status === undefined || status.label === "limit reached" || status.tone === "problem") return "problem";
+	// A 429 from the allowance endpoint does not prove that inference is blocked.
+	if (status.label === "unknown" || status.label === "rate limited") return "neutral";
+	// Overage answers; every other warning is fixed by signing in.
+	if (status.tone === "attention" && status.label !== OVERAGE.label) return "attention";
+	return "good";
+}
+
+/** A single working path is enough. An unknown member does not hide a dead one. */
+function availability(tones: PluginListStatus["tone"][]): PluginListStatus["tone"] {
+	if (tones.includes("good")) return "good";
+	if (tones.includes("attention")) return "attention";
+	return tones.includes("problem") || tones.length === 0 ? "problem" : "neutral";
+}
 
 const sameOrder = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((name, index) => name === b[index]);
 
@@ -311,25 +331,27 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 			continue;
 		}
 		const members = pool.order.map((name) => ({ name, status: accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls) }));
-		const ready = members.filter((member) => usable(member.status)).length;
+		const tones = members.map(({ status }) => memberTone(status));
+		const ready = tones.filter((tone) => tone === "good").length;
+		const tone = availability(tones);
 		// Each member says what keeps it from answering, so the chain is readable without opening rows.
 		// Overage is called out too: it still answers, but it costs money.
-		const chain = members.map((member) => (member.status !== undefined && (!usable(member.status) || member.status.label === "on extra usage") ? tagged(member.name, member.status) : member.name)).join(" → ");
+		const chain = members.map(({ name, status }, index) => tones[index] !== "good" || status?.label === "on extra usage" ? tagged(name, status) : name).join(" → ");
 		const twins = (aliases.get(signature) ?? []).filter((name) => name !== pool.name);
 		rows.push({
 			id: `pool:${pool.name}`,
 			title: `${pool.name}/*`,
 			...(twins.length === 0 ? {} : { value: `+${String(twins.length)} ${twins.length === 1 ? "alias" : "aliases"}` }),
 			detail: pool.order.length === 0 ? "no account to try" : chain,
-			status: pool.order.length === 0
-				? { label: "empty", tone: "problem" }
-				: ready === 0
-					? { label: "none usable", tone: "problem" }
-					: ready < pool.order.length
-						? { label: `${String(ready)} of ${String(pool.order.length)} usable`, tone: "attention" }
-						: pool.order.length === 1
-							? { label: "1 account, no fallback", tone: "attention" }
-							: { label: `${String(pool.order.length)} accounts, fails over`, tone: "good" },
+			status: {
+				tone,
+				label: pool.order.length === 0 ? "empty"
+					: tone === "neutral" ? "unknown"
+					: ready === 0 ? (tone === "attention" ? "sign-in to serve" : "none usable")
+					: ready < pool.order.length ? `${String(ready)} of ${String(pool.order.length)} usable`
+					: pool.order.length === 1 ? "1 account, no fallback"
+					: `${String(pool.order.length)} accounts, fails over`,
+			},
 		});
 	}
 	// A provider without an aggregate answers with its active account alone.
@@ -337,18 +359,16 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 		if (family.error !== undefined || routing.pools.some((pool) => pool.name === family.provider)) continue;
 		const stored = family.accounts.filter((account) => account.kind !== "builtin");
 		if (stored.length === 0) continue;
+		const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin") ?? stored[0];
+		const status = accountStatus(family.provider, active, controls);
+		// No stored account answers: the row says so instead of naming one that is not active.
+		const name = active === undefined ? "no active account" : active.kind === "builtin" ? "pi login" : active.name;
+		const tone = memberTone(status);
 		rows.push({
 			id: `active:${family.provider}`,
 			title: `${family.provider}/*`,
-			// The rows' own flag, so the chain and the rows can never disagree about who is active.
-			detail: `${(() => {
-				// The stored active account, else pi's own login; either says what keeps it from answering.
-				const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin");
-				const status = accountStatus(family.provider, active, controls);
-				const name = active === undefined ? "pi login" : active.kind === "builtin" ? "pi login" : active.name;
-				return usable(status) && status?.label !== "not signed in" ? name : tagged(name, status ?? { label: "unknown", tone: "neutral" });
-			})()} only`,
-			status: { label: "no fallback", tone: "neutral" },
+			detail: active !== undefined && tone === "good" ? `${name} only` : active !== undefined ? `${tagged(name, status)} only` : name,
+			status: { label: "no fallback", tone },
 		});
 	}
 	// A route is a chain of its own, in the same list and the same shape.
@@ -381,31 +401,25 @@ export function accountsListModel(
 	const groups: PluginListGroup[] = [];
 	const signing = controls.login();
 	const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
-	// The verdict is the page's first line: what needs a hand, in accounts. The chain below says who.
-	const needingSignIn = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "needs sign-in").map(() => family.provider));
-	const limited = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "limit reached").map(() => family.provider));
-	const unusableChains = routing.pools.filter((pool) => {
-		const family = families.find((candidate) => candidate.provider === pool.provider);
-		return pool.order.length > 0 && pool.order.every((name) => !usable(accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls)));
-	});
-	const verdict = needingSignIn.length > 0
-		? `${String(needingSignIn.length)} account${needingSignIn.length === 1 ? "" : "s"} need${needingSignIn.length === 1 ? "s" : ""} signing in`
-		: unusableChains.length > 0
-			? `${unusableChains.length === 1 ? "A chain has" : `${String(unusableChains.length)} chains have`} no usable account`
-			: limited.length > 0
-				? `${String(limited.length)} account${limited.length === 1 ? "" : "s"} at the limit`
-				: anyStored ? "Every account can answer" : "No accounts yet";
+	const routes = routingRows(families, routing, controls);
 	if (anyStored) {
-		// A limit a chain can work around is not alarming; a chain that cannot answer is.
-	const alarming = needingSignIn.length > 0 || unusableChains.length > 0;
-	// The row's own action is the fix for its rung: signing in is what rung 2 needs, and only a
-	// credential can be fixed from here. Everything else is served by reading again.
-	const firstNeedingSignIn = families
-		.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "needs sign-in").map((account) => ({ provider: family.provider, name: account.name })))[0];
-	const fix = firstNeedingSignIn === undefined
-		? undefined
-		: { id: "verdict:fix", label: "Sign in", primary: true, run: () => { controls.signIn(firstNeedingSignIn.provider, firstNeedingSignIn.name); } };
-	groups.push({
+		// The badge reports availability; the text and action still identify individual repairs.
+		const tones = routes.flatMap((row) => row.status ? [row.status.tone] : []);
+		const overall = availability(tones);
+		const blocked = tones.filter((tone) => tone === "problem" || tone === "attention").length;
+		const stored = families.flatMap(({ provider, accounts }) => accounts.filter((account) => account.kind !== "builtin")
+			.map((account) => ({ provider, name: account.name, status: accountStatus(provider, account, controls) })));
+		const needingSignIn = stored.filter(({ status }) => status?.label === "needs sign-in");
+		const limited = stored.filter(({ status }) => status?.label === "limit reached").length;
+		const count = needingSignIn.length;
+		const verdict = count > 0 ? `${count} account${count === 1 ? "" : "s"} need${count === 1 ? "s" : ""} signing in`
+			: blocked > 0 ? `${blocked === 1 ? "A chain has" : `${blocked} chains have`} no usable account`
+			: limited > 0 ? `${limited} account${limited === 1 ? "" : "s"} at the limit`
+			: tones.includes("neutral") ? "Availability unknown" : "Every account can answer";
+		const first = needingSignIn[0];
+		const fix = first === undefined ? undefined
+			: { id: "verdict:fix", label: "Sign in", primary: true, run: () => { controls.signIn(first.provider, first.name); } };
+		groups.push({
 			id: "verdict",
 			heading: "Accounts",
 			// One refresh for every allowance on the page: they are read in one call anyway.
@@ -413,14 +427,15 @@ export function accountsListModel(
 			rows: [{
 				id: "verdict:line",
 				title: verdict,
-				status: alarming
-					? { label: "attention", tone: "attention" }
-					: limited.length > 0 ? { label: "still serving", tone: "neutral" } : { label: "ok", tone: "good" },
+				status: {
+					tone: overall,
+					label: overall === "problem" ? "unavailable" : overall === "attention" ? "needs sign-in" : overall === "neutral" ? "unknown"
+						: count || blocked || limited ? "still serving" : "ok",
+				},
 				...(fix === undefined ? {} : { action: fix }),
 			}],
 		});
 	}
-	const routes = routingRows(families, routing, controls);
 	if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
 	// Spend is an instrument: the chains above decide who answers, this only says what has been spent.
 	if (anyStored) {

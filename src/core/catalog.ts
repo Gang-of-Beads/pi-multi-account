@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { statSync } from "node:fs";
-import type { Api, Model, ModelAuth, ThinkingLevelMap } from "@earendil-works/pi-ai";
+import { getSupportedThinkingLevels, type Api, type Model, type ModelAuth } from "@earendil-works/pi-ai";
 import { highestVersion, isCliVersion, probeCliVersion } from "../cli-version.ts";
 import { FileAccountStorageBackend } from "@narumitw/pi-accounts/src/storage.ts";
 import { readJson, record, positive, offline } from "./storage.ts";
@@ -347,14 +347,9 @@ export function parseModels(
 						: "openai-completions"
 				: known?.api;
 		const levels = Array.isArray(row.supported_reasoning_levels)
-			? row.supported_reasoning_levels.map((l) => (record(l) ? l.effort : l)).filter((l): l is string => typeof l === "string")
+			? row.supported_reasoning_levels.map((item) => record(item) ? item.effort : item)
+				.filter((level): level is string => typeof level === "string" && level.length <= 40 && /^[a-z][a-z0-9_-]*$/.test(level) && !(level in Object.prototype) && level !== "prototype")
 			: undefined;
-		const thinking: ThinkingLevelMap = {};
-		if (levels?.length) {
-			for (const level of ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const) {
-				thinking[level] = levels.includes(level) ? level : level === "off" && levels.includes("none") ? "none" : null;
-			}
-		}
 		const modalities = Array.isArray(row.input_modalities)
 			? row.input_modalities
 			: record(info.modalities) && Array.isArray(info.modalities.input)
@@ -374,7 +369,7 @@ export function parseModels(
 			[row.max_output_tokens, vendorLimits.max_output_tokens, limit.output, known?.maxTokens].find(positive) ?? Math.min(8192, context);
 		const number = (v: unknown, fallback = 0): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback);
 		// Unknown models do not inherit a sibling's price or unverified protocol flags.
-		out.push({
+		const model: Model<Api> = {
 			...facts,
 			id,
 			name: String(row.display_name ?? row.name ?? info.name ?? known?.name ?? id),
@@ -411,9 +406,18 @@ export function parseModels(
 				cacheRead: number(cost.cache_read, known?.cost.cacheRead),
 				cacheWrite: number(cost.cache_write, known?.cost.cacheWrite),
 			},
-			...(levels ? { thinkingLevelMap: thinking } : {}),
 			...(headers ? { headers } : {}),
-		});
+		};
+		if (levels) {
+			// Hide pi's default-on levels first. Keep vendor opt-ins in the cache; pi decides which it can offer.
+			const defaults = getSupportedThinkingLevels({ ...model, reasoning: true, thinkingLevelMap: {} });
+			const thinking: Record<string, string | null> = Object.fromEntries(defaults.map((level) => [level, null]));
+			// Turning thinking off stays possible unless the vendor says the mode has no off.
+			thinking.off = levels.includes("off") ? "off" : levels.includes("none") ? "none" : "none";
+			for (const level of levels.slice(0, 24)) if (level !== "none" && level !== "off") thinking[level] = level;
+			model.thinkingLevelMap = thinking;
+		}
+		out.push(model);
 		seen.add(id);
 	}
 	return out;

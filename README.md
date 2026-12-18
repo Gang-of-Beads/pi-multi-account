@@ -105,7 +105,8 @@ A pool named `anthropic` deliberately replaces the native Anthropic provider, so
 | `pi-multi-account usage [provider] [account]` | Remaining allowance of subscription accounts; `--json` for data, also `GET /v1/usage` with an admin key |
 | `/routes [add <id> <provider/model>...]` | List or create shared cross-provider routes |
 | `/gateway start [port]`, `stop`, `status`, `key` | Explicitly manage an optional HTTP listener and caller keys |
-| `/fast [on\|off\|status]` | Codex Fast mode for this session; see [Codex Fast mode](#codex-fast-mode) |
+| `/codex-fast [on\|off\|status]` | Priority service for this session. `/fast` remains an alias. |
+| `/codex-persistent [on\|off\|status]` | [Persistent mode](#codex-persistent-mode) for this session on a supported Codex subscription model |
 | `/pool-create [name] [accounts...]` | Create a pool; omitted accounts can be chosen interactively |
 | `/pool-add`, `/pool-remove`, `/pool-delete` | Change or delete a pool |
 
@@ -155,6 +156,8 @@ tail -f ~/.pi/agent/pi-multi-account.log
 
 Model IDs no longer have to wait for a pi-ai or plugin release. Codex and Grok query their account's vendor catalog; vendor metadata takes priority and models.dev fills missing facts. `/pma-models` forces a refresh. Cached catalogs remain available offline, and an older client-version claim cannot hide new Codex models when a newer CLI/npm version is known.
 
+Thinking levels follow the account's `supported_reasoning_levels` on the same refresh. Run `/pma-models` and reopen `/thinking` to see the choices supported by the running pi version in the TUI or PI WEB. The catalog can retain newer names such as `persistent` and `ultra` before pi supports them. Discovery alone does not implement those modes or change what `max` sends.
+
 Anthropic subscription entitlements are less discoverable: only models its endpoint listed are offered, with models.dev enriching their metadata, and a failed discovery keeps the last good or built-in catalogue instead of inventing IDs. Existing entries in `src/models.ts` remain an offline safety net, not the main update mechanism. Unknown prices are unpriced (numeric zero for Pi's required schema), not evidence that a model is free. New wire protocols or compatibility requirements can still require an update. See [model discovery and its limits](docs/gateway.md#model-discovery).
 
 ## Grok (xAI subscription)
@@ -198,11 +201,19 @@ Shaping is attached in the runtime's `prepareRequest` patch, not only to pi's `b
 
 A successful `/compact` therefore no longer carries the assistant's reasoning into the summary. That is the deliberate trade: the alternative is a summarization request that is refused outright.
 
+## Codex Persistent mode
+
+Select a Codex subscription model, for example `codex-work/gpt-6.3-astra`, and run `/codex-persistent on` before sending your task. Use `/codex-persistent status` to check the mode and `/codex-persistent off` to stop applying it to subsequent requests. Stop an in-flight request with the normal Stop control. A bare command toggles either Codex mode. Both overrides live in memory for the current session only: a fork, reload or new session starts with the defaults.
+
+This is an experimental Codex subscription feature, not a new `/thinking` level or a public OpenAI API-key setting. PMA checks that the selected model advertises `persistent` (refresh with `/pma-models`). Switching to an unsupported model turns it off. Like the [Codex client](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/protocol/src/openai_models/reasoning_effort.rs), PMA uses `disabled` instead of fixed effort on the wire and supplies time and task guidance. Your normal thinking selection is unchanged. Some backends reject that value; PMA reports the failure rather than replaying the task.
+
+Persistent requests can use substantially more tokens. PMA gives each user task a 24-hour budget, refreshed after twelve hours of work as the Codex catalog does, checked before each request and enforced by a timer so a runaway turn stops even without another request. It supplies the clock tool and reminders the model paces itself with. It does not re-prompt after a final answer, run a background scheduler or grant any additional permissions.
+
 ## Codex Fast mode
 
 Codex has a faster service tier, which OpenAI renamed from Priority processing to **Fast mode** (they are the same thing: the REST API accepts `service_tier: "fast"` and `"priority"`, while the ChatGPT Codex backend accepts only `"priority"` and answers `400 Unsupported service_tier: fast` for the other). Your subscription's own catalog advertises it as `priority`, "1.5x speed, increased usage", and Fast turns spend about 2.5x the subscription usage.
 
-`/fast on` sends it for this session; `PI_MULTI_ACCOUNT_CODEX_FAST=1` does it for every session. Measured here on `gpt-5.6-sol` with thinking off, alternating identical prompts: 10.5s / 12.8s / 10.5s without it and 2.3s / 2.7s / 3.6s with it, and 5.8s against 2.7s for a single pair on the default websocket transport. It applies to the Codex providers only (`openai-codex`, `codex`, `codex-<account>`), so `/fast status` on another model says so and nothing changes.
+`/codex-fast on` sends it for this session; `PI_MULTI_ACCOUNT_CODEX_FAST=1` sets the default for all sessions. A session's `/codex-fast off` overrides that default only for its own requests. Standalone requests without a matching session ID, such as summaries, use the environment default. Measured here on `gpt-5.6-sol` with thinking off, alternating identical prompts: 10.5s / 12.8s / 10.5s without it and 2.3s / 2.7s / 3.6s with it, and 5.8s against 2.7s for a single pair on the default websocket transport. It applies to the Codex providers only (`openai-codex`, `codex`, `codex-<account>`), so `/fast status` on another model says so and nothing changes.
 
 The extension has to do this because pi loses the field on the way: pi-ai's `openai-codex` adapter reads `options.serviceTier` and writes it to the body, but `buildBaseOptions` rebuilds the options for `streamSimple` — the path the runtime calls — without it, so a tier set on the request options never reaches the wire ([earendil-works/pi#11040](https://github.com/earendil-works/pi/issues/11040), with a fix in [#11042](https://github.com/earendil-works/pi/pull/11042)). Setting it on the payload instead survives both. Until that lands, pi's own cost figure for a Fast turn stays at 1x while the subscription spends 2.5x — the field is also set on the options, so the figure corrects itself the day pi forwards it.
 

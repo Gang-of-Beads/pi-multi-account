@@ -134,7 +134,19 @@ function accountStatus(provider, account, controls) {
 }
 var TAG = { "needs sign-in": "sign-in", "limit reached": "limit", "on extra usage": "extra", "rate limited": "rate-limited", "not signed in": "not signed in" };
 var tagged = (name, status) => status === void 0 ? name : `${name} (${TAG[status.label] ?? status.label})`;
-var usable = (status) => status !== void 0 && status.tone !== "problem" && status.label !== "limit reached";
+var OVERAGE = { label: "on extra usage", tone: "attention" };
+function memberTone(status) {
+  if (status?.label === "needs sign-in" || status?.label === "not signed in") return "attention";
+  if (status === void 0 || status.label === "limit reached" || status.tone === "problem") return "problem";
+  if (status.label === "unknown" || status.label === "rate limited") return "neutral";
+  if (status.tone === "attention" && status.label !== OVERAGE.label) return "attention";
+  return "good";
+}
+function availability(tones) {
+  if (tones.includes("good")) return "good";
+  if (tones.includes("attention")) return "attention";
+  return tones.includes("problem") || tones.length === 0 ? "problem" : "neutral";
+}
 function routingRows(families, routing, controls) {
   const rows = [];
   const pools = [...routing.pools].sort((a, b) => Number(b.name === b.provider) - Number(a.name === a.provider));
@@ -155,32 +167,35 @@ function routingRows(families, routing, controls) {
       continue;
     }
     const members = pool.order.map((name) => ({ name, status: accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls) }));
-    const ready = members.filter((member) => usable(member.status)).length;
-    const chain = members.map((member) => member.status !== void 0 && (!usable(member.status) || member.status.label === "on extra usage") ? tagged(member.name, member.status) : member.name).join(" \u2192 ");
+    const tones = members.map(({ status }) => memberTone(status));
+    const ready = tones.filter((tone2) => tone2 === "good").length;
+    const tone = availability(tones);
+    const chain = members.map(({ name, status }, index) => tones[index] !== "good" || status?.label === "on extra usage" ? tagged(name, status) : name).join(" \u2192 ");
     const twins = (aliases.get(signature) ?? []).filter((name) => name !== pool.name);
     rows.push({
       id: `pool:${pool.name}`,
       title: `${pool.name}/*`,
       ...twins.length === 0 ? {} : { value: `+${String(twins.length)} ${twins.length === 1 ? "alias" : "aliases"}` },
       detail: pool.order.length === 0 ? "no account to try" : chain,
-      status: pool.order.length === 0 ? { label: "empty", tone: "problem" } : ready === 0 ? { label: "none usable", tone: "problem" } : ready < pool.order.length ? { label: `${String(ready)} of ${String(pool.order.length)} usable`, tone: "attention" } : pool.order.length === 1 ? { label: "1 account, no fallback", tone: "attention" } : { label: `${String(pool.order.length)} accounts, fails over`, tone: "good" }
+      status: {
+        tone,
+        label: pool.order.length === 0 ? "empty" : tone === "neutral" ? "unknown" : ready === 0 ? tone === "attention" ? "sign-in to serve" : "none usable" : ready < pool.order.length ? `${String(ready)} of ${String(pool.order.length)} usable` : pool.order.length === 1 ? "1 account, no fallback" : `${String(pool.order.length)} accounts, fails over`
+      }
     });
   }
   for (const family of families) {
     if (family.error !== void 0 || routing.pools.some((pool) => pool.name === family.provider)) continue;
     const stored = family.accounts.filter((account) => account.kind !== "builtin");
     if (stored.length === 0) continue;
+    const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin") ?? stored[0];
+    const status = accountStatus(family.provider, active, controls);
+    const name = active === void 0 ? "no active account" : active.kind === "builtin" ? "pi login" : active.name;
+    const tone = memberTone(status);
     rows.push({
       id: `active:${family.provider}`,
       title: `${family.provider}/*`,
-      // The rows' own flag, so the chain and the rows can never disagree about who is active.
-      detail: `${(() => {
-        const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin");
-        const status = accountStatus(family.provider, active, controls);
-        const name = active === void 0 ? "pi login" : active.kind === "builtin" ? "pi login" : active.name;
-        return usable(status) && status?.label !== "not signed in" ? name : tagged(name, status ?? { label: "unknown", tone: "neutral" });
-      })()} only`,
-      status: { label: "no fallback", tone: "neutral" }
+      detail: active !== void 0 && tone === "good" ? `${name} only` : active !== void 0 ? `${tagged(name, status)} only` : name,
+      status: { label: "no fallback", tone }
     });
   }
   for (const route of routing.routes)
@@ -196,18 +211,19 @@ function accountsListModel(families, now, controls, readState = { reading: false
   const groups = [];
   const signing = controls.login();
   const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
-  const needingSignIn = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "needs sign-in").map(() => family.provider));
-  const limited = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "limit reached").map(() => family.provider));
-  const unusableChains = routing.pools.filter((pool) => {
-    const family = families.find((candidate) => candidate.provider === pool.provider);
-    return pool.order.length > 0 && pool.order.every((name) => !usable(accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls)));
-  });
-  const verdict = needingSignIn.length > 0 ? `${String(needingSignIn.length)} account${needingSignIn.length === 1 ? "" : "s"} need${needingSignIn.length === 1 ? "s" : ""} signing in` : unusableChains.length > 0 ? `${unusableChains.length === 1 ? "A chain has" : `${String(unusableChains.length)} chains have`} no usable account` : limited.length > 0 ? `${String(limited.length)} account${limited.length === 1 ? "" : "s"} at the limit` : anyStored ? "Every account can answer" : "No accounts yet";
+  const routes = routingRows(families, routing, controls);
   if (anyStored) {
-    const alarming = needingSignIn.length > 0 || unusableChains.length > 0;
-    const firstNeedingSignIn = families.flatMap((family) => family.accounts.filter((account) => account.kind !== "builtin" && accountStatus(family.provider, account, controls)?.label === "needs sign-in").map((account) => ({ provider: family.provider, name: account.name })))[0];
-    const fix = firstNeedingSignIn === void 0 ? void 0 : { id: "verdict:fix", label: "Sign in", primary: true, run: () => {
-      controls.signIn(firstNeedingSignIn.provider, firstNeedingSignIn.name);
+    const tones = routes.flatMap((row) => row.status ? [row.status.tone] : []);
+    const overall = availability(tones);
+    const blocked = tones.filter((tone) => tone === "problem" || tone === "attention").length;
+    const stored = families.flatMap(({ provider, accounts }) => accounts.filter((account) => account.kind !== "builtin").map((account) => ({ provider, name: account.name, status: accountStatus(provider, account, controls) })));
+    const needingSignIn = stored.filter(({ status }) => status?.label === "needs sign-in");
+    const limited = stored.filter(({ status }) => status?.label === "limit reached").length;
+    const count = needingSignIn.length;
+    const verdict = count > 0 ? `${count} account${count === 1 ? "" : "s"} need${count === 1 ? "s" : ""} signing in` : blocked > 0 ? `${blocked === 1 ? "A chain has" : `${blocked} chains have`} no usable account` : limited > 0 ? `${limited} account${limited === 1 ? "" : "s"} at the limit` : tones.includes("neutral") ? "Availability unknown" : "Every account can answer";
+    const first = needingSignIn[0];
+    const fix = first === void 0 ? void 0 : { id: "verdict:fix", label: "Sign in", primary: true, run: () => {
+      controls.signIn(first.provider, first.name);
     } };
     groups.push({
       id: "verdict",
@@ -219,12 +235,14 @@ function accountsListModel(families, now, controls, readState = { reading: false
       rows: [{
         id: "verdict:line",
         title: verdict,
-        status: alarming ? { label: "attention", tone: "attention" } : limited.length > 0 ? { label: "still serving", tone: "neutral" } : { label: "ok", tone: "good" },
+        status: {
+          tone: overall,
+          label: overall === "problem" ? "unavailable" : overall === "attention" ? "needs sign-in" : overall === "neutral" ? "unknown" : count || blocked || limited ? "still serving" : "ok"
+        },
         ...fix === void 0 ? {} : { action: fix }
       }]
     });
   }
-  const routes = routingRows(families, routing, controls);
   if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
   if (anyStored) {
     const summary = controls.spendSummary();
@@ -799,8 +817,6 @@ function page(html, svg, call, ui, context, state) {
   const SNAPSHOT_MAX_AGE_MS = 12 * 36e5;
   const SNAPSHOT_ORIGIN = globalThis.location?.origin ?? "";
   const restoreSnapshot = () => {
-    if (state.restored === true) return;
-    state.restored = true;
     try {
       const held = globalThis.localStorage?.getItem(SNAPSHOT_KEY);
       if (held === null || held === void 0) return;
@@ -1045,12 +1061,14 @@ function page(html, svg, call, ui, context, state) {
       const viewActions = () => [
         // Unsaved as the default is still unsaved: without a record there is nothing to keep.
         ...state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => {
+          state.viewEdited = true;
           void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => {
             state.saved = current;
             redraw();
           }).catch(() => void 0);
         } }],
         ...state.saved === void 0 ? [] : [{ label: "Reset", run: () => {
+          state.viewEdited = true;
           void call(CHANNELS.viewReset).then(() => {
             state.saved = void 0;
             redraw();
@@ -1060,6 +1078,7 @@ function page(html, svg, call, ui, context, state) {
       const priced = Object.keys(state.rates ?? {}).length > 0;
       const pricesNote = html`<div style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px);padding:4px 0">Prices come from <span style="font-family:var(--pi-font-mono,monospace)">models.json</span> (cost per model); a model without one uses the built-in card.</div>`;
       const choice = (options, chosen, pick) => options.map(([value, label]) => host.renderButton({ label, primary: value === chosen, run: () => {
+        state.viewEdited = true;
         pick(value);
         redraw();
       } }));
@@ -1095,6 +1114,7 @@ function page(html, svg, call, ui, context, state) {
     if (state.ticking !== void 0) return;
     let ticks = 0;
     const tick = setInterval(() => {
+      if (globalThis.document?.visibilityState === "hidden") return;
       ticks += 1;
       if (ticks % 30 === 0) void readHistory();
       if (ticks % 22 === 1 && state.at > 0) void readUsage();
@@ -1110,19 +1130,28 @@ function page(html, svg, call, ui, context, state) {
     tick.unref?.();
   };
   watchStore();
-  void call(CHANNELS.viewRead).then((answer2) => {
-    const keys = ["view", "metric", "scale", "dimension"];
-    if (typeof answer2 !== "object" || answer2 === null) return;
-    const held = keys.map((key) => Reflect.get(answer2, key));
-    if (held.some((value) => typeof value !== "string")) return;
-    state.view = held[0];
-    state.metric = held[1];
-    state.scale = held[2];
-    state.dimension = held[3];
-    state.saved = held.join("|");
-    redraw();
-  }).catch(() => void 0);
-  restoreSnapshot();
+  if (!state.restored) {
+    state.restored = true;
+    restoreSnapshot();
+    void call(CHANNELS.viewRead).then((answer2) => {
+      if (state.ticking === void 0 || state.saved !== void 0) return;
+      const keys = ["view", "metric", "scale", "dimension"];
+      if (typeof answer2 !== "object" || answer2 === null) return;
+      const views = ["bars", "stacked", "heatmap"], metrics = ["tokens", "cost"];
+      const scales = ["hours", "days", "week"], dimensions = ["accounts", "models", "providers"];
+      const lists = [views, metrics, scales, dimensions];
+      const held = keys.map((key, index) => {
+        const value = Reflect.get(answer2, key);
+        const list = lists[index] ?? [];
+        return typeof value === "string" && list.includes(value) ? value : String(state[key]);
+      });
+      if (!state.viewEdited) {
+        [state.view, state.metric, state.scale, state.dimension] = held;
+      }
+      state.saved = held.join("|");
+      redraw();
+    }).catch(() => void 0);
+  }
   if (state.at === 0 && !state.reading && !state.failed) {
     state.reading = true;
     void read().then(redraw);

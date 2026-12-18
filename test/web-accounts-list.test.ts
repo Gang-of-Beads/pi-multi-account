@@ -133,7 +133,7 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	assert.equal(rows[0]!.title, "anthropic/*");
 	assert.equal(rows[0]!.detail, "personal → work → personal-api", "the fallback order, as the runtime tries it");
 	assert.deepEqual(rows[0]!.status, { label: "3 accounts, fails over", tone: "good" });
-	assert.deepEqual(rows[2]!.status, { label: "1 account, no fallback", tone: "attention" });
+	assert.deepEqual(rows[2]!.status, { label: "1 account, no fallback", tone: "good" });
 	assert.deepEqual(rows[3]!.status, { label: "empty", tone: "problem" });
 	assert.equal(rows[4]!.detail, "work only", "without an aggregate the active account alone answers");
 	assert.equal(rows[5]!.detail, "pi login (not signed in) only", "and with none active, pi's own login does, saying it has no credential");
@@ -160,11 +160,36 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	const chainOf = (order: string[]) => group(accountsListModel(families, Date.now(), control.value, undefined, pools(order)), "routing")!.rows[0]!;
 	const mixed = chainOf(["personal", "work", "spare", "dead"]);
 	assert.equal(mixed.detail, "personal → work (limit) → spare (extra) → dead (sign-in)", "short tags say what keeps each member out");
-	assert.deepEqual(mixed.status, { label: "2 of 4 usable", tone: "attention" }, "overage still answers; a spent window and a dead token do not");
-	assert.deepEqual(chainOf(["work", "dead"]).status, { label: "none usable", tone: "problem" });
+	assert.deepEqual(mixed.status, { label: "2 of 4 usable", tone: "good" }, "overage still answers; a spent window and a dead token do not");
+	assert.deepEqual(chainOf(["work", "dead"]).status, { label: "sign-in to serve", tone: "attention" }, "signing in is the repair, not a dead end");
+	// A renamed or removed member still named by a pool, and one whose allowance was merely not read.
+	assert.deepEqual(chainOf(["personal", "gone"]).status, { label: "1 of 2 usable", tone: "good" }, "a live member outranks a dead name");
+	assert.deepEqual(chainOf(["gone", "personal"]).status.tone, "good");
+	assert.deepEqual(chainOf(["gone"]).status, { label: "none usable", tone: "problem" }, "a gone account is a dead end, not unknown");
+	const stale = controls({ "anthropic/gone": { kind: "read", windows: [] }, "anthropic/dead": { kind: "failed", error: "HTTP 429" } });
+	const staleChain = (order: string[]) => group(accountsListModel(families, Date.now(), stale.value, undefined, pools(order)), "routing")!.rows[0]!;
+	assert.equal(staleChain(["dead"]).status!.tone, "neutral", "a 429 is unknown, never red");
+	assert.equal(staleChain(["dead", "gone"]).status!.tone, "problem", "unknown must not hide a dead member");
+	for (const [order, tone] of [
+		[["dead", "personal"], "good"],
+		[["work", "spare"], "good"],
+		[["dead"], "attention"],
+		[["work", "dead"], "attention"],
+		[["work"], "problem"],
+		[[], "problem"],
+	] as const) {
+		const model = accountsListModel([families[0]!], Date.now(), control.value, undefined, pools([...order]));
+		for (const id of ["routing", "verdict"]) assert.equal(group(model, id)!.rows[0]!.status?.tone, tone, `${id}: ${order.join(" → ")}`);
+	}
 	assert.deepEqual(chainOf(["personal", "spare"]).status, { label: "2 accounts, fails over", tone: "good" });
 	const codex = group(accountsListModel(families, Date.now(), control.value, undefined, pools(["personal"])), "routing")!.rows.find((row) => row.id === "active:openai-codex")!;
 	assert.equal(codex.detail, "work (limit) only", "a single-account provider says its one account is out");
+	assert.equal(codex.status?.tone, "problem");
+	const multiple = accountsListModel(families, Date.now(), control.value, undefined, pools(["personal", "dead"]));
+	assert.equal(group(multiple, "verdict")!.rows[0]!.status?.tone, "good", "a working path keeps the overall light green");
+	const throttled = controls({ "anthropic/personal": { kind: "failed", error: "HTTP 429" } });
+	const unknown = accountsListModel([families[0]!], Date.now(), throttled.value, undefined, pools(["personal"]));
+	assert.equal(group(unknown, "verdict")!.rows[0]!.status?.tone, "neutral", "a failed allowance check is not an outage");
 	assert.deepEqual(group(accountsListModel(families, Date.now(), control.value), "anthropic")!.rows.find((row) => row.title === "spare")!.status, { label: "on extra usage", tone: "attention" }, "the row and the chain say the same");
 	console.log("ok: the chain shows which members can answer now");
 }
@@ -176,9 +201,11 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	assert.deepEqual(failed.status, { label: "unknown", tone: "neutral" });
 	assert.equal(failed.detail, "accounts could not be read (account list anthropic failed)");
 	const families = (signedIn: boolean) => [family({ provider: "xai", label: "xAI", accounts: [login({ active: true, signedIn }), account("work")] })];
-	const xai = (signedIn: boolean) => group(accountsListModel(families(signedIn), Date.now(), controls().value), "routing")!.rows[0]!.detail;
-	assert.equal(xai(false), "pi login (not signed in) only", "the chain and the row agree the login is missing");
-	assert.equal(xai(true), "pi login only");
+	const xai = (signedIn: boolean) => group(accountsListModel(families(signedIn), Date.now(), controls().value), "routing")!.rows[0]!;
+	assert.equal(xai(false).detail, "pi login (not signed in) only", "the chain and the row agree the login is missing");
+	assert.equal(xai(false).status?.tone, "attention");
+	assert.equal(xai(true).detail, "pi login only");
+	assert.equal(xai(true).status?.tone, "good");
 	console.log("ok: an unreadable pool is unknown; an unsigned login is named in its chain");
 }
 
@@ -417,8 +444,8 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.match(page.render(), /Reading the accounts…/);
 	await settled();
 	assert.equal(lists(), 1, "a failed list is read once, not on every draw");
-	assert.equal(page.ops.filter(([operation]) => operation === "accounts.view.read").length, 1, "the saved view is read once too");
 	const failed = page.render();
+	assert.equal(page.ops.filter(([operation]) => operation === "accounts.view.read").length, 1, "a failed saved-view read is not retried on redraw");
 	assert.match(failed, /The accounts could not be read/);
 	assert.match(failed, /connection refused/);
 	assert.match(failed, /Try again/);
@@ -830,26 +857,88 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	console.log("ok: the day heat map is labelled in days");
 }
 
-// A view loaded from the server is the saved one already: no Save view until it changes.
+// A saved view must not create a read → redraw → read loop (#19).
 {
-	const page = harness(async (operation) => {
-		if (operation === "accounts.view.read") return { view: "bars", metric: "cost", scale: "days", dimension: "models" };
+	const saved = { view: "bars", metric: "cost", scale: "days", dimension: "models" };
+	const panel = (view: Promise<typeof saved>) => harness(async (operation) => {
+		if (operation === "accounts.view.read") return view;
 		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", active: "w", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] } };
 		if (operation === "accounts.history") return { now: Date.now(), hours: [], days: [], week: [], quota: {} };
 		return undefined;
 	});
+	const page = panel(Promise.resolve(saved));
 	page.render();
 	await settled();
+	const renders = page.renders();
 	page.render();
+	await settled();
+	assert.equal(page.renders(), renders, "honouring the saved view's redraw must not request another redraw");
 	page.openRow(page.groups().find((g) => g.id === "usage")!.rows[0]!.title);
-	page.render();
+	assert.match(page.render(), /Cost · bars · by model/);
 	assert.equal(page.labels().includes("Save view"), false, "the saved view loads without demanding a save");
 	page.press(page.labels().find((label) => label.startsWith("▸ ") || label.startsWith("▾ "))!);
 	page.render();
 	page.press("By provider");
-	page.render();
+	await settled();
+	assert.match(page.render(), /Cost · bars · by provider/);
 	assert.equal(page.labels().includes("Save view"), true, "changing anything offers the save again");
-	console.log("ok: a loaded view is the saved one, and changing it offers a save");
+	assert.equal(page.ops.filter(([op]) => op === "accounts.view.read").length, 1);
+	const resets = page.labels().filter((label) => label === "Reset").length;
+	page.press("Reset");
+	await settled();
+	page.render();
+	assert.equal(page.labels().filter((label) => label === "Reset").length, resets, "a reset actually clears the saved record");
+	page.dispose();
+
+	const pendingPanel = async () => {
+		let release!: () => void;
+		const slow = panel(new Promise((resolve) => { release = () => resolve(saved); }));
+		slow.render();
+		await settled();
+		slow.render();
+		slow.openRow(slow.groups().find((g) => g.id === "usage")!.rows[0]!.title);
+		slow.render();
+		assert.equal(slow.ops.filter(([op]) => op === "accounts.view.read").length, 1, "one read per panel even while pending");
+		return { slow, release };
+	};
+	const { slow, release } = await pendingPanel();
+	slow.press("▸ Tokens · stacked · by account");
+	slow.render();
+	slow.press("By provider");
+	release();
+	await settled();
+	const edited = slow.render();
+	assert.match(edited, /Tokens · stacked · by provider/, "a late read cannot undo a selection");
+	assert.match(edited, /Reset/, "the previous save is still recognised");
+	slow.dispose();
+
+	const saving = await pendingPanel();
+	saving.slow.press("Save view");
+	await settled();
+	saving.release();
+	await settled();
+	assert.doesNotMatch(saving.slow.render(), /Save view|Cost · bars/, "a late read cannot replace a newer save");
+	saving.slow.dispose();
+
+	// Reset while the saved-view read is still in flight must not be undone by it.
+	const resetting = await pendingPanel();
+	resetting.release();
+	await settled();
+	assert.match(resetting.slow.render(), /Cost · bars · by model/);
+	resetting.slow.press("Reset");
+	await settled();
+	const kept = resetting.slow.labels().filter((label) => label === "Reset").length;
+	resetting.slow.render();
+	assert.equal(resetting.slow.labels().filter((label) => label === "Reset").length, kept, "a reset sticks");
+	resetting.slow.dispose();
+
+	const closed = await pendingPanel();
+	closed.slow.dispose();
+	const before = closed.slow.renders();
+	closed.release();
+	await settled();
+	assert.equal(closed.slow.renders(), before, "a disposed panel does not request a redraw");
+	console.log("ok: the saved view loads once per panel and never undoes edits");
 }
 
 // The page paints the last answer from the browser first, says when it was read, and replaces it.

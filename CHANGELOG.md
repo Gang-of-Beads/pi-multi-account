@@ -1,3 +1,17 @@
+## 1.10.0
+
+- Add `/codex-persistent [on|off|status]` for Codex subscription models that advertise Persistent.
+  This experimental mode uses a 24-hour task budget, enforced by a timer and renewed after 12 h of work;
+  it can consume substantially more tokens.
+- Add `/codex-fast [on|off|status]` and keep `/fast` as an alias. Fast overrides now apply only to
+  the requesting session, even when several sessions share one PI WEB daemon. Both modes reset on reload.
+- Refresh thinking-level mappings per account from the vendor catalog without a fixed PMA list.
+  The TUI and PI WEB still offer only modes supported by the running pi version.
+- Accounts shows a green chain when any member can serve, amber when sign-in is needed to
+  restore service, red when no path is available, and gray for unknown availability.
+- Fix an Accounts panel request loop that could stall PI WEB (#19). The panel reads its saved
+  chart view once per activation, and a late response no longer undoes a selection or save.
+
 ## 1.9.1
 
 The same release as 1.9.0 below: its first publish run left 1.9.0 staged and the retried run

@@ -172,8 +172,9 @@ interface PageState {
 	seen: string;
 	/** When the cache on screen was read, so the words can say "showing 14:03" instead of a blank page. */
 	cachedAt?: number;
-	/** The snapshot is restored once per activation, before the first paint. */
+	/** Restore the snapshot and request the saved view once per activation. */
 	restored?: boolean;
+	viewEdited?: boolean;
 	ticking?: ReturnType<typeof setInterval>;
 }
 
@@ -267,8 +268,6 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	const SNAPSHOT_ORIGIN = globalThis.location?.origin ?? "";
 
 	const restoreSnapshot = (): void => {
-		if (state.restored === true) return;
-		state.restored = true;
 		try {
 			const held = globalThis.localStorage?.getItem(SNAPSHOT_KEY);
 			if (held === null || held === undefined) return;
@@ -534,14 +533,14 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			const current = `${state.view}|${state.metric}|${state.scale}|${state.dimension}`;
 			const viewActions = () => [
 				// Unsaved as the default is still unsaved: without a record there is nothing to keep.
-				...(state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => { void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => { state.saved = current; redraw(); }).catch(() => undefined); } }]),
-				...(state.saved === undefined ? [] : [{ label: "Reset", run: () => { void call(CHANNELS.viewReset).then(() => { state.saved = undefined; redraw(); }).catch(() => undefined); } }]),
+				...(state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => { state.viewEdited = true; void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => { state.saved = current; redraw(); }).catch(() => undefined); } }]),
+				...(state.saved === undefined ? [] : [{ label: "Reset", run: () => { state.viewEdited = true; void call(CHANNELS.viewReset).then(() => { state.saved = undefined; redraw(); }).catch(() => undefined); } }]),
 			].map((item) => host.renderButton({ label: item.label, primary: item.primary === true, run: item.run }));
 			// Prices are pi's own (`models.json`, cost per model): the page states where they live.
 			const priced = Object.keys(state.rates ?? {}).length > 0;
 			const pricesNote = html`<div style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px);padding:4px 0">Prices come from <span style="font-family:var(--pi-font-mono,monospace)">models.json</span> (cost per model); a model without one uses the built-in card.</div>`;
 			const choice = <T extends string>(options: readonly [T, string][], chosen: T, pick: (value: T) => void) =>
-				options.map(([value, label]) => host.renderButton({ label, primary: value === chosen, run: () => { pick(value); redraw(); } }));
+				options.map(([value, label]) => host.renderButton({ label, primary: value === chosen, run: () => { state.viewEdited = true; pick(value); redraw(); } }));
 			// One line: the window, then one control that names the current view.
 			const viewName = `${state.metric === "cost" ? "Cost" : "Tokens"} · ${state.view === "heatmap" ? "heat map" : state.view} · ${state.dimension === "accounts" ? "by account" : state.dimension === "models" ? "by model" : "by provider"}`;
 			return html`<div style="display:grid;gap:6px;padding:6px 0 2px">
@@ -569,6 +568,8 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		if (state.ticking !== undefined) return;
 		let ticks = 0;
 		const tick: ReturnType<typeof setInterval> = setInterval(() => {
+			// An idle background tab keeps no reader waiting; its next look comes with the store watch.
+			if (globalThis.document?.visibilityState === "hidden") return;
 			// Turns land in a log the store fingerprint does not cover: the charts re-read once a minute.
 			ticks += 1;
 			if (ticks % 30 === 0) void readHistory();
@@ -592,22 +593,30 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		(tick as unknown as { unref?: () => void }).unref?.();
 	};
 	watchStore();
-	// The saved view loads once, before the first chart is drawn: a page that redraws itself into the
-	// saved shape after the reader already started poking is worse than a plain default.
-	void call(CHANNELS.viewRead).then((answer) => {
-		const keys = ["view", "metric", "scale", "dimension"] as const;
-		if (typeof answer !== "object" || answer === null) return;
-		const held = keys.map((key) => Reflect.get(answer, key));
-		if (held.some((value) => typeof value !== "string")) return;
-		state.view = held[0] as typeof state.view;
-		state.metric = held[1] as typeof state.metric;
-		state.scale = held[2] as typeof state.scale;
-		state.dimension = held[3] as typeof state.dimension;
-		state.saved = held.join("|");
-		redraw();
-	}).catch(() => undefined);
-	// The cached answer is laid down before the first paint; the real read replaces it.
-	restoreSnapshot();
+	if (!state.restored) {
+		state.restored = true;
+		restoreSnapshot();
+		void call(CHANNELS.viewRead).then((answer) => {
+			if (state.ticking === undefined || state.saved !== undefined) return;
+			const keys = ["view", "metric", "scale", "dimension"] as const;
+			if (typeof answer !== "object" || answer === null) return;
+			// An older record may name a scale or dimension this build dropped: keep only known values.
+			const views = ["bars", "stacked", "heatmap"] as const, metrics = ["tokens", "cost"] as const;
+			const scales = ["hours", "days", "week"] as const, dimensions = ["accounts", "models", "providers"] as const;
+			const lists = [views, metrics, scales, dimensions] as const;
+			const held = keys.map((key, index) => {
+				const value = Reflect.get(answer, key);
+				const list: readonly string[] = lists[index] ?? [];
+				return typeof value === "string" && list.includes(value) ? value : String(state[key]);
+			});
+			// A late read still tells us what was saved, but must not undo a local choice.
+			if (!state.viewEdited) {
+				[state.view, state.metric, state.scale, state.dimension] = held as [typeof state.view, typeof state.metric, typeof state.scale, typeof state.dimension];
+			}
+			state.saved = held.join("|");
+			redraw();
+		}).catch(() => undefined);
+	}
 	// The very first render starts the read; afterwards the store watch, a press or Try again does.
 	// shortcut: no timer retry, the reader presses Try again; upgrade if failures turn out transient-common
 	if (state.at === 0 && !state.reading && !state.failed) {

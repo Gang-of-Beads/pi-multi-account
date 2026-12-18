@@ -1,5 +1,6 @@
 /** Legacy window caches remain readable; the new shared cache also retains newly discovered IDs. */
 import assert from "node:assert/strict";
+import type { Provider } from "@earendil-works/pi-ai";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +20,7 @@ const {
 } = await import("../src/codex-catalog.ts");
 const { registerCodexAliasProviders } = await import("../src/codex-aliases.ts");
 const { ModelCatalog } = await import("../src/core/catalog.ts");
+const { getSupportedThinkingLevels } = await import("@earendil-works/pi-ai");
 function token(accountId: string): string {
 	return `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } })).toString("base64url")}.signature`;
 }
@@ -71,13 +73,14 @@ function token(accountId: string): string {
 		catalogCacheFile(),
 	);
 	delete process.env.PI_OFFLINE;
+	let levels = ["low", "high"];
 	const catalog = new ModelCatalog(agentDir, (async () =>
-		Response.json({ models: [{ slug: "gpt-6.2-sol", context_window: 272000, max_context_window: 872000 }] })) as typeof fetch);
+		Response.json({ models: [{ slug: "gpt-6.2-sol", context_window: 272000, max_context_window: 872000, supported_reasoning_levels: levels }] })) as typeof fetch);
 	await catalog.discover("openai-codex", "fresh:acct-fresh", {}, [], { signal: AbortSignal.timeout(2000) });
 	process.env.PI_OFFLINE = "1";
-	const registered = new Map<string, { getModels: () => { id: string; contextWindow: number }[] }>();
+	const registered = new Map<string, Provider>();
 	const registry = registerCodexAliasProviders({
-		registerProvider: (p: { id: string; getModels: () => { id: string; contextWindow: number }[] }) => registered.set(p.id, p),
+		registerProvider: (p: Provider) => registered.set(p.id, p),
 		unregisterProvider: (id: string) => registered.delete(id),
 	} as never);
 	const legacyCatalogBefore = readFileSync(catalogCacheFile());
@@ -110,6 +113,12 @@ function token(accountId: string): string {
 	await registry.sync(syncCtx);
 	assert.equal(requests.length, 0, "an offline sync neither fetches models nor rotates a token");
 	delete process.env.PI_OFFLINE;
+	const pinned = registered.get("codex-fresh")!;
+	const choices = () => getSupportedThinkingLevels(pinned.getModels().find((model) => model.id === "gpt-6.2-sol")!);
+	assert.deepEqual(choices(), ["off", "low", "high"]);
+	levels = ["high", "xhigh", "max"];
+	await catalog.discover("openai-codex", "fresh:acct-fresh", {}, [], { signal: AbortSignal.timeout(2000), force: true });
+	assert.deepEqual(choices(), ["off", "high", "xhigh", "max"], "a retained provider sees additions and withdrawals without re-registration");
 	const { expiring: _expiring, ...live } = accounts;
 	writeFileSync(
 		join(agentDir, "pi-accounts.json"),

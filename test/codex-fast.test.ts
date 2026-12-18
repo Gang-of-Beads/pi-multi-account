@@ -8,7 +8,7 @@
  * extension's payload hook on the way.
  */
 import assert from "node:assert/strict";
-import { applyCodexFast, fastEnabled, isCodexTarget, registerCodexFast, setFast } from "../src/codex-fast.ts";
+import { applyCodexFast, fastEnabled, isCodexTarget, registerCodexFast } from "../src/codex-fast.ts";
 
 const codex = { api: "openai-codex-responses", provider: "codex-work" };
 const anthropic = { api: "anthropic-messages", provider: "anthropic" };
@@ -59,6 +59,7 @@ assert.equal(isCodexTarget({ provider: "openai-codex" }), true, "pi's own codex 
 assert.equal(isCodexTarget({ provider: "codex" }), true, "the active-account alias");
 assert.equal(isCodexTarget(undefined), false);
 assert.equal(isCodexTarget(anthropic), false);
+assert.equal(isCodexTarget({ provider: "codex-relay", api: "openai-responses" }), false);
 
 const otherApi: Record<string, unknown> = { onPayload: async () => ({ keep: true }) };
 const keptHook = otherApi.onPayload;
@@ -70,14 +71,20 @@ assert.equal(otherApi.serviceTier, undefined);
 
 const notes: [string, string][] = [];
 let command: { handler: (args: string | undefined, ctx: unknown) => Promise<void> } | undefined;
+const events = new Map<string, (event: unknown, ctx: unknown) => void>();
+const registered: string[] = [];
 registerCodexFast({
-	registerCommand: (_name: string, definition: never) => {
+	on: (event: string, handler: never) => events.set(event, handler),
+	registerCommand: (name: string, definition: never) => {
+		registered.push(name);
 		command = definition;
 	},
 } as never);
+assert.deepEqual(registered.sort(), ["codex-fast", "fast"]);
 assert.ok(command, "/fast is registered");
 
 const ctx = {
+	sessionManager: { getSessionId: () => "a" },
 	ui: { notify: (message: string, kind: string) => notes.push([kind, message]) },
 	model: { provider: "codex-work", id: "gpt-5.6-sol" },
 };
@@ -85,7 +92,7 @@ const run = (args: string | undefined) => (command as NonNullable<typeof command
 
 delete process.env.PI_MULTI_ACCOUNT_CODEX_FAST;
 await run("status");
-assert.equal(notes.at(-1)?.[1], "Codex Fast mode: off — this process's Codex requests run codex-work/gpt-5.6-sol.", "an unset env is not blamed for the default");
+assert.equal(notes.at(-1)?.[1], "Codex Fast mode: off — this session's Codex requests run codex-work/gpt-5.6-sol.", "an unset env is not blamed for the default");
 process.env.PI_MULTI_ACCOUNT_CODEX_FAST = "1";
 
 await run("status");
@@ -94,36 +101,45 @@ assert.match(notes.at(-1)?.[1] ?? "", /\(from PI_MULTI_ACCOUNT_CODEX_FAST\)/, "a
 assert.equal(notes.at(-1)?.[0], "info");
 
 await run("off");
-assert.equal(fastEnabled(), false);
+assert.equal(fastEnabled("a"), false);
+assert.equal(fastEnabled("b"), true, "other sessions keep the environment default");
 assert.match(notes.at(-1)?.[1] ?? "", /Fast mode: off/);
 assert.doesNotMatch(notes.at(-1)?.[1] ?? "", /from/, "the session flag is not attributed to the env");
 
 await run(undefined);
-assert.equal(fastEnabled(), true, "a bare /fast toggles");
+assert.equal(fastEnabled("a"), true, "a bare /fast toggles");
 await run("on");
 assert.match(notes.at(-1)?.[1] ?? "", /2\.5x/, "the cost is named");
 
 await run("banana");
 assert.equal(notes.at(-1)?.[0], "warning", "an unknown argument warns");
-assert.equal(fastEnabled(), true, "and changes nothing");
+assert.equal(fastEnabled("a"), true, "and changes nothing");
 assert.match(notes.at(-1)?.[1] ?? "", /on, off or status/, "and says what it takes");
 
 // The check above cannot see an argument that wrongly turns fast *on*, because it
 // is already on; run it again from off.
 await run("off");
 await run("banana");
-assert.equal(fastEnabled(), false, "a stray argument cannot turn it on either");
+assert.equal(fastEnabled("a"), false, "a stray argument cannot turn it on either");
 
 // A session that is not on Codex says so instead of pretending it applies.
-const foreign = { ui: { notify: (message: string) => notes.push(["info", message]) }, model: { provider: "anthropic", id: "claude-opus-5-5" } };
+const foreign = { ...ctx, ui: { notify: (message: string) => notes.push(["info", message]) }, model: { provider: "anthropic", id: "claude-opus-5-5" } };
 await (command as NonNullable<typeof command>).handler("status", foreign);
 assert.match(notes.at(-1)?.[1] ?? "", /not a Codex model/);
 
-// The session flag outranks the environment, so /fast off works with the env set.
-setFast(false);
-assert.equal(fastEnabled(), false);
-setFast(true);
-assert.equal(fastEnabled(), true);
-
+const tier = (sessionId: string) => {
+	const request = { sessionId, serviceTier: undefined };
+	applyCodexFast(request, codex);
+	return request.serviceTier;
+};
+assert.equal(tier("a"), undefined);
+assert.equal(tier("b"), "priority");
+events.get("session_shutdown")!({}, ctx);
+assert.equal(tier("a"), "priority", "a closed session drops its override");
 delete process.env.PI_MULTI_ACCOUNT_CODEX_FAST;
+await run("on");
+assert.equal(tier("a"), "priority");
+assert.equal(tier("b"), undefined);
+events.get("session_start")!({}, ctx);
+assert.equal(tier("a"), undefined, "a reload starts clean");
 console.log("codex-fast.test.ts ok");
