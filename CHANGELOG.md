@@ -1,3 +1,9 @@
+## 1.10.1
+
+- Signing in from the Accounts page no longer needs a second press for a pasted answer: a whole
+  redirect URL or `code#state` submits itself, and Paste reads the clipboard for a phone that
+  landed on the dead `localhost` callback page. The daemon-side callback still finishes on its own.
+
 ## 1.10.0
 
 - Add `/codex-persistent [on|off|status]` for Codex subscription models that advertise Persistent.

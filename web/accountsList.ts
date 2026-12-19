@@ -270,6 +270,16 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 	};
 }
 
+/**
+ * A pasted authorization answer: `code#state`, or the whole redirect URL a browser landed on
+ * (`http://localhost:53692/callback?code=…&state=…`). A lone short word is typed, not pasted.
+ */
+export function looksLikeOAuthAnswer(value: string): boolean {
+	const text = value.trim();
+	if (/^https?:\/\/\S+[?&#]code=[^\s&#]+/i.test(text)) return true;
+	return /^[^\s#]{4,}[#?][^\s#]{2,}$/.test(text);
+}
+
 /** The status an account shows on its row; the chain reads the same one so the two never disagree. */
 function accountStatus(provider: string, account: AccountRow | undefined, controls: ListControls): PluginListStatus | undefined {
 	if (account === undefined) return undefined;

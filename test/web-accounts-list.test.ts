@@ -15,6 +15,7 @@ import {
 	type UsageView,
 } from "../web/accountsList.ts";
 import plugin, { usageViews } from "../web/pi-web-plugin.ts";
+import { looksLikeOAuthAnswer } from "../web/accountsList.ts";
 
 type Button = { label: string; run: () => void; disabled?: boolean; tone?: string };
 
@@ -51,6 +52,18 @@ const login = (patch: Partial<AccountRow> = {}): AccountRow => ({ name: "default
 const family = (patch: Partial<ProviderRows> = {}): ProviderRows => ({ provider: "anthropic", label: "Anthropic", active: null, accounts: [], ...patch });
 const buttonsOf = (row: { expansion?: { body: () => unknown } } | undefined): Button[] => (row?.expansion?.body() ?? []) as Button[];
 const group = (model: ReturnType<typeof accountsListModel>, id: string) => model.groups.find((candidate) => candidate.id === id);
+
+// A pasted redirect answer is told apart from a code being typed.
+{
+	for (const pasted of [
+		"http://localhost:53692/callback?code=abc123&state=xyz",
+		"http://127.0.0.1:53692/callback?code=abc%2F123&state=xyz#frag",
+		"abc123#state456",
+		"abc123?state=456",
+	]) assert.equal(looksLikeOAuthAnswer(pasted), true, pasted);
+	for (const typed of ["", "short", "abc123", "http://localhost:53692/callback", "a#b"]) assert.equal(looksLikeOAuthAnswer(typed), false, typed);
+	console.log("ok: a pasted redirect URL or code#state is recognised");
+}
 
 // Expiry is said in the reader's words, and never claims precision a token does not have.
 {
@@ -1032,4 +1045,44 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	releases[1]?.();
 	page.dispose();
 	console.log("ok: a refresh does not blank rows that already have an answer");
+}
+
+// A pasted redirect URL submits itself, and Paste reads the clipboard; a typed code still needs Submit.
+{
+	const answers: string[] = [];
+	let view: Record<string, unknown> = { id: "login-9-9", status: "running", url: "https://claude.ai/oauth", prompt: { kind: "manual_code", message: "Paste the code" } };
+	const page = harness(async (operation, input) => {
+		if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", accounts: [{ name: "w", kind: "oauth", state: "ok", active: true }] }], routing: { pools: [], routes: [] } };
+		if (operation === "accounts.login.start") return view;
+		if (operation === "accounts.login.state") return view;
+		if (operation === "accounts.login.answer") { answers.push((input as { text: string }).text); view = { ...view, prompt: { kind: "manual_code", message: "Paste the next code" } }; return view; }
+		return [];
+	});
+	(page.constructor as never);
+	page.render();
+	await settled();
+	page.render();
+	page.press("Add account");
+	page.render();
+	page.type("fresh");
+	page.press("Start sign-in");
+	await settled();
+	assert.match(page.render(), /submits itself/, "the card says a pasted address needs no press");
+	page.openRow("fresh");
+	page.type("abc123");
+	await new Promise((resolve) => setTimeout(resolve, 620));
+	assert.deepEqual(answers, [], "a half-typed code does not submit");
+	page.type("abc123#state456");
+	await new Promise((resolve) => setTimeout(resolve, 620));
+	assert.deepEqual(answers, ["abc123#state456"], "code#state submits without a press");
+	page.type("http://localhost:53692/callback?code=xyz&state=s");
+	await new Promise((resolve) => setTimeout(resolve, 620));
+	assert.deepEqual(answers.at(-1), "http://localhost:53692/callback?code=xyz&state=s", "a redirect URL submits too");
+	Object.defineProperty(globalThis, "navigator", { value: { clipboard: { readText: async () => "fromclip#s" } }, configurable: true });
+	page.render();
+	page.press("Paste");
+	await settled();
+	assert.deepEqual(answers.at(-1), "fromclip#s", "Paste answers straight from the clipboard");
+	page.dispose();
+	console.log("ok: a pasted redirect answers itself, and Paste reads the clipboard");
 }

@@ -128,6 +128,11 @@ function accountRow(provider, account, now, controls, place) {
     }
   };
 }
+function looksLikeOAuthAnswer(value) {
+  const text = value.trim();
+  if (/^https?:\/\/\S+[?&#]code=[^\s&#]+/i.test(text)) return true;
+  return /^[^\s#]{4,}[#?][^\s#]{2,}$/.test(text);
+}
 function accountStatus(provider, account, controls) {
   if (account === void 0) return void 0;
   return statusFromUsage(account.kind === "oauth" ? controls.usage(provider, account.name) : void 0) ?? statusOf(account);
@@ -876,6 +881,7 @@ function page(html, svg, call, ui, context, state) {
   const labelOf = (provider) => state.families.find((family) => family.provider === provider)?.label ?? provider;
   const stopPolling = () => {
     if (state.login?.poll !== void 0) clearInterval(state.login.poll);
+    if (state.login?.submitTimer !== void 0) clearTimeout(state.login.submitTimer);
     if (state.login !== void 0) state.login.poll = void 0;
   };
   const follow = () => {
@@ -937,6 +943,12 @@ function page(html, svg, call, ui, context, state) {
 		placeholder=${placeholder}
 		@input=${(event) => {
     login.draft = event.target.value;
+    if (login.view?.prompt?.kind !== "manual_code") return;
+    if (login.submitTimer !== void 0) clearTimeout(login.submitTimer);
+    login.submitTimer = setTimeout(() => {
+      login.submitTimer = void 0;
+      if (login.view?.prompt?.kind === "manual_code" && login.draft.trim() !== "" && looksLikeOAuthAnswer(login.draft)) void answer(login.draft);
+    }, 500);
   }}
 		style="width:100%;box-sizing:border-box;min-height:36px;padding:6px 10px;border:1px solid var(--pi-border);border-radius:var(--pi-radius-md,8px);background:var(--pi-surface);color:var(--pi-text);font:inherit"
 	/>`;
@@ -984,7 +996,9 @@ function page(html, svg, call, ui, context, state) {
 					${field(login, prompt.placeholder ?? (prompt.kind === "manual_code" ? "paste the code, or the whole address you were sent to" : ""), prompt.kind === "secret")}
 					${row(button("Submit", () => {
       void answer(login.draft);
-    }, { primary: true }))}
+    }, { primary: true }), prompt.kind === "manual_code" && typeof globalThis.navigator?.clipboard?.readText === "function" ? button("Paste", () => {
+      void pasteAnswer();
+    }) : void 0)}${prompt.kind === "manual_code" ? html`<span style=${muted}>A pasted whole address submits itself. If you opened the link on this phone, copy the address it landed on and paste it here.</span>` : ""}
 				</div>`}
 			${view.progress === void 0 ? "" : html`<span style=${muted}>${view.progress}</span>`}
 			${view.info === void 0 ? "" : html`<span style=${muted}>${view.info}</span>`}
@@ -992,12 +1006,28 @@ function page(html, svg, call, ui, context, state) {
 			${row(button("Cancel", closeLogin))}
 		</div>`;
   };
+  const pasteAnswer = async () => {
+    const login = state.login;
+    try {
+      const text = await globalThis.navigator.clipboard.readText();
+      if (login === void 0 || login.view === void 0) return;
+      login.draft = text;
+      await answer(text);
+    } catch {
+      if (login !== void 0) {
+        login.error = "The clipboard could not be read; paste into the field.";
+        redraw();
+      }
+    }
+  };
   const answer = async (text) => {
     const login = state.login;
     if (login?.view === void 0 || text.trim() === "" && login.view.prompt?.kind !== "text") return;
     try {
       login.view = await call(CHANNELS.loginAnswer, { id: login.view.id, text });
       login.draft = "";
+      if (login.submitTimer !== void 0) clearTimeout(login.submitTimer);
+      login.submitTimer = void 0;
       login.error = void 0;
     } catch (error) {
       login.error = error instanceof Error ? error.message : "the answer was not taken";
@@ -1178,6 +1208,7 @@ var plugin = {
         if (state.ticking !== void 0) clearInterval(state.ticking);
         state.ticking = void 0;
         if (state.login?.poll !== void 0) clearInterval(state.login.poll);
+        if (state.login?.submitTimer !== void 0) clearTimeout(state.login.submitTimer);
         if (state.login?.view?.status === "running" && call !== void 0) void call(CHANNELS.loginCancel, { id: state.login.view.id }).catch(() => void 0);
       },
       contributions: {

@@ -1,5 +1,5 @@
 import type { GlobalPanelContext, HtmlTemplateTag, PluginHostUi, PiWebPlugin } from "@gang-of-beads/pi-web-plugin-api/plugin-api";
-import { accountsListModel, CHANNELS, type ManageButton, type ProviderRows, type Routing, type UsageView, windowKind, windowLabel } from "./accountsList.js";
+import { accountsListModel, CHANNELS, looksLikeOAuthAnswer, type ManageButton, type ProviderRows, type Routing, type UsageView, windowKind, windowLabel } from "./accountsList.js";
 import { overviewLine, renderAccountCharts, renderSpendChart } from "./charts.js";
 import type { Dimension, History } from "./history.js";
 
@@ -139,6 +139,8 @@ export interface LoginState {
 	view?: LoginView;
 	error?: string;
 	poll?: ReturnType<typeof setInterval>;
+	/** Pending auto-submit of a pasted answer. */
+	submitTimer?: ReturnType<typeof setTimeout>;
 }
 
 /** What the page keeps between draws: the last list, per-row notes and busy keys, open panels. */
@@ -337,6 +339,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	const labelOf = (provider: string): string => state.families.find((family) => family.provider === provider)?.label ?? provider;
 	const stopPolling = (): void => {
 		if (state.login?.poll !== undefined) clearInterval(state.login.poll);
+				if (state.login?.submitTimer !== undefined) clearTimeout(state.login.submitTimer);
 		if (state.login !== undefined) state.login.poll = undefined;
 	};
 	/** Follow a running sign-in once a second until it ends; then the list and that provider's usage are read again. */
@@ -401,7 +404,16 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		spellcheck="false"
 		.value=${login.draft}
 		placeholder=${placeholder}
-		@input=${(event: Event): void => { login.draft = (event.target as HTMLInputElement).value; }}
+		@input=${(event: Event): void => {
+			login.draft = (event.target as HTMLInputElement).value;
+			// A pasted redirect URL or `code#state` needs no second press; typing waits for a pause.
+			if (login.view?.prompt?.kind !== "manual_code") return;
+			if (login.submitTimer !== undefined) clearTimeout(login.submitTimer);
+			login.submitTimer = setTimeout(() => {
+				login.submitTimer = undefined;
+				if (login.view?.prompt?.kind === "manual_code" && login.draft.trim() !== "" && looksLikeOAuthAnswer(login.draft)) void answer(login.draft);
+			}, 500);
+		}}
 		style="width:100%;box-sizing:border-box;min-height:36px;padding:6px 10px;border:1px solid var(--pi-border);border-radius:var(--pi-radius-md,8px);background:var(--pi-surface);color:var(--pi-text);font:inherit"
 	/>`;
 	/** The panel of a sign-in: what to do next, in the reader's words. */
@@ -441,13 +453,26 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 				: html`<div style="display:grid;gap:6px">
 					<span style=${muted}>${view.url === undefined ? "" : "2. "}${prompt.message}</span>
 					${field(login, prompt.placeholder ?? (prompt.kind === "manual_code" ? "paste the code, or the whole address you were sent to" : ""), prompt.kind === "secret")}
-					${row(button("Submit", () => { void answer(login.draft); }, { primary: true }))}
+					${row(button("Submit", () => { void answer(login.draft); }, { primary: true }), prompt.kind === "manual_code" && typeof globalThis.navigator?.clipboard?.readText === "function"
+						? button("Paste", () => { void pasteAnswer(); })
+						: undefined)}${prompt.kind === "manual_code" ? html`<span style=${muted}>A pasted whole address submits itself. If you opened the link on this phone, copy the address it landed on and paste it here.</span>` : ""}
 				</div>`}
 			${view.progress === undefined ? "" : html`<span style=${muted}>${view.progress}</span>`}
 			${view.info === undefined ? "" : html`<span style=${muted}>${view.info}</span>`}
 			${errorLine}
 			${row(button("Cancel", closeLogin))}
 		</div>`;
+	};
+	const pasteAnswer = async (): Promise<void> => {
+		const login = state.login;
+		try {
+			const text = await globalThis.navigator.clipboard.readText();
+			if (login === undefined || login.view === undefined) return;
+			login.draft = text;
+			await answer(text);
+		} catch {
+			if (login !== undefined) { login.error = "The clipboard could not be read; paste into the field."; redraw(); }
+		}
 	};
 	const answer = async (text: string): Promise<void> => {
 		const login = state.login;
@@ -456,6 +481,8 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		try {
 			login.view = (await call(CHANNELS.loginAnswer, { id: login.view.id, text })) as LoginView;
 			login.draft = "";
+			if (login.submitTimer !== undefined) clearTimeout(login.submitTimer);
+			login.submitTimer = undefined;
 			login.error = undefined;
 		} catch (error) {
 			login.error = error instanceof Error ? error.message : "the answer was not taken";
@@ -640,6 +667,7 @@ const plugin: PiWebPlugin = {
 				if (state.ticking !== undefined) clearInterval(state.ticking);
 				state.ticking = undefined;
 				if (state.login?.poll !== undefined) clearInterval(state.login.poll);
+				if (state.login?.submitTimer !== undefined) clearTimeout(state.login.submitTimer);
 				// A page that goes away cancels its sign-in rather than leave it waiting 15 minutes.
 				if (state.login?.view?.status === "running" && call !== undefined) void call(CHANNELS.loginCancel, { id: state.login.view.id }).catch(() => undefined);
 			},
