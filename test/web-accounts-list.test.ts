@@ -81,7 +81,8 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 {
 	assert.equal(windowLabel("five_hour"), "5h");
 	assert.equal(windowLabel("seven_day"), "7d");
-	assert.equal(windowLabel("seven_day_opus"), "7d opus");
+	assert.equal(windowLabel("seven_day_opus"), "7d Opus");
+	assert.equal(windowLabel("seven_day_fable"), "7d Fable");
 	assert.equal(windowLabel("weekly"), "week");
 	assert.equal(windowLabel("five_hour_or_week (168h)", 604_800), "week", "the length wins over an odd id");
 	assert.equal(windowLabel("mystery_window"), "mystery window");

@@ -17,7 +17,7 @@ export function clientVersion(id: string): string {
 		return highestVersion(CODEX_FLOOR, published.get(id), process.env.CODEX_CLIENT_VERSION_MIN, localVersion("codex"));
 	if (id === "xai")
 		return highestVersion(GROK_FLOOR, published.get(id), process.env.PI_MULTI_ACCOUNT_GROK_CLI_VERSION, localVersion("grok"));
-	return highestVersion("2.1.322", published.get(id), process.env.ANTHROPIC_CLI_VERSION_MIN, localVersion("claude"));
+	return highestVersion("2.1.353", published.get(id), process.env.ANTHROPIC_CLI_VERSION_MIN, localVersion("claude"));
 }
 const local = new Map<string, { at: number; version: string | undefined }>();
 function localVersion(command: string): string | undefined {

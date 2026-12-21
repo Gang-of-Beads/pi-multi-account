@@ -1,3 +1,10 @@
+## 1.10.2
+
+- Read Anthropic's generic `limits` list, so a per-model window such as **Fable only** shows on the
+  account and in the CLI instead of vanishing. A scoped limit is labelled with its model and no
+  longer decides the whole account.
+- Claim Claude Code **2.1.353** as the floor.
+
 ## 1.10.1
 
 - Signing in from the Accounts page no longer needs a second press for a pasted answer: a whole

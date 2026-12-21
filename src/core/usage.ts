@@ -59,17 +59,47 @@ function percent(value: unknown): number | undefined {
 	return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : undefined;
 }
 
-/** Anthropic answers `{ five_hour: { utilization, resets_at, … }, seven_day: {…} }`, most windows null. */
+/** A limit's scope as a window suffix: the vendor's `scope_key`, else the model name. */
+function scopedSuffix(limit: Record<string, unknown>): string | undefined {
+	const key = limit["scope_key"];
+	if (typeof key === "string" && ANTHROPIC_WINDOW.test(key)) return key;
+	const scope = record(limit["scope"]) ? limit["scope"] : undefined;
+	const model = scope !== undefined && record(scope["model"]) ? scope["model"] : undefined;
+	const name = model !== undefined ? model["display_name"] : undefined;
+	return typeof name === "string" && name.trim() !== "" ? name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") : undefined;
+}
+
+/**
+ * Anthropic answers `{ five_hour: { utilization, resets_at, … }, seven_day: {…}, limits: [...] }`,
+ * most windows null. `limits` is the newer, generic list: it also names per-model scopes (Fable),
+ * so it wins over the flat keys it repeats.
+ */
 export function parseAnthropicUsage(body: unknown): UsageWindow[] {
 	if (!record(body)) return [];
 	const windows: UsageWindow[] = [];
+	const seen = new Set<string>();
+	for (const limit of Array.isArray(body["limits"]) ? (body["limits"] as unknown[]) : []) {
+		if (!record(limit)) continue;
+		const kind = typeof limit["kind"] === "string" ? limit["kind"] : "";
+		const group = typeof limit["group"] === "string" ? limit["group"].replace(/[^a-z0-9]+/g, "_") : "";
+		const suffix = kind.endsWith("_scoped") ? scopedSuffix(limit) : undefined;
+		// The weekly all-models limit is the flat `seven_day` window; a scoped one is `seven_day_<scope>`.
+		const id = suffix !== undefined ? `seven_day_${suffix}` : kind === "weekly_all" ? "seven_day" : ANTHROPIC_WINDOW.test(group) ? group : ANTHROPIC_WINDOW.test(kind) ? kind : undefined;
+		if (id === undefined || seen.has(id)) continue;
+		const used = percent(limit["percent"] ?? limit["percent_precise"]);
+		const reset = seconds(limit["resets_at"]);
+		if (used === undefined && reset === undefined) continue;
+		seen.add(id);
+		windows.push({ id, ...(used === undefined ? {} : { usedPercent: used }), ...(reset === undefined ? {} : { resetAt: reset }) });
+	}
 	for (const [id, value] of Object.entries(body)) {
-		if (id.includes(":") || !ANTHROPIC_WINDOW.test(id) || !record(value)) continue;
+		if (id.includes(":") || !ANTHROPIC_WINDOW.test(id) || !record(value) || seen.has(id)) continue;
 		const used = percent(value["utilization"]);
 		const reset = seconds(value["resets_at"]);
 		const usedDollars = typeof value["used_dollars"] === "number" ? value["used_dollars"] : undefined;
 		const limitDollars = typeof value["limit_dollars"] === "number" ? value["limit_dollars"] : undefined;
 		if (used === undefined && reset === undefined && usedDollars === undefined) continue;
+		seen.add(id);
 		windows.push({
 			id,
 			...(used === undefined ? {} : { usedPercent: used }),

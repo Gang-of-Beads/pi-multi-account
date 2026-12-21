@@ -17,6 +17,18 @@ describe("the Anthropic usage shape", () => {
 		assert.deepEqual([windows[2]?.usedDollars, windows[2]?.limitDollars], [1.5, 20]);
 	});
 
+	it("reads the generic limits list, keeping a per-model scope and not repeating the flat window", () => {
+		const windows = parseAnthropicUsage({
+			seven_day: { utilization: 21, resets_at: "2026-12-26T11:00:00+00:00" },
+			limits: [
+				{ kind: "weekly_all", group: "weekly", percent: 21, resets_at: "2026-12-26T11:00:00+00:00" },
+				{ kind: "weekly_scoped", group: "weekly", percent: 41, resets_at: "2026-12-26T11:00:00+00:00", scope_key: "fable" },
+				{ kind: "weekly_scoped", group: "weekly", percent: 3, scope: { model: { display_name: "Fable" } } },
+			],
+		});
+		assert.deepEqual(windows.map((w) => [w.id, w.usedPercent]), [["seven_day", 21], ["seven_day_fable", 41]]);
+	});
+
 	it("ignores whatever is not a window", () => {
 		assert.deepEqual(parseAnthropicUsage({ text: "hi", meta: 2 }), []);
 		assert.deepEqual(parseAnthropicUsage(null), []);

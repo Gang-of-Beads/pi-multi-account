@@ -42,8 +42,8 @@ function windowLabel(id, windowSeconds) {
   if (windowSeconds === 86400) return "day";
   const known = { five_hour: "5h", seven_day: "7d", weekly: "week", daily: "day", monthly: "month" };
   if (known[id] !== void 0) return known[id];
-  const opus = /^seven_day_(.+)$/.exec(id);
-  if (opus !== null) return `7d ${opus[1].replace(/_/g, " ")}`;
+  const scoped = /^seven_day_(.+)$/.exec(id);
+  if (scoped !== null) return `7d ${scoped[1].replace(/_/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase())}`;
   return id.replace(/_/g, " ");
 }
 function resetWords(now, resetAt) {

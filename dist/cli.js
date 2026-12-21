@@ -202057,7 +202057,7 @@ function clientVersion(id) {
     return highestVersion(CODEX_FLOOR, published.get(id), process.env.CODEX_CLIENT_VERSION_MIN, localVersion("codex"));
   if (id === "xai")
     return highestVersion(GROK_FLOOR, published.get(id), process.env.PI_MULTI_ACCOUNT_GROK_CLI_VERSION, localVersion("grok"));
-  return highestVersion("2.1.322", published.get(id), process.env.ANTHROPIC_CLI_VERSION_MIN, localVersion("claude"));
+  return highestVersion("2.1.353", published.get(id), process.env.ANTHROPIC_CLI_VERSION_MIN, localVersion("claude"));
 }
 var local = /* @__PURE__ */ new Map();
 function localVersion(command) {
@@ -202436,7 +202436,7 @@ function logError(event, fields = {}) {
 
 // src/billing.ts
 var BILLING_SALT = "59cf53e54c78";
-var CC_VERSION = "2.1.322";
+var CC_VERSION = "2.1.353";
 var CLI_VERSION_MIN_ENV = "ANTHROPIC_CLI_VERSION_MIN";
 var CC_ENTRYPOINT = "sdk-cli";
 var detectedClaudeVersion = null;
@@ -205438,16 +205438,39 @@ function seconds(value) {
 function percent(value) {
   return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : void 0;
 }
+function scopedSuffix(limit3) {
+  const key = limit3["scope_key"];
+  if (typeof key === "string" && ANTHROPIC_WINDOW.test(key)) return key;
+  const scope = record2(limit3["scope"]) ? limit3["scope"] : void 0;
+  const model2 = scope !== void 0 && record2(scope["model"]) ? scope["model"] : void 0;
+  const name = model2 !== void 0 ? model2["display_name"] : void 0;
+  return typeof name === "string" && name.trim() !== "" ? name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") : void 0;
+}
 function parseAnthropicUsage(body) {
   if (!record2(body)) return [];
   const windows = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const limit3 of Array.isArray(body["limits"]) ? body["limits"] : []) {
+    if (!record2(limit3)) continue;
+    const kind = typeof limit3["kind"] === "string" ? limit3["kind"] : "";
+    const group = typeof limit3["group"] === "string" ? limit3["group"].replace(/[^a-z0-9]+/g, "_") : "";
+    const suffix = kind.endsWith("_scoped") ? scopedSuffix(limit3) : void 0;
+    const id = suffix !== void 0 ? `seven_day_${suffix}` : kind === "weekly_all" ? "seven_day" : ANTHROPIC_WINDOW.test(group) ? group : ANTHROPIC_WINDOW.test(kind) ? kind : void 0;
+    if (id === void 0 || seen.has(id)) continue;
+    const used = percent(limit3["percent"] ?? limit3["percent_precise"]);
+    const reset = seconds(limit3["resets_at"]);
+    if (used === void 0 && reset === void 0) continue;
+    seen.add(id);
+    windows.push({ id, ...used === void 0 ? {} : { usedPercent: used }, ...reset === void 0 ? {} : { resetAt: reset } });
+  }
   for (const [id, value] of Object.entries(body)) {
-    if (id.includes(":") || !ANTHROPIC_WINDOW.test(id) || !record2(value)) continue;
+    if (id.includes(":") || !ANTHROPIC_WINDOW.test(id) || !record2(value) || seen.has(id)) continue;
     const used = percent(value["utilization"]);
     const reset = seconds(value["resets_at"]);
     const usedDollars = typeof value["used_dollars"] === "number" ? value["used_dollars"] : void 0;
     const limitDollars = typeof value["limit_dollars"] === "number" ? value["limit_dollars"] : void 0;
     if (used === void 0 && reset === void 0 && usedDollars === void 0) continue;
+    seen.add(id);
     windows.push({
       id,
       ...used === void 0 ? {} : { usedPercent: used },
