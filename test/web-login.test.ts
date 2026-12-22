@@ -109,6 +109,20 @@ function scripted(result: (code: string) => Promise<Record<string, unknown>>) {
 	console.log("ok: adding saves a new account, one flow per account");
 }
 
+// An unset default means pi's own login, which is not signed in: the saved account becomes it.
+{
+	const file = join(dir, "pi-accounts.json");
+	writeFileSync(file, JSON.stringify({ version: 1, providers: { anthropic: { accounts: { personal: { type: "oauth", access: "p", refresh: "p", expires: 1 } } } } }));
+	const started = await startLogin({ provider: "anthropic", name: "spare", mode: "add", adapter: scripted(async () => ({ type: "oauth", access: "s", refresh: "s", expires: 9_999_999_999_999 })) });
+	await settle();
+	answerLogin(started.id, "copy_code");
+	await settle();
+	answerLogin(started.id, "code#state");
+	await done(started.id);
+	assert.equal(store().active, "spare", "the first stored account becomes the default");
+	writeFileSync(file, JSON.stringify({ version: 1, providers: { anthropic: { active: "personal", accounts: { personal: { type: "oauth", access: "p", refresh: "p", expires: 1 } } } } }));
+}
+
 // What cannot be signed in from the page is refused before anything runs.
 {
 	const any = scripted(async () => ({}));

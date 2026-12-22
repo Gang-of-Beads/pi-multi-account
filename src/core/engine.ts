@@ -16,6 +16,7 @@ import { LocklessReadAccountStore } from "../account-store.ts";
 import { patchedProviders } from "../adapters.ts";
 import { attachShaping, applyUserAgentOverride } from "../billing.ts";
 import { withExtraModels, type RegisteredModel } from "../models.ts";
+import { withModelLimits } from "./model-limits.ts";
 import {
 	refreshAccountCredential,
 	isCredentialSuspect,
@@ -29,6 +30,7 @@ import { ModelCatalog, catalogKey, clientVersion, chatgptAccountId } from "./cat
 import { isApiKeyCredential, wireCredential } from "./credentials.ts";
 import type { StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { readCachedCatalogs, applyContextWindows } from "../codex-catalog.ts";
+import { readChains, type ChainDefinition } from "../chains-store.ts";
 import { definitionToProvider, readProviderDefs, type ProviderDefinition } from "./provider-defs.ts";
 import { nativeCredentials, offline, readJson } from "./storage.ts";
 
@@ -60,6 +62,8 @@ export class PmaEngine {
 	private nativeSnapshots = new Map<string, { identity: string; models: Model<Api>[] }>();
 	/** Providers the user defined; handed to Pi by the adapter and served by the gateway as they are. */
 	private definitions: readonly ProviderDefinition[] = [];
+	/** Chain definitions by name, reloaded with the definitions file. */
+	chains = new Map<string, ChainDefinition>();
 	/** One provider object per definition, rebuilt only when its definition changes. */
 	private readonly definitionProviders = new Map<string, { identity: string; provider: Provider }>();
 	private nativeProviders = new Map<string, Provider>();
@@ -73,10 +77,11 @@ export class PmaEngine {
 		this.baseline = new Map((options.providers ?? builtinProviders()).map((p) => [p.id, p]));
 		// A malformed definitions file fails the engine here rather than silently routing elsewhere.
 		this.definitions = readProviderDefs(agentDir).providers;
+		for (const chain of this.readChains()) this.chains.set(chain.name, chain);
 		for (const p of this.baseline.values()) {
 			const wrapped: Provider = {
 				...p,
-				getModels: () => (this.nativeSnapshot(p.id) ?? [...p.getModels()]).map((m) => ({ ...m, headers: this.headers(p.id, m.headers) })),
+				getModels: () => (this.nativeSnapshot(p.id) ?? [...p.getModels()]).map((m) => ({ ...withModelLimits(m, this.catalog.metadata(p.id)[m.id]), headers: this.headers(p.id, m.headers) })),
 				getAllModels: () => [
 					...wrapped.getModels(),
 					...(p.getAllModels?.() ?? []).filter((m) => m.type !== undefined && m.type !== "chat"),
@@ -97,7 +102,16 @@ export class PmaEngine {
 	 * it now describes differently. A malformed file throws, so a half-written edit never leaves half
 	 * a provider list registered.
 	 */
+	/** A malformed chains file must not take the provider list down with it. */
+	private readChains(): ChainDefinition[] {
+		try {
+			return readChains();
+		} catch {
+			return [];
+		}
+	}
 	reloadDefinitions(): void {
+		this.chains = new Map(this.readChains().map((chain) => [chain.name, chain]));
 		const next = readProviderDefs(this.agentDir).providers;
 		const ids = new Set(next.map((definition) => definition.id));
 		for (const [id, cached] of this.definitionProviders) {
@@ -321,17 +335,17 @@ export class PmaEngine {
 		if (!name || !credential) return [];
 		const stored = wireCredential(credential);
 		const cached = this.catalog.get(catalogKey(provider, this.identity(name, stored)));
-		if (cached) return cached.models;
+		if (cached) return cached.models.map(withModelLimits);
 		const base = this.baseModels(provider);
 		if (provider === "openai-codex") {
 			const accountId = chatgptAccountId(stored.access);
 			const legacy = accountId ? readCachedCatalogs(join(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : undefined;
-			if (legacy) return applyContextWindows(base, legacy.windows);
+			if (legacy) return applyContextWindows(base, legacy.windows).map(withModelLimits);
 		}
 		return base;
 	}
 	private baseModels(provider: string): Model<Api>[] {
-		const base = [...(this.baseline.get(provider)?.getModels() ?? [])];
+		const base = [...(this.baseline.get(provider)?.getModels() ?? [])].map(withModelLimits);
 		return provider === "anthropic" ? (withExtraModels(base as RegisteredModel[]) as Model<Api>[]) : base;
 	}
 	private async refreshAccount(provider: string, pinned: string | undefined, signal: AbortSignal, force?: boolean): Promise<void> {

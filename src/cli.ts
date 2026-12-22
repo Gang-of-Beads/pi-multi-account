@@ -10,6 +10,7 @@ import { SUPPORTED_PROVIDER_IDS, type AccountProviderId } from "@narumitw/pi-acc
 import { defineOwn, defineOwnMap, getOwnCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { isDefaultPiLoginName } from "./names.ts";
 import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
+import { prioritizeAccount } from "./pools-store.ts";
 import { addProviderDef, readProviderDefs, removeProviderDef } from "./core/provider-defs.ts";
 import { readAccountUsage, recordQuotaSamples, USAGE_PROVIDERS, usageLines } from "./core/usage.ts";
 import { patchedProviders } from "./adapters.ts";
@@ -237,6 +238,8 @@ export async function main(argv: string[]): Promise<void> {
 				return { ...current, active: name };
 			});
 			if (!done) throw new Error(`no ${id} account "${name}"`);
+			// Precedence, not exclusivity: the account that is tried first also leads its pools.
+			if (id === "anthropic") prioritizeAccount(name);
 			process.stdout.write(`active ${id} ${name}\n`);
 		} else if (action === "add-key") {
 			const [nameArg, providerArg, keyArg] = rest;

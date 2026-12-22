@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+const dir = mkdtempSync(join(tmpdir(), "pma-chains-"));
+process.env.PI_MULTI_ACCOUNT_CHAINS_FILE = join(dir, "chains.json");
+process.env.PI_MULTI_ACCOUNT_POOLS_FILE = join(dir, "pools.json");
+process.env.PI_CODING_AGENT_DIR = dir;
+const { chainCycle, deleteChain, readChains, saveChain } = await import("../src/chains-store.ts");
+
+await saveChain({ name: "a", targets: [{ provider: "anthropic", accounts: ["one"] }], models: [] });
+await saveChain({ name: "b", targets: [{ chain: "a" }, { provider: "openai" }], models: ["gpt"] });
+assert.deepEqual(readChains().map((chain) => chain.name), ["a", "b"], "chains save in order");
+assert.equal(chainCycle(readChains(), "b"), undefined, "a chain reference is not a loop");
+await assert.rejects(saveChain({ name: "a", targets: [{ chain: "b" }], models: [] }), /loop/);
+assert.deepEqual(readChains().find((chain) => chain.name === "a")!.models, [], "a refused save keeps the stored chain");
+assert.equal(await deleteChain("a"), true);
+assert.deepEqual(readChains().find((chain) => chain.name === "b")!.targets, [{ provider: "openai" }], "deleting a chain drops the reference");
+assert.equal(await deleteChain("missing"), false);
+writeFileSync(process.env.PI_MULTI_ACCOUNT_CHAINS_FILE, "{ broken");
+assert.throws(() => readChains(), /Invalid JSON/);
+console.log("ok: chains save, resolve references and refuse loops");

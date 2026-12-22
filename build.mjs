@@ -10,13 +10,21 @@ const shared = { bundle: true, format: "esm", target: "es2022", legalComments: "
 // The browser module's name carries the version: a release is a new URL, so no browser cache can
 // hand an old module to a new host (Safari keeps a URL's bytes across reloads).
 const pkg = JSON.parse(await readFile("package.json", "utf8"));
-const module = `dist/web/browser/pi-web-plugin.${pkg.version}.js`;
-if (pkg.piWeb.plugins[0].module !== module) {
-	pkg.piWeb.plugins[0].module = module;
-	await writeFile("package.json", `${JSON.stringify(pkg, null, "\t")}\n`);
-}
-await esbuild.build({ ...shared, entryPoints: ["web/pi-web-plugin.ts"], outfile: module, platform: "browser" });
-await esbuild.build({ ...shared, entryPoints: ["web/server-plugin.ts"], outfile: "dist/web/server-plugin.js", platform: "node" });
+const modules = pkg.piWeb.plugins.map((plugin) => ({ plugin, file: `dist/web/browser/${plugin.id}.${pkg.version}.js` }));
+let renamed = false;
+for (const { plugin, file } of modules) if (plugin.module !== file) { plugin.module = file; renamed = true; }
+if (renamed) await writeFile("package.json", `${JSON.stringify(pkg, null, "\t")}\n`);
+await Promise.all(modules.map(({ file }, index) => esbuild.build({ ...shared, entryPoints: [index === 0 ? "web/pi-web-plugin.ts" : "web/chains-plugin.ts"], outfile: file, platform: "browser" })));
+// The daemon loads this as one ESM file, while a CJS dependency (proper-lockfile, through the
+// account-store lock) still calls require("path"): give the bundle a real require of its own.
+await esbuild.build({
+	...shared,
+	entryPoints: ["web/server-plugin.ts"],
+	outfile: "dist/web/server-plugin.js",
+	platform: "node",
+	external: ["node:*"],
+	banner: { js: 'import { createRequire as __cr } from "node:module";\nconst require = __cr(import.meta.url);' },
+});
 // One bundle for the bin and the page's sign-in (which the daemon loads in-process): the two share
 // nearly every library, and PI WEB caps a plugin package at 16 MB.
 // The bin is run by npm, outside pi, where the peer packages are not guaranteed to be installed: it

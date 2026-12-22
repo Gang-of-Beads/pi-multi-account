@@ -1,3 +1,16 @@
+## 1.10.3
+
+- A **Fallback chains** page in PI WEB: name a chain, drag its upstreams into order (mouse, touch or
+  arrow keys), and optionally limit its models. `<chain>/<model>` is answered by the first upstream
+  that carries the model and can serve; a chain may point at another chain, loops are refused, and
+  deleting a chain drops the references to it. `/chain` edits the same chains from a session.
+- A pool row on the Accounts page opens an **order** editor. Accounts keep only Sign in again and
+  Remove; the order is no longer a per-account button.
+- `gpt-6.3-astra` reports its documented limits (1,050,000 context, 128,000 output) instead of the
+  stale 272k built-in window.
+- A sign-in folds away once the answer is pasted and closes itself when it succeeds. Signing in a
+  provider's first account makes it the active one.
+
 ## 1.10.2
 
 - Read Anthropic's generic `limits` list, so a per-model window such as **Fable only** shows on the

@@ -28,6 +28,7 @@ export const CHANNELS = {
 	viewSave: "accounts.view.save",
 	viewReset: "accounts.view.reset",
 	ratesRead: "accounts.rates.read",
+	reorder: "accounts.reorder",
 	/** Prices are read from pi's models.json; the page no longer writes them. */
 
 } as const;
@@ -183,6 +184,10 @@ export function statusFromUsage(usage: UsageView | undefined): PluginListStatus 
 
 export interface ListControls {
 	readonly activate: (provider: string, name: string) => void;
+	/** Rewrite a pool's order whole, from the order editor. */
+	readonly reorder: (provider: string, order: readonly string[]) => void;
+	/** The pool's order as host buttons, ↑/↓ from the top rung down. */
+	readonly orderBody: (provider: string, order: readonly string[]) => unknown;
 	readonly remove: (provider: string, name: string) => void;
 	/** Read every account's allowance again. */
 	readonly refreshUsage: () => void;
@@ -201,7 +206,7 @@ export interface ListControls {
 	/** Start a sign-in: `name` renews that account, none adds a new one (the page asks for its name). */
 	readonly signIn: (provider: string, name?: string) => void;
 	/** The sign-in in progress, if any: which account it is for (no name: a new one), its status, and its panel. */
-	readonly login: () => { readonly provider: string; readonly name?: string; readonly mode: "add" | "renew"; readonly status: PluginListStatus } | undefined;
+	readonly login: () => { readonly provider: string; readonly name?: string; readonly mode: "add" | "renew"; readonly status: PluginListStatus; readonly collapsed?: boolean } | undefined;
 	readonly loginBody: () => unknown;
 	/** The usage overview: its one line (tokens · turns · cost in the shown window), and its opened panel. */
 	readonly spendSummary: () => { readonly window: string; readonly line: string } | undefined;
@@ -245,7 +250,7 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 	const busy = controls.busy(key);
 	const needsSignIn = status.label === "needs sign-in";
 	const buttons: ManageButton[] = [
-		{ id: "use", label: account.active ? "In use" : "Use", primary: !account.active && !needsSignIn, ...(account.active || busy ? { disabled: true } : {}), run: () => { controls.activate(provider, account.name); } },
+
 		// The way back for a refused credential, kept under the same name and place in the fallback.
 		...(account.kind === "oauth" && SIGNIN_PROVIDERS.has(provider)
 			? [{ id: "signin", label: "Sign in again", primary: needsSignIn, ...(busy ? { disabled: true } : {}), run: () => { controls.signIn(provider, account.name); } }]
@@ -259,7 +264,7 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 	const mine = signing !== undefined && signing.mode === "renew" && signing.provider === provider && signing.name === account.name && account.kind !== "builtin";
 	return {
 		id: key,
-		title: `${account.kind === "builtin" ? "pi login" : account.name}${account.active ? " (active)" : ""}`,
+		title: `${account.kind === "builtin" ? "pi login" : account.name}`,
 		status: mine ? signing.status : busy ? { label: "working…", tone: "neutral" } : status,
 		...(detail === "" ? {} : { detail }),
 		expansion: {
@@ -348,11 +353,17 @@ function routingRows(families: readonly ProviderRows[], routing: Routing, contro
 		// Overage is called out too: it still answers, but it costs money.
 		const chain = members.map(({ name, status }, index) => tones[index] !== "good" || status?.label === "on extra usage" ? tagged(name, status) : name).join(" → ");
 		const twins = (aliases.get(signature) ?? []).filter((name) => name !== pool.name);
+		const orderNote = controls.note("order", pool.name);
 		rows.push({
 			id: `pool:${pool.name}`,
 			title: `${pool.name}/*`,
 			...(twins.length === 0 ? {} : { value: `+${String(twins.length)} ${twins.length === 1 ? "alias" : "aliases"}` }),
-			detail: pool.order.length === 0 ? "no account to try" : chain,
+			detail: `${pool.order.length === 0 ? "no account to try" : chain}${orderNote === undefined ? "" : ` · ${orderNote}`}`,
+			expansion: {
+				expanded: controls.expanded(`order:${pool.name}`),
+				onToggle: () => { controls.toggle(`order:${pool.name}`); },
+				body: () => controls.orderBody(pool.name, pool.order),
+			},
 			status: {
 				tone,
 				label: pool.order.length === 0 ? "empty"

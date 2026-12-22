@@ -91,6 +91,33 @@ export function addAccountToPool(name: string, account: string): "added" | "pres
 		return { result: "added", changed: true };
 	});
 }
+/** Write a pool's explicit order; `all` pools keep deriving it from the active account. */
+export function setPoolOrder(name: string, order: readonly string[]): boolean {
+	return mutate((pools) => {
+		const pool = pools.find((p) => p.name === name);
+		if (!pool || pool.accounts === "all") return { result: false, changed: false };
+		const next = order.filter((account) => pool.accounts !== "all" && pool.accounts.includes(account));
+		if (next.join("\u0000") === pool.accounts.join("\u0000")) return { result: true, changed: false };
+		pool.accounts = next;
+		return { result: true, changed: true };
+	});
+}
+
+/** Move an account to the front of every pool that names it explicitly, `all` pools need nothing. */
+export function prioritizeAccount(account: string): void {
+	mutate((pools) => {
+		let changed = false;
+		for (const pool of pools) {
+			if (pool.accounts === "all") continue;
+			const at = pool.accounts.indexOf(account);
+			if (at <= 0) continue;
+			pool.accounts = [account, ...pool.accounts.filter((name) => name !== account)];
+			changed = true;
+		}
+		return { result: undefined, changed };
+	});
+}
+
 export function deletePool(name: string): boolean {
 	return mutate((pools) => {
 		const index = pools.findIndex((p) => p.name === name);

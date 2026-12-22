@@ -3,6 +3,7 @@ import type { Provider } from "@earendil-works/pi-ai";
 import { readFileSync, watch, statSync, type FSWatcher } from "node:fs";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
 import { PmaEngine } from "./core/engine.ts";
+import { chainProvider } from "./core/chains.ts";
 import { readRoutes, RouteRouter, saveRoute, parseTarget } from "./core/routes.ts";
 import { createCallerKey } from "./gateway/access.ts";
 import { startGateway, type GatewayHandle } from "./gateway/server.ts";
@@ -13,6 +14,7 @@ const WATCHED_FILES: ReadonlySet<string> = new Set([
 	"pi-accounts.json",
 	"pi-multi-account-routes.json",
 	"pi-multi-account-providers.json",
+	"pi-multi-account-chains.json",
 ]);
 
 // Pi-web can retain registered provider objects across sessions. Their shared core must outlive
@@ -80,7 +82,7 @@ export function registerPiProviders(
 		return [...sessions.values()];
 	}
 	const fileSnapshot = () =>
-		["pi-accounts.json", "pi-multi-account-routes.json", "pi-multi-account-providers.json"]
+		["pi-accounts.json", "pi-multi-account-routes.json", "pi-multi-account-providers.json", "pi-multi-account-chains.json"]
 			.map((name) => {
 				try {
 					const s = statSync(`${engine.agentDir}/${name}`);
@@ -142,6 +144,11 @@ export function registerPiProviders(
 			}
 		// User-defined providers are Pi providers of their own: `relay/model` becomes selectable. They
 		// come from the engine cached, so a publish never re-registers a new object for the same id.
+		for (const chain of engine.chains?.values() ?? []) {
+			if (!enabled(chain.name)) continue;
+			wanted.add(chain.name);
+			add(chainProvider(engine, chain));
+		}
 		for (const provider of engine.definedProviders) {
 			if (!enabled(provider.id)) continue;
 			wanted.add(provider.id);
@@ -180,9 +187,10 @@ export function registerPiProviders(
 			await engine.syncAccounts();
 			for (const live of liveContexts())
 				for (const id of live.modelRegistry.getRegisteredProviderIds()) {
-					// Ours: the router, the account providers, the definitions. Only the rest are imported.
-					if (id === "pma" || id === "anthropic" || engine.accountProviders.some((p) => p.id === id)) continue;
+					// Ours: the router, chains, the account providers, the definitions. Only the rest are imported.
+					if (id === "pma" || id === "anthropic" || engine.chains?.has(id) || engine.accountProviders.some((p) => p.id === id)) continue;
 					if (engine.definedProviders.some((p) => p.id === id)) continue;
+					if (engine.chains?.has(id)) continue;
 					const provider = live.modelRegistry.getProvider?.(id);
 					if (provider) engine.importProvider(provider);
 				}

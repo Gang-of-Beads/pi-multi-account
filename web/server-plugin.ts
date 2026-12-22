@@ -5,6 +5,8 @@ import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { historyOf } from "./history.js";
 import { agentDirFrom, pricesFromModels } from "../src/model-costs.ts";
+import { readJson, updateJson } from "../src/core/storage.ts";
+import { chainsPathFrom, checkChain, deleteChainAt, readChainsAt, saveChainAt, type ChainDefinition } from "../src/core/chains-file.ts";
 import { join } from "node:path";
 
 /**
@@ -308,6 +310,62 @@ export function operationsFor(
 		// Declared prices come from pi's own models.json, so the page only reads them.
 		"accounts.rates.read": async (): Promise<JsonValue> => pricesFromModels(agentDir) as unknown as JsonValue,
 		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
+		"chains.list": async (): Promise<JsonValue> => readChainsAt(chainsPathFrom(agentDir)) as unknown as JsonValue,
+		/** The whole chain, as the page holds it; the store validates and refuses a loop. */
+		"chains.save": async (input): Promise<JsonValue> => {
+			const raw = (input ?? {}) as Record<string, unknown>;
+			const name = typeof raw["name"] === "string" ? raw["name"] : "";
+			const known = readChainsAt(chainsPathFrom(agentDir));
+			const existing = known.find((chain) => chain.name === name);
+			// A new chain must not overwrite one of the same name made elsewhere since the page was read.
+			const problem = checkChain(name, known, raw["create"] === true ? undefined : existing?.name);
+			if (problem !== undefined) throw new Error(problem);
+			const listed: unknown[] = Array.isArray(raw["targets"]) ? (raw["targets"] as unknown[]) : [];
+			const models = Array.isArray(raw["models"]) ? raw["models"].filter((model): model is string => typeof model === "string") : [];
+			const chain: ChainDefinition = {
+				name,
+				models,
+				targets: listed.flatMap((target): ChainDefinition["targets"] => {
+					if (typeof target !== "object" || target === null) return [];
+					const provider = Reflect.get(target, "provider");
+					const chainRef = Reflect.get(target, "chain");
+					const accounts = Reflect.get(target, "accounts");
+					const list = Array.isArray(accounts) ? accounts.filter((account): account is string => typeof account === "string") : undefined;
+					if (typeof chainRef === "string") return [{ chain: chainRef }];
+					if (typeof provider === "string") return [{ provider, ...(list === undefined || list.length === 0 ? {} : { accounts: list }) }];
+					return [];
+				}),
+			};
+			await saveChainAt(chainsPathFrom(agentDir), chain);
+			return readChainsAt(chainsPathFrom(agentDir)) as unknown as JsonValue;
+		},
+		"chains.delete": async (input): Promise<JsonValue> => {
+			const name = typeof (input as { name?: unknown })?.name === "string" ? (input as { name: string }).name : "";
+			if (!(await deleteChainAt(chainsPathFrom(agentDir), name))) throw new Error(`no chain "${name}"`);
+			return readChainsAt(chainsPathFrom(agentDir)) as unknown as JsonValue;
+		},
+		/** A pool's order, written whole so a dropped or reordered member cannot race a partial edit. */
+		"accounts.reorder": async (input): Promise<JsonValue> => {
+			// A pool name is not a provider id: it is whatever the reader called the chain.
+			const provider = typeof (input as { provider?: unknown })?.provider === "string" ? (input as { provider: string }).provider : "";
+			if (!/^[A-Za-z0-9._-]{1,64}$/.test(provider)) throw new Error("a pool name is needed");
+			const order = Array.isArray((input as { order?: unknown })?.order) ? ((input as { order: unknown[] }).order).filter((name): name is string => typeof name === "string") : [];
+			const file = process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join(agentDir, "pi-multi-account-pools.json");
+			const kept = await updateJson(file, { version: 1, pools: [] as unknown[] }, async (data) => {
+				const pools = Array.isArray((data as { pools?: unknown }).pools) ? ((data as { pools: unknown[] }).pools) : [];
+				const pool = pools.find((entry) => typeof entry === "object" && entry !== null && Reflect.get(entry, "name") === provider);
+				const accounts: unknown = pool !== undefined && typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : undefined;
+				if (pool === undefined) throw new Error(`"${provider}" has no pool`);
+				if (!Array.isArray(accounts)) return { value: data as never, result: false };
+				const members = accounts as unknown[];
+				Reflect.set(pool as object, "accounts", order.filter((name) => members.includes(name)).map((name) => members[members.indexOf(name)]));
+				return { value: data as never, result: true };
+			});
+			if (!kept) throw new Error(`"${provider}" has no ordered pool`);
+			// The first member is also the provider's default, so the next request starts where the list says.
+			if (order[0] !== undefined) await write((value) => ["account", "activate", provider, order[0]!])({ provider, name: order[0] }, { signal: AbortSignal.timeout(30_000) });
+			return order;
+		},
 		"accounts.remove": async (input, { signal }): Promise<JsonValue> => {
 			const provider = providerOf(input);
 			const name = nameOf(input);

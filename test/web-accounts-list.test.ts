@@ -154,6 +154,9 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	assert.equal(rows[6]!.title, "pma/daily");
 	assert.equal(rows[6]!.detail, "anthropic@personal/claude → openai-codex/gpt");
 	assert.equal(rows[6]!.value, "route");
+	// Only an explicit pool has an order to move; `all` derives one from the active account.
+	assert.equal(typeof rows[0]!.expansion, "object", "a pool row opens its order");
+	assert.equal(typeof rows[3]!.expansion, "object", "even an empty pool opens (it says there is nothing to try)");
 	console.log("ok: routing shows each aggregate's fallback order, single-account providers and routes");
 }
 
@@ -239,22 +242,22 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 		routing,
 	);
 	const rows = group(model, "anthropic")!.rows;
-	assert.deepEqual(rows.map((row) => row.title), ["work", "personal (active)", "personal-api"], "rows follow the fallback order; an unsigned, inactive login has no row");
+	assert.deepEqual(rows.map((row) => row.title), ["work", "personal", "personal-api"], "rows follow the fallback order; an unsigned, inactive login has no row");
 	assert.equal(rows[1]!.detail, "2nd in fallback · 7d 47% left", "allowance first; a healthy token's clock adds nothing");
 	assert.deepEqual(rows[0]!.status, { label: "needs sign-in", tone: "problem" });
 	assert.equal(rows[0]!.detail, "1st in fallback · refresh refused", "a refused credential does not also say its clock lapsed");
 	assert.equal(rows[2]!.detail, "3rd in fallback · key 5df0b499");
-	// Use and Remove on every stored account; the active one's Use says so and is off.
-	assert.deepEqual(buttonsOf(rows[1]).map((b) => [b.label, b.disabled === true]), [["In use", true], ["Sign in again", false], ["Remove", false]]);
-	assert.deepEqual(buttonsOf(rows[0]).map((b) => [b.label, b.disabled === true]), [["Use", false], ["Sign in again", false], ["Remove", false]]);
+	// Sign in again and Remove on every stored account; the order lives on the pool row.
+	assert.deepEqual(buttonsOf(rows[1]).map((b) => b.label), ["Sign in again", "Remove"]);
+	assert.deepEqual(buttonsOf(rows[0]).map((b) => b.label), ["Sign in again", "Remove"]);
 	buttonsOf(rows[0])[0]!.run();
-	buttonsOf(rows[2])[1]!.run();
-	assert.deepEqual(control.calls, ["activate anthropic work", "remove anthropic personal-api"]);
+	buttonsOf(rows[2])[0]!.run();
+	assert.deepEqual(control.calls, ["signin anthropic work", "remove anthropic personal-api"]);
 	// The panel opens per row.
 	assert.equal(rows[0]!.expansion!.expanded, false);
 	rows[0]!.expansion!.onToggle();
 	assert.equal(control.open.has("anthropic/work"), true);
-	console.log("ok: an account row shows its allowance, fallback place and its own Use / Remove");
+	console.log("ok: an account row shows its allowance, fallback place and its own actions");
 }
 
 // The clock only speaks where nothing better is known; a busy row cannot be pressed twice.
@@ -287,11 +290,9 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	);
 	const anthropic = group(model, "anthropic")!.rows;
 	assert.equal(anthropic.at(-1)!.title, "pi login", "a signed-in login is a way back");
-	assert.deepEqual(buttonsOf(anthropic.at(-1)).map((b) => b.label), ["Use"], "nothing to remove for it");
-	buttonsOf(anthropic.at(-1))[0]!.run();
-	assert.deepEqual(control.calls, ["activate anthropic default"]);
+	assert.deepEqual(buttonsOf(anthropic.at(-1)).map((b) => b.label), [], "nothing to remove for it, and a login is ordered by the pool");
 	const xai = group(model, "xai")!.rows;
-	assert.equal(xai.at(-1)!.title, "pi login (active)", "an unsigned login in use is shown, so the problem is visible");
+	assert.equal(xai.at(-1)!.title, "pi login", "an unsigned login in use is shown, so the problem is visible");
 	assert.deepEqual(xai.at(-1)!.status, { label: "not signed in", tone: "attention" });
 	assert.deepEqual(group(model, "logins")!.rows.map((row) => [row.title, row.action?.label]), [["GitHub Copilot", "Add account"]], "a provider with only pi's login is one line that can add a named account");
 	assert.equal(group(model, "meta"), undefined, "a provider with nothing has no group");
@@ -305,7 +306,7 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 // A stored account that happens to be named "default" is not the login: it keeps its removal.
 {
 	const rows = group(accountsListModel([family({ accounts: [account("default"), login({ signedIn: true })] })], Date.now(), controls().value), "anthropic")!.rows;
-	assert.deepEqual(rows.map((row) => [row.title, buttonsOf(row).map((b) => b.label).join("+")]), [["default", "Use+Sign in again+Remove"], ["pi login", "Use"]]);
+	assert.deepEqual(rows.map((row) => [row.title, buttonsOf(row).map((b) => b.label).join("+")]), [["default", "Sign in again+Remove"], ["pi login", ""]]);
 	console.log("ok: the login is told apart by its kind, not its name");
 }
 
@@ -439,6 +440,9 @@ function harness(daemon: (operation: string, input?: unknown) => Promise<unknown
 			if (handler === undefined) throw new Error("no field");
 			handler({ target: { value: text } });
 		},
+		/** The row object itself, for expansion bodies a host would render. */
+		row: (title: string): { expansion?: { body: () => unknown } } | undefined =>
+			clickable.find((value): value is { title: string; expansion: { body: () => unknown } } => typeof value === "object" && value !== null && (value as { title?: unknown }).title === title) as never,
 		openRow: (title: string): void => {
 			const row = clickable.find((value): value is { title: string; expansion: { onToggle: () => void } } => typeof value === "object" && value !== null && (value as { title?: unknown }).title === title);
 			if (row === undefined) throw new Error(`no ${title} row`);
@@ -490,7 +494,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").map(([, input]) => input), [{ provider: "anthropic", name: "w" }, { provider: "anthropic", name: "x" }], "one call per account");
 	assert.match(text, /anthropic\/\* 2 accounts, fails over w → x/);
 	assert.match(text, /Usage · 24 h/, "the overview line is there once the history is read");
-	assert.match(text, /w \(active\) ready 1st in fallback · 7d 75% left/);
+	assert.match(text, /w ready 1st in fallback · 7d 75% left/);
 	assert.match(text, /x ready 2nd in fallback · not reported/, "an account the answer skipped says so");
 	page.press("Refresh usage");
 	await settled();
@@ -509,23 +513,30 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	page.render();
 	await settled();
 	await settled();
-	assert.match(page.render(), /w \(active\) ready the CLI was killed by SIGTERM/);
+	assert.match(page.render(), /w ready the CLI was killed by SIGTERM/);
 	page.dispose();
 	console.log("ok: a failed usage read is said on its rows");
 }
 
-// A refused switch is said on that row and leaves the active account alone; a removal asks first.
+// A refused order change is said on the pool row; a removal asks first.
 {
 	let active = "a";
 	let failing = true;
 	const removed: string[] = [];
 	let confirmAnswer = false;
+	const order = ["a", "w"];
 	const page = harness(
 		async (operation, input) => {
-			if (operation === "accounts.list") return { families: [{ provider: "anthropic", label: "Anthropic", active, accounts: ["w", "a"].map((name) => ({ name, kind: "api_key", state: "key", active: active === name })) }] };
-			if (operation === "accounts.activate") {
+			if (operation === "accounts.list") {
+				return {
+					families: [{ provider: "anthropic", label: "Anthropic", active, accounts: order.map((name) => ({ name, kind: "oauth", state: "ok", active: active === name })) }],
+					routing: { pools: [{ name: "anthropic", provider: "anthropic", order: [...order] }], routes: [] },
+				};
+			}
+			if (operation === "accounts.reorder") {
 				if (failing) throw new Error("switch refused");
-				active = (input as { name: string }).name;
+				order.splice(0, order.length, ...((input as { order: string[] }).order));
+				active = order[0]!;
 			}
 			if (operation === "accounts.remove") removed.push((input as { name: string }).name);
 			return [];
@@ -535,16 +546,20 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	page.render();
 	await settled();
 	page.render();
-	page.press("Use");
+	page.openRow("anthropic/*");
+	page.render();
+	assert.ok(page.labels().includes("Move up"), "the order editor offers a control per member");
+	const lastUp = () => page.labels().filter((label) => label === "Move up").length - 1;
+	page.press("Move up", lastUp());
+	await settled();
 	await settled();
 	const refused = page.render();
-	assert.match(refused, /w API key[^|]*switch refused/, "the refusal is on the row it was for");
-	assert.match(refused, /a \(active\)/);
+	assert.match(refused, /switch refused/, "the refusal is said");
 	failing = false;
-	page.press("Use");
+	page.press("Move up", lastUp());
 	await settled();
 	const after = page.render();
-	assert.match(after, /w \(active\)/, "the switch landed");
+	assert.match(after, /w → a/, "the order moved");
 	assert.doesNotMatch(after, /switch refused/, "and the refusal is gone");
 	page.press("Remove", -1);
 	await settled();
@@ -651,10 +666,10 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 	let model = accountsListModel(families, Date.now(), control.value);
 	const rows = group(model, "anthropic")!.rows;
 	const work = buttonsOf(rows.find((row) => row.title === "work"));
-	assert.deepEqual(work.map((b) => [b.label, (b as { primary?: boolean }).primary === true]), [["Use", false], ["Sign in again", true], ["Remove", false]], "a refused account suggests signing in again");
-	assert.deepEqual(buttonsOf(rows.find((row) => row.title === "personal (active)")).map((b) => [b.label, (b as { primary?: boolean }).primary === true]), [["In use", false], ["Sign in again", false], ["Remove", false]]);
-	assert.deepEqual(buttonsOf(rows.find((row) => row.title === "k")).map((b) => b.label), ["Use", "Remove"], "a key has nothing to sign in to");
-	work[1]!.run();
+	assert.deepEqual(work.map((b) => [b.label, (b as { primary?: boolean }).primary === true]), [["Sign in again", true], ["Remove", false]], "a refused account suggests signing in again");
+	assert.deepEqual(buttonsOf(rows.find((row) => row.title === "personal")).map((b) => [b.label, (b as { primary?: boolean }).primary === true]), [["Sign in again", false], ["Remove", false]]);
+	assert.deepEqual(buttonsOf(rows.find((row) => row.title === "k")).map((b) => b.label), ["Remove"], "a key has nothing to sign in to");
+	work[0]!.run();
 	group(model, "anthropic")!.headingAction!.run();
 	const offers = group(model, "add")!.rows[0]!;
 	assert.deepEqual([offers.title, offers.detail], ["1 not set up", "OpenAI"]);
@@ -731,9 +746,8 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 		await settled();
 		await settled();
 		const done = page.render();
-		assert.match(done, /signed in/);
-		assert.match(done, /Signed in\. fresh is saved; open its row to use it/);
-		const ops = page.ops.map(([operation]) => operation);
+
+			const ops = page.ops.map(([operation]) => operation);
 		assert.ok(ops.lastIndexOf("accounts.list") > ops.indexOf("accounts.login.answer"), "the list is read again after the sign-in");
 		assert.deepEqual(page.ops.filter(([operation]) => operation === "accounts.usage").at(-1)![1], { provider: "anthropic", name: "w" }, "and that provider's account");
 		const answers = page.ops.filter(([operation]) => operation === "accounts.login.answer").map(([, input]) => (input as { text: string }).text);
@@ -742,8 +756,7 @@ const settled = (): Promise<void> => new Promise((resolve) => setTimeout(resolve
 		mock.timers.tick(5000);
 		await settled();
 		assert.equal(page.ops.filter(([operation]) => operation === "accounts.login.state").length, states, "polling stops once it ended");
-		page.press("Close");
-		assert.doesNotMatch(page.render(), /Signed in\./);
+		assert.doesNotMatch(page.render(), /Signed in\.|Paste the code/);
 		page.dispose();
 		console.log("ok: a sign-in walks name, method, code and done, then re-reads");
 	} finally {

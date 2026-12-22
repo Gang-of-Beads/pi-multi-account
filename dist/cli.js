@@ -446,7 +446,7 @@ var require_parse = __commonJS({
       }
       return parsed;
     }
-    function parse3(command, args, options) {
+    function parse4(command, args, options) {
       if (args && !Array.isArray(args)) {
         options = args;
         args = null;
@@ -465,7 +465,7 @@ var require_parse = __commonJS({
       };
       return options.shell ? parsed : parseNonShell(parsed);
     }
-    module.exports = parse3;
+    module.exports = parse4;
   }
 });
 
@@ -524,16 +524,16 @@ var require_cross_spawn = __commonJS({
   "node_modules/cross-spawn/index.js"(exports, module) {
     "use strict";
     var cp2 = __require("child_process");
-    var parse3 = require_parse();
+    var parse4 = require_parse();
     var enoent = require_enoent();
     function spawn10(command, args, options) {
-      const parsed = parse3(command, args, options);
+      const parsed = parse4(command, args, options);
       const spawned = cp2.spawn(parsed.command, parsed.args, parsed.options);
       enoent.hookChildProcess(spawned, parsed);
       return spawned;
     }
     function spawnSync5(command, args, options) {
-      const parsed = parse3(command, args, options);
+      const parsed = parse4(command, args, options);
       const result = cp2.spawnSync(parsed.command, parsed.args, parsed.options);
       result.error = result.error || enoent.verifyENOENTSync(result.status, parsed);
       return result;
@@ -541,7 +541,7 @@ var require_cross_spawn = __commonJS({
     module.exports = spawn10;
     module.exports.spawn = spawn10;
     module.exports.sync = spawnSync5;
-    module.exports._parse = parse3;
+    module.exports._parse = parse4;
     module.exports._enoent = enoent;
   }
 });
@@ -8207,7 +8207,7 @@ var require_simd = __commonJS({
     function destroy(parser) {
       this.destroy(parser);
     }
-    function parse3(parser, data, limit3) {
+    function parse4(parser, data, limit3) {
       return this.parse(parser, data, limit3) >>> 0;
     }
     function fail3(parser, code, description) {
@@ -9085,7 +9085,7 @@ var require_simd = __commonJS({
         dealloc: dealloc.bind(wasm),
         create: create.bind(wasm),
         destroy: destroy.bind(wasm),
-        parse: parse3.bind(wasm),
+        parse: parse4.bind(wasm),
         fail: fail3.bind(wasm),
         hasDebug: hasDebug.bind(wasm),
         clear: wasm.clear,
@@ -9139,7 +9139,7 @@ var require_no_simd = __commonJS({
     function destroy(parser) {
       this.destroy(parser);
     }
-    function parse3(parser, data, limit3) {
+    function parse4(parser, data, limit3) {
       return this.parse(parser, data, limit3) >>> 0;
     }
     function fail3(parser, code, description) {
@@ -10017,7 +10017,7 @@ var require_no_simd = __commonJS({
         dealloc: dealloc.bind(wasm),
         create: create.bind(wasm),
         destroy: destroy.bind(wasm),
-        parse: parse3.bind(wasm),
+        parse: parse4.bind(wasm),
         fail: fail3.bind(wasm),
         hasDebug: hasDebug.bind(wasm),
         clear: wasm.clear,
@@ -34930,8 +34930,8 @@ var init_settings_manager = __esm({
       }
       getTreeFilterMode() {
         const mode = this.settings.treeFilterMode;
-        const valid3 = ["default", "no-tools", "user-only", "labeled-only", "all"];
-        return mode && valid3.includes(mode) ? mode : SETTINGS_DEFAULTS.treeFilterMode;
+        const valid4 = ["default", "no-tools", "user-only", "labeled-only", "all"];
+        return mode && valid4.includes(mode) ? mode : SETTINGS_DEFAULTS.treeFilterMode;
       }
       setTreeFilterMode(mode) {
         this.globalSettings.treeFilterMode = mode;
@@ -36887,8 +36887,8 @@ function getBunSandboxEnvValue(name) {
   if (procEnvCache === null) {
     procEnvCache = /* @__PURE__ */ new Map();
     try {
-      const { readFileSync: readFileSync26 } = __require("node:fs");
-      const data = readFileSync26("/proc/self/environ", "utf-8");
+      const { readFileSync: readFileSync28 } = __require("node:fs");
+      const data = readFileSync28("/proc/self/environ", "utf-8");
       for (const entry of data.split("\0")) {
         const idx = entry.indexOf("=");
         if (idx > 0) {
@@ -37150,8 +37150,8 @@ var require_dist = __commonJS({
       };
       return parseAny();
     };
-    var parse3 = parseJSON2;
-    exports.parse = parse3;
+    var parse4 = parseJSON2;
+    exports.parse = parse4;
   }
 });
 
@@ -49232,7 +49232,7 @@ var init_BetaToolRunner = __esm({
           }
           let definition = change.tool;
           if ("run" in change.tool) {
-            const { run: run2, parse: parse3, close, ...rest } = change.tool;
+            const { run: run2, parse: parse4, close, ...rest } = change.tool;
             definition = rest;
           }
           content.push({ type: "tool_addition", tool: { type: "tool_definition", definition } });
@@ -72684,8 +72684,8 @@ function agentFormatParser(format) {
   if (ownJSONValue(format, "type") !== "json_schema" || !schema) {
     throw new OpenAIError("Typed agent formats require own enumerable type and schema data properties");
   }
-  const parse3 = descriptor.value;
-  return { type: "json_schema", schema, $parseRaw: (text2) => parse3.call(format, text2) };
+  const parse4 = descriptor.value;
+  return { type: "json_schema", schema, $parseRaw: (text2) => parse4.call(format, text2) };
 }
 function snapshotJSONProperty(object3, key, capture = (value) => value) {
   const descriptor = Object.getOwnPropertyDescriptor(object3, key);
@@ -82416,17 +82416,17 @@ var init_client2 = __esm({
         const request2 = authentication instanceof X509WorkloadIdentityAuth ? Promise.resolve(options).then((resolved) => authentication.runRequest(() => this.makeRequest(resolved, remainingRetries, void 0), this)) : this.makeRequest(options, remainingRetries, void 0);
         return this.responsePromise(request2);
       }
-      responsePromise(request2, parse3 = (client, props) => this.parseResponseWithTimeout(client, props)) {
+      responsePromise(request2, parse4 = (client, props) => this.parseResponseWithTimeout(client, props)) {
         const promise = new APIPromise2(this, request2, (client, props) => {
           const resume = __classPrivateFieldGet2(this, _OpenAI_responseAttempts, "f").get(props.controller)?.continueRequest;
-          return resume ? resume(() => parse3(client, props)) : parse3(client, props);
+          return resume ? resume(() => parse4(client, props)) : parse4(client, props);
         });
         promise.withResponse = async () => {
           const data = await promise;
           const { response } = await request2;
           return { data, response, request_id: response.headers.get("x-request-id") };
         };
-        promise._thenUnwrap = (transform) => this.responsePromise(request2, async (client, props) => addRequestID(transform(await parse3(client, props), props), props.response));
+        promise._thenUnwrap = (transform) => this.responsePromise(request2, async (client, props) => addRequestID(transform(await parse4(client, props), props), props.response));
         return promise;
       }
       async parseResponseWithTimeout(client, props) {
@@ -85591,7 +85591,7 @@ var require_ms = __commonJS({
       options = options || {};
       var type = typeof val;
       if (type === "string" && val.length > 0) {
-        return parse3(val);
+        return parse4(val);
       } else if (type === "number" && isFinite(val)) {
         return options.long ? fmtLong(val) : fmtShort(val);
       }
@@ -85599,7 +85599,7 @@ var require_ms = __commonJS({
         "val is not a non-empty string or a valid number. val=" + JSON.stringify(val)
       );
     };
-    function parse3(str3) {
+    function parse4(str3) {
       str3 = String(str3);
       if (str3.length > 100) {
         return;
@@ -98584,13 +98584,13 @@ var require_verify_stream = __commonJS({
     util2.inherits(VerifyStream, Stream6);
     VerifyStream.prototype.verify = function verify() {
       try {
-        var valid3 = jwsVerify(this.signature.buffer, this.algorithm, this.key.buffer);
+        var valid4 = jwsVerify(this.signature.buffer, this.algorithm, this.key.buffer);
         var obj2 = jwsDecode(this.signature.buffer, this.encoding);
-        this.emit("done", valid3, obj2);
-        this.emit("data", valid3);
+        this.emit("done", valid4, obj2);
+        this.emit("data", valid4);
         this.emit("end");
         this.readable = false;
-        return valid3;
+        return valid4;
       } catch (e2) {
         this.readable = false;
         this.emit("error", e2);
@@ -105490,7 +105490,7 @@ var require_extension = __commonJS({
       if (dest[name] === void 0) dest[name] = [elem];
       else dest[name].push(elem);
     }
-    function parse3(header) {
+    function parse4(header) {
       const offers = /* @__PURE__ */ Object.create(null);
       let params = /* @__PURE__ */ Object.create(null);
       let mustUnescape = false;
@@ -105630,7 +105630,7 @@ var require_extension = __commonJS({
         }).join(", ");
       }).join(", ");
     }
-    module.exports = { format, parse: parse3 };
+    module.exports = { format, parse: parse4 };
   }
 });
 
@@ -105665,7 +105665,7 @@ var require_websocket2 = __commonJS({
     var {
       EventTarget: { addEventListener, removeEventListener }
     } = require_event_target();
-    var { format, parse: parse3 } = require_extension();
+    var { format, parse: parse4 } = require_extension();
     var { toBuffer } = require_buffer_util();
     var kAborted = /* @__PURE__ */ Symbol("kAborted");
     var protocolVersions = [8, 13];
@@ -106371,7 +106371,7 @@ var require_websocket2 = __commonJS({
           }
           let extensions;
           try {
-            extensions = parse3(secWebSocketExtensions);
+            extensions = parse4(secWebSocketExtensions);
           } catch (err) {
             const message = "Invalid Sec-WebSocket-Extensions header";
             abortHandshake(websocket, socket, message);
@@ -106679,7 +106679,7 @@ var require_subprotocol = __commonJS({
   "node_modules/ws/lib/subprotocol.js"(exports, module) {
     "use strict";
     var { tokenChars } = require_validation();
-    function parse3(header) {
+    function parse4(header) {
       const protocols = /* @__PURE__ */ new Set();
       let start = -1;
       let end = -1;
@@ -106715,7 +106715,7 @@ var require_subprotocol = __commonJS({
       protocols.add(protocol);
       return protocols;
     }
-    module.exports = { parse: parse3 };
+    module.exports = { parse: parse4 };
   }
 });
 
@@ -111902,7 +111902,7 @@ function findBoundary(buf, len, from) {
   }
   return null;
 }
-function parseMessage2(chunk, parse3, state3, dataRequired) {
+function parseMessage2(chunk, parse4, state3, dataRequired) {
   const text2 = new TextDecoder().decode(chunk);
   const lines = text2.split(/\r\n|\r|\n/);
   const dataLines = [];
@@ -111936,7 +111936,7 @@ function parseMessage2(chunk, parse3, state3, dataRequired) {
     ret.data = dataLines.join("\n");
   else if (dataRequired)
     return;
-  return parse3(ret);
+  return parse4(ret);
 }
 function matchContentType(response, pattern) {
   var _a7;
@@ -128239,7 +128239,7 @@ var init_node3 = __esm({
     };
     ReadableStreamBase.prototype = ReadableStream.prototype;
     Stream5 = class extends ReadableStreamBase {
-      constructor(responseBody, parse3, opts) {
+      constructor(responseBody, parse4, opts) {
         var _a7;
         const upstream = responseBody.getReader();
         let buffer = new Uint8Array(4096);
@@ -128275,7 +128275,7 @@ var init_node3 = __esm({
                   buffer = shrunk;
                 }
                 searchStart = 0;
-                const item = parseMessage2(message, parse3, state3, dataRequired);
+                const item = parseMessage2(message, parse4, state3, dataRequired);
                 if (item && !item.done)
                   return downstream.enqueue(item.value);
                 if (item === null || item === void 0 ? void 0 : item.done) {
@@ -152571,7 +152571,7 @@ var require_core = __commonJS({
       return match3 && match3.index === 0;
     }
     var BACKREF_RE = /\[(?:[^\\\]]|\\.)*\]|\(\??|\\([1-9][0-9]*)|\\./;
-    function join52(regexps, separator = "|") {
+    function join54(regexps, separator = "|") {
       let numCaptures = 0;
       return regexps.map((regex) => {
         numCaptures += 1;
@@ -152875,7 +152875,7 @@ var require_core = __commonJS({
             this.exec = () => null;
           }
           const terminators = this.regexes.map((el) => el[1]);
-          this.matcherRe = langRe(join52(terminators), true);
+          this.matcherRe = langRe(join54(terminators), true);
           this.lastIndex = 0;
         }
         /** @param {string} s */
@@ -167452,7 +167452,7 @@ var require_public_api = __commonJS({
       }
       return doc;
     }
-    function parse3(src, reviver, options) {
+    function parse4(src, reviver, options) {
       let _reviver = void 0;
       if (typeof reviver === "function") {
         _reviver = reviver;
@@ -167493,7 +167493,7 @@ var require_public_api = __commonJS({
         return value.toString(options);
       return new Document.Document(value, _replacer, options).toString(options);
     }
-    exports.parse = parse3;
+    exports.parse = parse4;
     exports.parseAllDocuments = parseAllDocuments;
     exports.parseDocument = parseDocument;
     exports.stringify = stringify3;
@@ -189722,7 +189722,7 @@ var require_parse4 = __commonJS({
   "node_modules/@earendil-works/pi-coding-agent/node_modules/semver/functions/parse.js"(exports, module) {
     "use strict";
     var SemVer = require_semver();
-    var parse3 = (version2, options, throwErrors = false) => {
+    var parse4 = (version2, options, throwErrors = false) => {
       if (version2 instanceof SemVer) {
         return version2;
       }
@@ -189735,7 +189735,7 @@ var require_parse4 = __commonJS({
         throw er;
       }
     };
-    module.exports = parse3;
+    module.exports = parse4;
   }
 });
 
@@ -189743,12 +189743,12 @@ var require_parse4 = __commonJS({
 var require_valid = __commonJS({
   "node_modules/@earendil-works/pi-coding-agent/node_modules/semver/functions/valid.js"(exports, module) {
     "use strict";
-    var parse3 = require_parse4();
-    var valid3 = (version2, options) => {
-      const v2 = parse3(version2, options);
+    var parse4 = require_parse4();
+    var valid4 = (version2, options) => {
+      const v2 = parse4(version2, options);
       return v2 ? v2.version : null;
     };
-    module.exports = valid3;
+    module.exports = valid4;
   }
 });
 
@@ -189756,9 +189756,9 @@ var require_valid = __commonJS({
 var require_clean = __commonJS({
   "node_modules/@earendil-works/pi-coding-agent/node_modules/semver/functions/clean.js"(exports, module) {
     "use strict";
-    var parse3 = require_parse4();
+    var parse4 = require_parse4();
     var clean = (version2, options) => {
-      const s2 = parse3(version2.trim().replace(/^[=v]+/, ""), options);
+      const s2 = parse4(version2.trim().replace(/^[=v]+/, ""), options);
       return s2 ? s2.version : null;
     };
     module.exports = clean;
@@ -189793,10 +189793,10 @@ var require_inc = __commonJS({
 var require_diff = __commonJS({
   "node_modules/@earendil-works/pi-coding-agent/node_modules/semver/functions/diff.js"(exports, module) {
     "use strict";
-    var parse3 = require_parse4();
+    var parse4 = require_parse4();
     var diff = (version1, version2) => {
-      const v1 = parse3(version1, null, true);
-      const v2 = parse3(version2, null, true);
+      const v1 = parse4(version1, null, true);
+      const v2 = parse4(version2, null, true);
       const comparison = v1.compare(v2);
       if (comparison === 0) {
         return null;
@@ -189867,9 +189867,9 @@ var require_patch = __commonJS({
 var require_prerelease = __commonJS({
   "node_modules/@earendil-works/pi-coding-agent/node_modules/semver/functions/prerelease.js"(exports, module) {
     "use strict";
-    var parse3 = require_parse4();
+    var parse4 = require_parse4();
     var prerelease = (version2, options) => {
-      const parsed = parse3(version2, options);
+      const parsed = parse4(version2, options);
       return parsed && parsed.prerelease.length ? parsed.prerelease : null;
     };
     module.exports = prerelease;
@@ -190055,7 +190055,7 @@ var require_coerce = __commonJS({
   "node_modules/@earendil-works/pi-coding-agent/node_modules/semver/functions/coerce.js"(exports, module) {
     "use strict";
     var SemVer = require_semver();
-    var parse3 = require_parse4();
+    var parse4 = require_parse4();
     var { safeRe: re, t: t2 } = require_re();
     var coerce = (version2, options) => {
       if (version2 instanceof SemVer) {
@@ -190090,7 +190090,7 @@ var require_coerce = __commonJS({
       const patch = match3[4] || "0";
       const prerelease = options.includePrerelease && match3[5] ? `-${match3[5]}` : "";
       const build2 = options.includePrerelease && match3[6] ? `+${match3[6]}` : "";
-      return parse3(`${major}.${minor}.${patch}${prerelease}${build2}`, options);
+      return parse4(`${major}.${minor}.${patch}${prerelease}${build2}`, options);
     };
     module.exports = coerce;
   }
@@ -190100,7 +190100,7 @@ var require_coerce = __commonJS({
 var require_truncate = __commonJS({
   "node_modules/@earendil-works/pi-coding-agent/node_modules/semver/functions/truncate.js"(exports, module) {
     "use strict";
-    var parse3 = require_parse4();
+    var parse4 = require_parse4();
     var constants12 = require_constants7();
     var SemVer = require_semver();
     var truncate2 = (version2, truncation, options) => {
@@ -190112,7 +190112,7 @@ var require_truncate = __commonJS({
     };
     var cloneInputVersion = (version2, options) => {
       const versionStringToParse = version2 instanceof SemVer ? version2.version : version2;
-      return parse3(versionStringToParse, options);
+      return parse4(versionStringToParse, options);
     };
     var doTruncation = (version2, truncation) => {
       if (isPrerelease(truncation)) {
@@ -191156,8 +191156,8 @@ var require_semver2 = __commonJS({
     var constants12 = require_constants7();
     var SemVer = require_semver();
     var identifiers = require_identifiers();
-    var parse3 = require_parse4();
-    var valid3 = require_valid();
+    var parse4 = require_parse4();
+    var valid4 = require_valid();
     var clean = require_clean();
     var inc = require_inc();
     var diff = require_diff();
@@ -191195,8 +191195,8 @@ var require_semver2 = __commonJS({
     var simplifyRange = require_simplify();
     var subset = require_subset();
     module.exports = {
-      parse: parse3,
-      valid: valid3,
+      parse: parse4,
+      valid: valid4,
       clean,
       inc,
       diff,
@@ -192492,8 +192492,8 @@ var init_trust_manager = __esm({
 function toCodemodeIdentifier(name) {
   let identifier = "";
   for (const char of name) {
-    const valid3 = identifier === "" ? /^[A-Za-z_$]$/.test(char) : /^[A-Za-z0-9_$]$/.test(char);
-    identifier += valid3 ? char : "_";
+    const valid4 = identifier === "" ? /^[A-Za-z_$]$/.test(char) : /^[A-Za-z0-9_$]$/.test(char);
+    identifier += valid4 ? char : "_";
   }
   return identifier === "" ? "_" : identifier;
 }
@@ -201597,14 +201597,14 @@ var init_activity = __esm({
 
 // src/cli.ts
 init_dist11();
-import { readFileSync as readFileSync25 } from "node:fs";
+import { readFileSync as readFileSync27 } from "node:fs";
 import { parseArgs as parseArgs2 } from "node:util";
 
 // src/core/engine.ts
 init_dist3();
 init_all();
 import { createHash as createHash10 } from "node:crypto";
-import { join as join46 } from "node:path";
+import { join as join47 } from "node:path";
 
 // src/account-store.ts
 init_dist11();
@@ -202702,6 +202702,27 @@ function withExtraModels(base, extras = EXTRA_ANTHROPIC_MODELS) {
   return [...base, ...extras.filter((model2) => !known.has(model2.id))];
 }
 
+// src/core/model-limits.ts
+var LIMITS = /* @__PURE__ */ new Map([
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra
+  ["gpt-6.3-astra", { contextWindow: 105e4, maxTokens: 128e3 }]
+]);
+function limitsFromMetadata(info) {
+  const record3 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+  if (!record3(info)) return {};
+  const limit3 = record3(info["limit"]) ? info["limit"] : {};
+  const positive2 = (value) => typeof value === "number" && Number.isFinite(value) && value > 0 ? value : void 0;
+  const contextWindow = positive2(limit3["context"]) ?? positive2(limit3["input"]);
+  const maxTokens = positive2(limit3["output"]);
+  return { ...contextWindow === void 0 ? {} : { contextWindow }, ...maxTokens === void 0 ? {} : { maxTokens } };
+}
+function withModelLimits(model2, metadata) {
+  const limit3 = { ...limitsFromMetadata(metadata), ...LIMITS.get(model2.id) };
+  if (Object.keys(limit3).length === 0) return model2;
+  if (limit3.contextWindow === model2.contextWindow && limit3.maxTokens === model2.maxTokens) return model2;
+  return { ...model2, ...limit3 };
+}
+
 // src/refresh.ts
 init_dist11();
 import { readFileSync as readFileSync21, writeFileSync as writeFileSync14 } from "node:fs";
@@ -203070,17 +203091,35 @@ function readCachedCatalogs(file = catalogCacheFile()) {
   return catalogs;
 }
 
+// src/chains-store.ts
+init_dist11();
+
+// src/core/chains-file.ts
+import { join as join45 } from "node:path";
+function chainsPathFrom(dir) {
+  return process.env.PI_MULTI_ACCOUNT_CHAINS_FILE || join45(dir, "pi-multi-account-chains.json");
+}
+function readChainsAt(path17) {
+  const file = readJson(path17, { version: 1, chains: [] });
+  if (file.version !== 1 || !Array.isArray(file.chains)) return [];
+  return file.chains.filter((chain) => record(chain) && typeof chain.name === "string" && Array.isArray(chain.targets) && Array.isArray(chain.models));
+}
+
+// src/chains-store.ts
+var chainsPath = () => chainsPathFrom(getAgentDir());
+var readChains = () => readChainsAt(chainsPath());
+
 // src/core/provider-defs.ts
 init_compat();
 import { readFileSync as readFileSync24 } from "node:fs";
-import { join as join45 } from "node:path";
+import { join as join46 } from "node:path";
 var PROVIDER_APIS = ["anthropic-messages", "openai-completions", "openai-responses"];
 var TRANSPORTS = {
   "anthropic-messages": streamSimple10,
   "openai-responses": streamSimple10,
   "openai-completions": streamSimple10
 };
-var providerDefsPath = (agentDir) => join45(agentDir, "pi-multi-account-providers.json");
+var providerDefsPath = (agentDir) => join46(agentDir, "pi-multi-account-providers.json");
 var ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 var BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github-copilot"];
 var BUILTIN_ALIAS = /^(anthropic|codex|xai|copilot)-/;
@@ -203259,15 +203298,16 @@ var accountProviderId = (provider2, account) => `${ACTIVE[provider2] ?? provider
 var PmaEngine = class {
   constructor(agentDir, options = {}) {
     this.agentDir = agentDir;
-    this.store = options.store ?? new LocklessReadAccountStore(join46(agentDir, "pi-accounts.json"));
+    this.store = options.store ?? new LocklessReadAccountStore(join47(agentDir, "pi-accounts.json"));
     this.catalog = new ModelCatalog(agentDir, options.fetch);
-    this.models = createModels({ credentials: nativeCredentials(join46(agentDir, "auth.json")) });
+    this.models = createModels({ credentials: nativeCredentials(join47(agentDir, "auth.json")) });
     this.baseline = new Map((options.providers ?? builtinProviders()).map((p) => [p.id, p]));
     this.definitions = readProviderDefs(agentDir).providers;
+    for (const chain of this.readChains()) this.chains.set(chain.name, chain);
     for (const p of this.baseline.values()) {
       const wrapped = {
         ...p,
-        getModels: () => (this.nativeSnapshot(p.id) ?? [...p.getModels()]).map((m3) => ({ ...m3, headers: this.headers(p.id, m3.headers) })),
+        getModels: () => (this.nativeSnapshot(p.id) ?? [...p.getModels()]).map((m3) => ({ ...withModelLimits(m3, this.catalog.metadata(p.id)[m3.id]), headers: this.headers(p.id, m3.headers) })),
         getAllModels: () => [
           ...wrapped.getModels(),
           ...(p.getAllModels?.() ?? []).filter((m3) => m3.type !== void 0 && m3.type !== "chat")
@@ -203291,6 +203331,8 @@ var PmaEngine = class {
   nativeSnapshots = /* @__PURE__ */ new Map();
   /** Providers the user defined; handed to Pi by the adapter and served by the gateway as they are. */
   definitions = [];
+  /** Chain definitions by name, reloaded with the definitions file. */
+  chains = /* @__PURE__ */ new Map();
   /** One provider object per definition, rebuilt only when its definition changes. */
   definitionProviders = /* @__PURE__ */ new Map();
   nativeProviders = /* @__PURE__ */ new Map();
@@ -203299,7 +203341,16 @@ var PmaEngine = class {
    * it now describes differently. A malformed file throws, so a half-written edit never leaves half
    * a provider list registered.
    */
+  /** A malformed chains file must not take the provider list down with it. */
+  readChains() {
+    try {
+      return readChains();
+    } catch {
+      return [];
+    }
+  }
   reloadDefinitions() {
+    this.chains = new Map(this.readChains().map((chain) => [chain.name, chain]));
     const next = readProviderDefs(this.agentDir).providers;
     const ids = new Set(next.map((definition) => definition.id));
     for (const [id, cached] of this.definitionProviders) {
@@ -203337,7 +203388,7 @@ var PmaEngine = class {
   }
   nativeSnapshot(id) {
     if (!["anthropic", "openai-codex", "xai", "github-copilot"].includes(id)) return void 0;
-    const stored = readJson(join46(this.agentDir, "auth.json"), {})[id];
+    const stored = readJson(join47(this.agentDir, "auth.json"), {})[id];
     const env2 = { anthropic: "ANTHROPIC_API_KEY", xai: "XAI_API_KEY", "github-copilot": "COPILOT_GITHUB_TOKEN" }[id];
     const token = stored?.access ?? stored?.key ?? (env2 ? process.env[env2] : void 0);
     if (!token) return void 0;
@@ -203505,17 +203556,17 @@ var PmaEngine = class {
     if (!name || !credential) return [];
     const stored = wireCredential(credential);
     const cached = this.catalog.get(catalogKey(provider2, this.identity(name, stored)));
-    if (cached) return cached.models;
+    if (cached) return cached.models.map(withModelLimits);
     const base = this.baseModels(provider2);
     if (provider2 === "openai-codex") {
       const accountId = chatgptAccountId(stored.access);
-      const legacy = accountId ? readCachedCatalogs(join46(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : void 0;
-      if (legacy) return applyContextWindows(base, legacy.windows);
+      const legacy = accountId ? readCachedCatalogs(join47(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : void 0;
+      if (legacy) return applyContextWindows(base, legacy.windows).map(withModelLimits);
     }
     return base;
   }
   baseModels(provider2) {
-    const base = [...this.baseline.get(provider2)?.getModels() ?? []];
+    const base = [...this.baseline.get(provider2)?.getModels() ?? []].map(withModelLimits);
     return provider2 === "anthropic" ? withExtraModels(base) : base;
   }
   async refreshAccount(provider2, pinned, signal, force) {
@@ -203540,7 +203591,7 @@ var PmaEngine = class {
         }
       })
     );
-    const native = readJson(join46(this.agentDir, "auth.json"), {});
+    const native = readJson(join47(this.agentDir, "auth.json"), {});
     await Promise.all(
       this.dynamicProviders.map(async (p) => {
         if (options.refreshTokens === false && native[p.id]?.type === "oauth" && native[p.id].expires <= Date.now() + REFRESH_SKEW_MS2)
@@ -203629,7 +203680,7 @@ function isDefaultPiLoginName(value) {
 
 // src/core/routes.ts
 init_dist3();
-import { join as join47 } from "node:path";
+import { join as join48 } from "node:path";
 var REASONING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 var findRoute = (routes, name) => routes.find((r2) => r2.id === name) ?? routes.find((r2) => r2.aliases?.includes(name));
 var RETRY_BASE_MS2 = () => {
@@ -203649,7 +203700,7 @@ var sleep8 = (ms, signal) => new Promise((resolve14, reject) => {
   };
   signal?.addEventListener("abort", abort, { once: true });
 });
-var routesPath = (dir) => join47(dir, "pi-multi-account-routes.json");
+var routesPath = (dir) => join48(dir, "pi-multi-account-routes.json");
 function parseTarget(reference) {
   const slash = reference.indexOf("/");
   if (slash < 1) throw new Error("Use provider[@account]/model for each target");
@@ -203889,17 +203940,23 @@ var RouteRouter = class {
   }
 };
 
-// src/gateway/server.ts
-import { createServer as createServer2 } from "node:http";
-import { hostname as hostname2 } from "node:os";
-import { isIP as isIP2 } from "node:net";
-import { randomUUID as randomUUID11, createHash as createHash12 } from "node:crypto";
-import { join as join49 } from "node:path";
+// src/pools-store.ts
+init_dist11();
+init_storage();
+import { readFileSync as readFileSync26, rmSync as rmSync11 } from "node:fs";
+import { join as join52 } from "node:path";
+
+// src/aliases.ts
+init_dist11();
+
+// src/pi-adapter.ts
+init_dist11();
+import { readFileSync as readFileSync25, watch as watch2, statSync as statSync11 } from "node:fs";
 
 // src/gateway/access.ts
 import { createHash as createHash11, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
 import { appendFileSync as appendFileSync5, mkdirSync as mkdirSync17, openSync as openSync4, closeSync as closeSync4, fstatSync as fstatSync4, fchmodSync as fchmodSync3, readSync, constants as constants11 } from "node:fs";
-import { join as join48 } from "node:path";
+import { join as join49 } from "node:path";
 var GatewayError = class extends Error {
   constructor(status, message, code = "gateway_error") {
     super(message);
@@ -203909,7 +203966,7 @@ var GatewayError = class extends Error {
   status;
   code;
 };
-var keysPath = (dir) => join48(dir, "pi-multi-account-gateway.json");
+var keysPath = (dir) => join49(dir, "pi-multi-account-gateway.json");
 function validateKeys(raw) {
   if (!record(raw) || raw.version !== 1 || !Array.isArray(raw.keys)) throw new Error("Invalid gateway keys file");
   const ids = /* @__PURE__ */ new Set();
@@ -203969,7 +204026,7 @@ var GatewayUsage = class {
   path;
   constructor(dir) {
     mkdirSync17(dir, { recursive: true, mode: 448 });
-    this.path = join48(dir, "pi-multi-account-usage.jsonl");
+    this.path = join49(dir, "pi-multi-account-usage.jsonl");
     this.fd = openSync4(this.path, constants11.O_RDWR | constants11.O_APPEND | constants11.O_CREAT | (constants11.O_NOFOLLOW ?? 0), 384);
     try {
       if (!fstatSync4(this.fd).isFile()) throw new Error("Usage ledger must be a regular file");
@@ -204075,6 +204132,210 @@ var GatewayUsage = class {
     }
   }
 };
+
+// src/gateway/server.ts
+import { createServer as createServer2 } from "node:http";
+import { hostname as hostname2 } from "node:os";
+import { isIP as isIP2 } from "node:net";
+import { randomUUID as randomUUID11, createHash as createHash12 } from "node:crypto";
+import { join as join51 } from "node:path";
+
+// src/core/usage.ts
+var ANTHROPIC_WINDOW = /^[a-z0-9_]+$/;
+var HTTP_TIMEOUT_MS = 1e4;
+function record2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function seconds(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value > 1e11 ? Math.round(value / 1e3) : Math.round(value);
+  if (typeof value === "string") {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? Math.round(parsed / 1e3) : void 0;
+  }
+  return void 0;
+}
+function percent(value) {
+  return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : void 0;
+}
+function scopedSuffix(limit3) {
+  const key = limit3["scope_key"];
+  if (typeof key === "string" && ANTHROPIC_WINDOW.test(key)) return key;
+  const scope = record2(limit3["scope"]) ? limit3["scope"] : void 0;
+  const model2 = scope !== void 0 && record2(scope["model"]) ? scope["model"] : void 0;
+  const name = model2 !== void 0 ? model2["display_name"] : void 0;
+  return typeof name === "string" && name.trim() !== "" ? name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") : void 0;
+}
+function parseAnthropicUsage(body) {
+  if (!record2(body)) return [];
+  const windows = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const limit3 of Array.isArray(body["limits"]) ? body["limits"] : []) {
+    if (!record2(limit3)) continue;
+    const kind = typeof limit3["kind"] === "string" ? limit3["kind"] : "";
+    const group = typeof limit3["group"] === "string" ? limit3["group"].replace(/[^a-z0-9]+/g, "_") : "";
+    const suffix = kind.endsWith("_scoped") ? scopedSuffix(limit3) : void 0;
+    const id = suffix !== void 0 ? `seven_day_${suffix}` : kind === "weekly_all" ? "seven_day" : ANTHROPIC_WINDOW.test(group) ? group : ANTHROPIC_WINDOW.test(kind) ? kind : void 0;
+    if (id === void 0 || seen.has(id)) continue;
+    const used = percent(limit3["percent"] ?? limit3["percent_precise"]);
+    const reset = seconds(limit3["resets_at"]);
+    if (used === void 0 && reset === void 0) continue;
+    seen.add(id);
+    windows.push({ id, ...used === void 0 ? {} : { usedPercent: used }, ...reset === void 0 ? {} : { resetAt: reset } });
+  }
+  for (const [id, value] of Object.entries(body)) {
+    if (id.includes(":") || !ANTHROPIC_WINDOW.test(id) || !record2(value) || seen.has(id)) continue;
+    const used = percent(value["utilization"]);
+    const reset = seconds(value["resets_at"]);
+    const usedDollars = typeof value["used_dollars"] === "number" ? value["used_dollars"] : void 0;
+    const limitDollars = typeof value["limit_dollars"] === "number" ? value["limit_dollars"] : void 0;
+    if (used === void 0 && reset === void 0 && usedDollars === void 0) continue;
+    seen.add(id);
+    windows.push({
+      id,
+      ...used === void 0 ? {} : { usedPercent: used },
+      ...reset === void 0 ? {} : { resetAt: reset },
+      ...usedDollars === void 0 ? {} : { usedDollars },
+      ...limitDollars === void 0 ? {} : { limitDollars }
+    });
+  }
+  return windows;
+}
+function parseCodexUsage(body) {
+  if (!record2(body)) return { windows: [] };
+  const windows = [];
+  const window2 = (prefix, value) => {
+    if (!record2(value)) return;
+    const used = percent(value["used_percent"]);
+    const reset = seconds(value["reset_at"]);
+    const length = typeof value["limit_window_seconds"] === "number" ? value["limit_window_seconds"] : void 0;
+    if (used === void 0 && reset === void 0) return;
+    windows.push({
+      id: `${prefix}${length === void 0 ? "" : ` (${String(Math.round(length / 3600))}h)`}`,
+      ...used === void 0 ? {} : { usedPercent: used },
+      ...reset === void 0 ? {} : { resetAt: reset },
+      ...length === void 0 ? {} : { windowSeconds: length }
+    });
+  };
+  const rate = body["rate_limit"];
+  if (record2(rate)) {
+    window2("five_hour_or_week", rate["primary_window"]);
+    window2("secondary", rate["secondary_window"]);
+  }
+  for (const extra of Array.isArray(body["additional_rate_limits"]) ? body["additional_rate_limits"] : []) {
+    if (!record2(extra)) continue;
+    const name = typeof extra["limit_name"] === "string" ? extra["limit_name"] : "additional";
+    window2(name, extra["rate_limit"]);
+  }
+  const plan = typeof body["plan_type"] === "string" ? body["plan_type"] : void 0;
+  const allowed = record2(rate) && typeof rate["allowed"] === "boolean" ? rate["allowed"] : void 0;
+  return { windows, plan, allowed };
+}
+function parseGrokUsage(body) {
+  if (!record2(body) || !record2(body["config"])) return [];
+  const config = body["config"];
+  const windows = [];
+  const period = record2(config["currentPeriod"]) ? config["currentPeriod"] : void 0;
+  const type = typeof period?.["type"] === "string" ? period["type"].replace("USAGE_PERIOD_TYPE_", "").toLowerCase() : void 0;
+  if (period !== void 0) {
+    windows.push({
+      id: type ?? "allowance",
+      usedPercent: percent(config["creditUsagePercent"]) ?? 0,
+      resetAt: seconds(period["end"])
+    });
+  }
+  const cap = record2(config["onDemandCap"]) ? Number(config["onDemandCap"]["val"]) : 0;
+  if (Number.isFinite(cap) && cap > 0) {
+    const spent = record2(config["onDemandUsed"]) ? Number(config["onDemandUsed"]["val"]) : 0;
+    windows.push({ id: "on_demand", usedPercent: percent(100 * spent / cap), resetAt: seconds(period?.["end"]) });
+  }
+  return windows;
+}
+var ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+var CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
+var GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
+function grokHeaders(token) {
+  return { authorization: `Bearer ${token}`, "x-grok-client-version": clientVersion("xai"), accept: "application/json" };
+}
+function anthropicHeaders(token) {
+  return {
+    authorization: `Bearer ${token}`,
+    "anthropic-version": "2023-06-01",
+    "anthropic-beta": "oauth-2025-04-20",
+    // The endpoint answers the client Claude Code is, so the request says it is Claude Code.
+    "user-agent": `claude-cli/${clientVersion("anthropic")} (external, cli)`,
+    "x-app": "cli"
+  };
+}
+function codexHeaders(token) {
+  const id = chatgptAccountId(token);
+  return {
+    authorization: `Bearer ${token}`,
+    ...id === void 0 ? {} : { "chatgpt-account-id": id },
+    "user-agent": `codex_cli_rs/${clientVersion("openai-codex")}`,
+    accept: "application/json"
+  };
+}
+var quotaPath = (dir) => `${dir}/pi-multi-account-quota.jsonl`;
+async function recordQuotaSamples(dir, usages, now = Date.now()) {
+  const { appendRotating: appendRotating2 } = await Promise.resolve().then(() => (init_activity(), activity_exports));
+  const lines = usages.filter((usage) => usage.error === void 0 && usage.windows.length > 0).map((usage) => JSON.stringify({ at: now, provider: usage.provider, account: usage.account, windows: usage.windows.map((w) => ({ id: w.id, used: w.usedPercent, ...w.windowSeconds === void 0 ? {} : { seconds: w.windowSeconds }, ...w.resetAt === void 0 ? {} : { resetAt: w.resetAt } })) }));
+  if (lines.length === 0) return;
+  await appendRotating2(quotaPath(dir), `${lines.join("\n")}
+`);
+}
+var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
+async function readAccountUsage(provider2, account, token, options = {}) {
+  const base = { provider: provider2, account, windows: [] };
+  if (!USAGE_PROVIDERS.has(provider2)) return { ...base, error: `${provider2} has no usage endpoint` };
+  if (offline()) return { ...base, error: "offline (PI_OFFLINE)" };
+  const url = provider2 === "anthropic" ? ANTHROPIC_USAGE_URL : provider2 === "xai" ? GROK_USAGE_URL : CODEX_USAGE_URL;
+  const call2 = options.fetch ?? fetch;
+  try {
+    const response = await call2(url, {
+      headers: provider2 === "anthropic" ? anthropicHeaders(token) : provider2 === "xai" ? grokHeaders(token) : codexHeaders(token),
+      signal: AbortSignal.any([...options.signal ? [options.signal] : [], AbortSignal.timeout(HTTP_TIMEOUT_MS)])
+    });
+    if (!response.ok) {
+      const wait = response.status === 429 ? retryAfterSeconds(response.headers.get("retry-after")) : void 0;
+      return { ...base, error: `HTTP ${String(response.status)}`, ...wait === void 0 ? {} : { retryAfterS: wait } };
+    }
+    const body = await response.json();
+    if (provider2 === "anthropic") return { ...base, windows: parseAnthropicUsage(body) };
+    if (provider2 === "xai") return { ...base, windows: parseGrokUsage(body) };
+    const parsed = parseCodexUsage(body);
+    return { ...base, windows: parsed.windows, ...parsed.plan === void 0 ? {} : { plan: parsed.plan }, ...parsed.allowed === void 0 ? {} : { allowed: parsed.allowed } };
+  } catch (error) {
+    return { ...base, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+function clock(at2) {
+  return new Date(at2 * 1e3).toISOString().replace("T", " ").slice(0, 16);
+}
+function usageLines(usages) {
+  const lines = [];
+  for (const usage of usages) {
+    lines.push(`${usage.provider} ${usage.account}${usage.plan === void 0 ? "" : ` (${usage.plan})`}`);
+    if (usage.error !== void 0) lines.push(`  could not read: ${usage.error}`);
+    if (usage.allowed === false) lines.push("  the vendor says this account may not run now");
+    for (const window2 of usage.windows) {
+      const left = window2.usedPercent === void 0 ? "?" : `${String(Math.round(100 - window2.usedPercent))}% left`;
+      const reset = window2.resetAt === void 0 ? "" : ` \xB7 resets ${clock(window2.resetAt)}`;
+      const money = window2.limitDollars === void 0 ? "" : ` \xB7 $${(window2.usedDollars ?? 0).toFixed(2)} of $${window2.limitDollars.toFixed(2)}`;
+      lines.push(`  ${window2.id}: ${left}${money}${reset}`);
+    }
+    if (usage.windows.length === 0 && usage.error === void 0) lines.push("  the vendor reported no window");
+  }
+  return lines;
+}
+async function accountUsages(engine, signal) {
+  const targets = [];
+  for (const provider2 of USAGE_PROVIDERS) {
+    const state3 = await engine.store.readProviderAsync(provider2, signal);
+    for (const [account, credential] of Object.entries(state3.accounts))
+      if (credential.type === "oauth" && credential.access) targets.push({ provider: provider2, account, token: credential.access });
+  }
+  return Promise.all(targets.map((target) => readAccountUsage(target.provider, target.account, target.token, { signal })));
+}
 
 // src/gateway/protocols.ts
 import { randomUUID as randomUUID10 } from "node:crypto";
@@ -204704,9 +204965,9 @@ function measure(value) {
   const n = (v2) => typeof v2 === "number" && Number.isFinite(v2) && v2 >= 0 ? v2 : 0;
   const input = n(u.input_tokens ?? u.prompt_tokens) + n(u.cache_read_input_tokens) + n(u.cache_creation_input_tokens);
   const output = n(u.output_tokens ?? u.completion_tokens);
-  const valid3 = (v2) => typeof v2 === "number" && Number.isFinite(v2) && v2 >= 0;
-  const inputKnown = valid3(u.input_tokens ?? u.prompt_tokens);
-  const outputKnown = valid3(u.output_tokens ?? u.completion_tokens);
+  const valid4 = (v2) => typeof v2 === "number" && Number.isFinite(v2) && v2 >= 0;
+  const inputKnown = valid4(u.input_tokens ?? u.prompt_tokens);
+  const outputKnown = valid4(u.output_tokens ?? u.completion_tokens);
   return { input, output, tokens: n(u.total_tokens) || input + output, known: inputKnown && outputKnown, cacheRead: n(u.cache_read_input_tokens), inputKnown, outputKnown };
 }
 var SseInspector = class {
@@ -204965,7 +205226,7 @@ function alive(pid) {
   }
 }
 async function claim(dir) {
-  const path17 = join49(dir, "pi-multi-account-gateway-owner.json");
+  const path17 = join51(dir, "pi-multi-account-gateway-owner.json");
   const mine = { pid: process.pid, host: hostname2(), nonce: randomUUID11() };
   await updateJson(path17, null, async (owner) => {
     if (owner !== null && (!record(owner) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || owner.host !== mine.host || alive(owner.pid)))
@@ -205421,201 +205682,55 @@ async function startGateway(engine, options = {}, router = new RouteRouter(engin
   };
 }
 
-// src/core/usage.ts
-var ANTHROPIC_WINDOW = /^[a-z0-9_]+$/;
-var HTTP_TIMEOUT_MS = 1e4;
-function record2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+// src/aliases.ts
+var ALIAS_PREFIX = "anthropic-";
+
+// src/pools-store.ts
+var poolsFilePath = () => process.env.PI_MULTI_ACCOUNT_POOLS_FILE || join52(getAgentDir(), "pi-multi-account-pools.json");
+function checkPoolName(raw) {
+  const name = raw.trim();
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(name))
+    return { ok: false, error: 'Pool names may use letters, digits, ".", "_", "-" (max 64 chars).' };
+  if (name.startsWith(ALIAS_PREFIX))
+    return { ok: false, error: `Names starting with "${ALIAS_PREFIX}" are reserved for per-account aliases.` };
+  return { ok: true, name };
 }
-function seconds(value) {
-  if (typeof value === "number" && Number.isFinite(value)) return value > 1e11 ? Math.round(value / 1e3) : Math.round(value);
-  if (typeof value === "string") {
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? Math.round(parsed / 1e3) : void 0;
-  }
-  return void 0;
+function valid3(pool) {
+  const p = pool;
+  return typeof p?.name === "string" && checkPoolName(p.name).ok && (p.accounts === "all" || Array.isArray(p.accounts) && p.accounts.every((n) => typeof n === "string" && /^[A-Za-z0-9._-]{1,64}$/.test(n)));
 }
-function percent(value) {
-  return typeof value === "number" && Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : void 0;
-}
-function scopedSuffix(limit3) {
-  const key = limit3["scope_key"];
-  if (typeof key === "string" && ANTHROPIC_WINDOW.test(key)) return key;
-  const scope = record2(limit3["scope"]) ? limit3["scope"] : void 0;
-  const model2 = scope !== void 0 && record2(scope["model"]) ? scope["model"] : void 0;
-  const name = model2 !== void 0 ? model2["display_name"] : void 0;
-  return typeof name === "string" && name.trim() !== "" ? name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") : void 0;
-}
-function parseAnthropicUsage(body) {
-  if (!record2(body)) return [];
-  const windows = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const limit3 of Array.isArray(body["limits"]) ? body["limits"] : []) {
-    if (!record2(limit3)) continue;
-    const kind = typeof limit3["kind"] === "string" ? limit3["kind"] : "";
-    const group = typeof limit3["group"] === "string" ? limit3["group"].replace(/[^a-z0-9]+/g, "_") : "";
-    const suffix = kind.endsWith("_scoped") ? scopedSuffix(limit3) : void 0;
-    const id = suffix !== void 0 ? `seven_day_${suffix}` : kind === "weekly_all" ? "seven_day" : ANTHROPIC_WINDOW.test(group) ? group : ANTHROPIC_WINDOW.test(kind) ? kind : void 0;
-    if (id === void 0 || seen.has(id)) continue;
-    const used = percent(limit3["percent"] ?? limit3["percent_precise"]);
-    const reset = seconds(limit3["resets_at"]);
-    if (used === void 0 && reset === void 0) continue;
-    seen.add(id);
-    windows.push({ id, ...used === void 0 ? {} : { usedPercent: used }, ...reset === void 0 ? {} : { resetAt: reset } });
-  }
-  for (const [id, value] of Object.entries(body)) {
-    if (id.includes(":") || !ANTHROPIC_WINDOW.test(id) || !record2(value) || seen.has(id)) continue;
-    const used = percent(value["utilization"]);
-    const reset = seconds(value["resets_at"]);
-    const usedDollars = typeof value["used_dollars"] === "number" ? value["used_dollars"] : void 0;
-    const limitDollars = typeof value["limit_dollars"] === "number" ? value["limit_dollars"] : void 0;
-    if (used === void 0 && reset === void 0 && usedDollars === void 0) continue;
-    seen.add(id);
-    windows.push({
-      id,
-      ...used === void 0 ? {} : { usedPercent: used },
-      ...reset === void 0 ? {} : { resetAt: reset },
-      ...usedDollars === void 0 ? {} : { usedDollars },
-      ...limitDollars === void 0 ? {} : { limitDollars }
-    });
-  }
-  return windows;
-}
-function parseCodexUsage(body) {
-  if (!record2(body)) return { windows: [] };
-  const windows = [];
-  const window2 = (prefix, value) => {
-    if (!record2(value)) return;
-    const used = percent(value["used_percent"]);
-    const reset = seconds(value["reset_at"]);
-    const length = typeof value["limit_window_seconds"] === "number" ? value["limit_window_seconds"] : void 0;
-    if (used === void 0 && reset === void 0) return;
-    windows.push({
-      id: `${prefix}${length === void 0 ? "" : ` (${String(Math.round(length / 3600))}h)`}`,
-      ...used === void 0 ? {} : { usedPercent: used },
-      ...reset === void 0 ? {} : { resetAt: reset },
-      ...length === void 0 ? {} : { windowSeconds: length }
-    });
-  };
-  const rate = body["rate_limit"];
-  if (record2(rate)) {
-    window2("five_hour_or_week", rate["primary_window"]);
-    window2("secondary", rate["secondary_window"]);
-  }
-  for (const extra of Array.isArray(body["additional_rate_limits"]) ? body["additional_rate_limits"] : []) {
-    if (!record2(extra)) continue;
-    const name = typeof extra["limit_name"] === "string" ? extra["limit_name"] : "additional";
-    window2(name, extra["rate_limit"]);
-  }
-  const plan = typeof body["plan_type"] === "string" ? body["plan_type"] : void 0;
-  const allowed = record2(rate) && typeof rate["allowed"] === "boolean" ? rate["allowed"] : void 0;
-  return { windows, plan, allowed };
-}
-function parseGrokUsage(body) {
-  if (!record2(body) || !record2(body["config"])) return [];
-  const config = body["config"];
-  const windows = [];
-  const period = record2(config["currentPeriod"]) ? config["currentPeriod"] : void 0;
-  const type = typeof period?.["type"] === "string" ? period["type"].replace("USAGE_PERIOD_TYPE_", "").toLowerCase() : void 0;
-  if (period !== void 0) {
-    windows.push({
-      id: type ?? "allowance",
-      usedPercent: percent(config["creditUsagePercent"]) ?? 0,
-      resetAt: seconds(period["end"])
-    });
-  }
-  const cap = record2(config["onDemandCap"]) ? Number(config["onDemandCap"]["val"]) : 0;
-  if (Number.isFinite(cap) && cap > 0) {
-    const spent = record2(config["onDemandUsed"]) ? Number(config["onDemandUsed"]["val"]) : 0;
-    windows.push({ id: "on_demand", usedPercent: percent(100 * spent / cap), resetAt: seconds(period?.["end"]) });
-  }
-  return windows;
-}
-var ANTHROPIC_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
-var CODEX_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-var GROK_USAGE_URL = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
-function grokHeaders(token) {
-  return { authorization: `Bearer ${token}`, "x-grok-client-version": clientVersion("xai"), accept: "application/json" };
-}
-function anthropicHeaders(token) {
-  return {
-    authorization: `Bearer ${token}`,
-    "anthropic-version": "2023-06-01",
-    "anthropic-beta": "oauth-2025-04-20",
-    // The endpoint answers the client Claude Code is, so the request says it is Claude Code.
-    "user-agent": `claude-cli/${clientVersion("anthropic")} (external, cli)`,
-    "x-app": "cli"
-  };
-}
-function codexHeaders(token) {
-  const id = chatgptAccountId(token);
-  return {
-    authorization: `Bearer ${token}`,
-    ...id === void 0 ? {} : { "chatgpt-account-id": id },
-    "user-agent": `codex_cli_rs/${clientVersion("openai-codex")}`,
-    accept: "application/json"
-  };
-}
-var quotaPath = (dir) => `${dir}/pi-multi-account-quota.jsonl`;
-async function recordQuotaSamples(dir, usages, now = Date.now()) {
-  const { appendRotating: appendRotating2 } = await Promise.resolve().then(() => (init_activity(), activity_exports));
-  const lines = usages.filter((usage) => usage.error === void 0 && usage.windows.length > 0).map((usage) => JSON.stringify({ at: now, provider: usage.provider, account: usage.account, windows: usage.windows.map((w) => ({ id: w.id, used: w.usedPercent, ...w.windowSeconds === void 0 ? {} : { seconds: w.windowSeconds }, ...w.resetAt === void 0 ? {} : { resetAt: w.resetAt } })) }));
-  if (lines.length === 0) return;
-  await appendRotating2(quotaPath(dir), `${lines.join("\n")}
-`);
-}
-var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
-async function readAccountUsage(provider2, account, token, options = {}) {
-  const base = { provider: provider2, account, windows: [] };
-  if (!USAGE_PROVIDERS.has(provider2)) return { ...base, error: `${provider2} has no usage endpoint` };
-  if (offline()) return { ...base, error: "offline (PI_OFFLINE)" };
-  const url = provider2 === "anthropic" ? ANTHROPIC_USAGE_URL : provider2 === "xai" ? GROK_USAGE_URL : CODEX_USAGE_URL;
-  const call2 = options.fetch ?? fetch;
+function parse3(raw, strict = true) {
+  if (raw === void 0) return [];
+  let file;
   try {
-    const response = await call2(url, {
-      headers: provider2 === "anthropic" ? anthropicHeaders(token) : provider2 === "xai" ? grokHeaders(token) : codexHeaders(token),
-      signal: AbortSignal.any([...options.signal ? [options.signal] : [], AbortSignal.timeout(HTTP_TIMEOUT_MS)])
-    });
-    if (!response.ok) {
-      const wait = response.status === 429 ? retryAfterSeconds(response.headers.get("retry-after")) : void 0;
-      return { ...base, error: `HTTP ${String(response.status)}`, ...wait === void 0 ? {} : { retryAfterS: wait } };
+    file = JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid pools JSON; refusing to overwrite it");
+  }
+  if (file?.version !== 1 || !Array.isArray(file.pools) || strict && (!file.pools.every(valid3) || new Set(file.pools.map((p) => p.name)).size !== file.pools.length))
+    throw new Error("Invalid pools configuration; refusing to overwrite it");
+  return file.pools.filter(valid3);
+}
+function mutate2(change) {
+  return new FileAccountStorageBackend(poolsFilePath()).withLock((raw) => {
+    const pools = parse3(raw);
+    const { result, changed } = change(pools);
+    return { result, ...changed ? { next: `${JSON.stringify({ version: 1, pools }, null, 2)}
+` } : {} };
+  });
+}
+function prioritizeAccount(account) {
+  mutate2((pools) => {
+    let changed = false;
+    for (const pool of pools) {
+      if (pool.accounts === "all") continue;
+      const at2 = pool.accounts.indexOf(account);
+      if (at2 <= 0) continue;
+      pool.accounts = [account, ...pool.accounts.filter((name) => name !== account)];
+      changed = true;
     }
-    const body = await response.json();
-    if (provider2 === "anthropic") return { ...base, windows: parseAnthropicUsage(body) };
-    if (provider2 === "xai") return { ...base, windows: parseGrokUsage(body) };
-    const parsed = parseCodexUsage(body);
-    return { ...base, windows: parsed.windows, ...parsed.plan === void 0 ? {} : { plan: parsed.plan }, ...parsed.allowed === void 0 ? {} : { allowed: parsed.allowed } };
-  } catch (error) {
-    return { ...base, error: error instanceof Error ? error.message : String(error) };
-  }
-}
-function clock(at2) {
-  return new Date(at2 * 1e3).toISOString().replace("T", " ").slice(0, 16);
-}
-function usageLines(usages) {
-  const lines = [];
-  for (const usage of usages) {
-    lines.push(`${usage.provider} ${usage.account}${usage.plan === void 0 ? "" : ` (${usage.plan})`}`);
-    if (usage.error !== void 0) lines.push(`  could not read: ${usage.error}`);
-    if (usage.allowed === false) lines.push("  the vendor says this account may not run now");
-    for (const window2 of usage.windows) {
-      const left = window2.usedPercent === void 0 ? "?" : `${String(Math.round(100 - window2.usedPercent))}% left`;
-      const reset = window2.resetAt === void 0 ? "" : ` \xB7 resets ${clock(window2.resetAt)}`;
-      const money = window2.limitDollars === void 0 ? "" : ` \xB7 $${(window2.usedDollars ?? 0).toFixed(2)} of $${window2.limitDollars.toFixed(2)}`;
-      lines.push(`  ${window2.id}: ${left}${money}${reset}`);
-    }
-    if (usage.windows.length === 0 && usage.error === void 0) lines.push("  the vendor reported no window");
-  }
-  return lines;
-}
-async function accountUsages(engine, signal) {
-  const targets = [];
-  for (const provider2 of USAGE_PROVIDERS) {
-    const state3 = await engine.store.readProviderAsync(provider2, signal);
-    for (const [account, credential] of Object.entries(state3.accounts))
-      if (credential.type === "oauth" && credential.access) targets.push({ provider: provider2, account, token: credential.access });
-  }
-  return Promise.all(targets.map((target) => readAccountUsage(target.provider, target.account, target.token, { signal })));
+    return { result: void 0, changed };
+  });
 }
 
 // src/cli.ts
@@ -205797,6 +205912,7 @@ async function main2(argv) {
         return { ...current, active: name };
       });
       if (!done) throw new Error(`no ${id} account "${name}"`);
+      if (id === "anthropic") prioritizeAccount(name);
       process.stdout.write(`active ${id} ${name}
 `);
     } else if (action === "add-key") {
@@ -205834,7 +205950,7 @@ async function main2(argv) {
 `);
     } else if (action === "add") {
       const input = rest.join(" ");
-      const text2 = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync25(input, "utf8")).trim();
+      const text2 = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync27(input, "utf8")).trim();
       if (!text2) throw new Error("provider add needs a definition: a file path, - for stdin, or the JSON itself");
       const added = await addProviderDef(dir, JSON.parse(text2));
       process.stdout.write(`added ${added.id} (${added.api}, ${added.models.length} models)
@@ -205891,7 +206007,7 @@ async function main2(argv) {
 init_account_store();
 init_dist11();
 init_account_store();
-import { join as join51 } from "node:path";
+import { join as join53 } from "node:path";
 var WEB_LOGIN_PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"];
 var flows = /* @__PURE__ */ new Map();
 var starting = /* @__PURE__ */ new Set();
@@ -205936,7 +206052,7 @@ async function startLogin(request2) {
   return flow.view;
 }
 function storeOf(agentDir) {
-  return new LocklessReadAccountStore(join51(agentDir, ACCOUNTS_FILE));
+  return new LocklessReadAccountStore(join53(agentDir, ACCOUNTS_FILE));
 }
 function run(flow, adapter, name, request2) {
   const controller = flow.controller;
@@ -205996,7 +206112,7 @@ function run(flow, adapter, name, request2) {
           current?.type === "oauth" ? current : { type: "oauth", access: "", refresh: "", expires: 0 },
           normalizeStoredCredential(credential, name)
         );
-        return { ...state3, accounts: defineOwn(state3.accounts, name, saved) };
+        return { ...state3, ...state3.active === void 0 ? { active: name } : {}, accounts: defineOwn(state3.accounts, name, saved) };
       });
       update(flow, { status: "done", prompt: void 0, progress: void 0, url: void 0, device: void 0 });
     } catch (error) {

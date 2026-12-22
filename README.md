@@ -18,7 +18,7 @@ See the [gateway and v1 architecture guide](docs/gateway.md) for standalone oper
 
 - **Overview** — one line with the last 24 hours' tokens, turns and cost. Opened, it charts tokens per hour (or per day over 7 days) and breaks them down by account, model or provider. Turns are counted from 1.8.0 on: every answered turn in a pi session is logged with the account that actually served it (`pi-multi-account-activity.jsonl`), and gateway requests come from the gateway's own log.
 - **How requests are served** — each aggregate (an Anthropic pool) with its fallback order and which members can answer right now (`personal → work (limit reached)`, "1 of 2 usable"), each provider that only uses its active account, and each saved `pma/<route>`.
-- **Accounts per provider** — every stored account with its remaining allowance (read for all subscription accounts when the page opens, and on **Refresh usage**), its place in the fallback, and its health; an account on a spent window says whether overage still serves it. Opening a row shows a bar per quota window, the remaining share over the last 7 days, its own hourly use, and **Use** / **Remove** (removal asks first). pi's own login appears where it is a real way back; providers with nothing set up are named in one line.
+- **Accounts per provider** — every stored account with its remaining allowance (read for all subscription accounts when the page opens, and on **Refresh usage**), its place in the fallback, and its health; an account on a spent window says whether overage still serves it. Opening a row shows a bar per quota window, the remaining share over the last 7 days, its own hourly use, and **Sign in again** / **Remove** (removal asks first); a pool row opens its order, moved one rung at a time. pi's own login appears where it is a real way back; providers with nothing set up are named in one line.
 
 The allowance is sampled every 15 minutes while PI WEB runs (`pi-multi-account-quota.jsonl`), so the 7-day line has points with the page closed. Reading it renews a lapsed token first, so an idle machine shows its allowance rather than a false "needs sign-in"; a renewal that fails is reported as such. Changes made elsewhere — `/accounts`, another device — appear on an open page within a couple of seconds; nothing here needs a restart.
 
@@ -101,6 +101,7 @@ A pool named `anthropic` deliberately replaces the native Anthropic provider, so
 | `/anthropic-account-providers` | Re-sync `anthropic-<name>` entries in `/model` |
 | `pi-multi-account provider add\|list\|remove` | Define a relay or self-hosted provider as data (CLI, not a slash command) |
 | `/pools` | List legacy Anthropic aggregate pools |
+| `/chain list\|new\|add\|model\|remove\|delete` | Edit fallback chains; the Fallback chains page drags the same order |
 | `/pma-models` | Refresh live subscription model catalogs |
 | `pi-multi-account usage [provider] [account]` | Remaining allowance of subscription accounts; `--json` for data, also `GET /v1/usage` with an admin key |
 | `/routes [add <id> <provider/model>...]` | List or create shared cross-provider routes |

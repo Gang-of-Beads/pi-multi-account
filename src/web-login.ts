@@ -180,8 +180,9 @@ function run(flow: Pending, adapter: AccountProviderAdapter, name: string, reque
 					current?.type === "oauth" ? current : ({ type: "oauth", access: "", refresh: "", expires: 0 } as OAuthCredential),
 					normalizeStoredCredential(credential, name),
 				);
-				// The active account stays as it was: signing in is not switching.
-				return { ...state, accounts: defineOwn(state.accounts, name, saved) };
+				// Signing in does not switch a session, but an unset default (pi's own login, which
+				// is not signed in here) would otherwise outrank the account just saved.
+				return { ...state, ...(state.active === undefined ? { active: name } : {}), accounts: defineOwn(state.accounts, name, saved) };
 			});
 			update(flow, { status: "done", prompt: undefined, progress: undefined, url: undefined, device: undefined });
 		} catch (error) {

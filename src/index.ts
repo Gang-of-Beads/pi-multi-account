@@ -60,6 +60,7 @@ import { registerPiProviders, sharedEngine } from "./pi-adapter.ts";
 import { attachShaping, registerBillingLayer } from "./billing.ts";
 import { applyCodexFast, fastEnabled, registerCodexFast } from "./codex-fast.ts";
 import { registerCodexPersistent } from "./codex-persistent.ts";
+import { registerChainCommands } from "./chain-commands.ts";
 import { registerAnthropicModels } from "./models.ts";
 import { credentialSummary, logDebug, logError, logInfo, logLevel } from "./debug-log.ts";
 import { abortedBy, installAbortDiagnostics } from "./abort-diagnostics.ts";
@@ -367,6 +368,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	});
 	registerCodexFast(pi);
 	registerCodexPersistent(pi);
+	registerChainCommands(pi, (ctx) => aliases.sync(ctx));
 
 	// Account manager with explicit re-login and rename (accounts-menu.ts).
 	registerAccountsCommandOverride(pi, store, providers, aliases, refreshLoop, () => {

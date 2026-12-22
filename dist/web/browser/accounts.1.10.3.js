@@ -16,7 +16,8 @@ var CHANNELS = {
   viewRead: "accounts.view.read",
   viewSave: "accounts.view.save",
   viewReset: "accounts.view.reset",
-  ratesRead: "accounts.rates.read"
+  ratesRead: "accounts.rates.read",
+  reorder: "accounts.reorder"
   /** Prices are read from pi's models.json; the page no longer writes them. */
 };
 var SIGNIN_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"]);
@@ -100,9 +101,6 @@ function accountRow(provider, account, now, controls, place) {
   const busy = controls.busy(key);
   const needsSignIn = status.label === "needs sign-in";
   const buttons = [
-    { id: "use", label: account.active ? "In use" : "Use", primary: !account.active && !needsSignIn, ...account.active || busy ? { disabled: true } : {}, run: () => {
-      controls.activate(provider, account.name);
-    } },
     // The way back for a refused credential, kept under the same name and place in the fallback.
     ...account.kind === "oauth" && SIGNIN_PROVIDERS.has(provider) ? [{ id: "signin", label: "Sign in again", primary: needsSignIn, ...busy ? { disabled: true } : {}, run: () => {
       controls.signIn(provider, account.name);
@@ -116,7 +114,7 @@ function accountRow(provider, account, now, controls, place) {
   const mine = signing !== void 0 && signing.mode === "renew" && signing.provider === provider && signing.name === account.name && account.kind !== "builtin";
   return {
     id: key,
-    title: `${account.kind === "builtin" ? "pi login" : account.name}${account.active ? " (active)" : ""}`,
+    title: `${account.kind === "builtin" ? "pi login" : account.name}`,
     status: mine ? signing.status : busy ? { label: "working\u2026", tone: "neutral" } : status,
     ...detail === "" ? {} : { detail },
     expansion: {
@@ -177,11 +175,19 @@ function routingRows(families, routing, controls) {
     const tone = availability(tones);
     const chain = members.map(({ name, status }, index) => tones[index] !== "good" || status?.label === "on extra usage" ? tagged(name, status) : name).join(" \u2192 ");
     const twins = (aliases.get(signature) ?? []).filter((name) => name !== pool.name);
+    const orderNote = controls.note("order", pool.name);
     rows.push({
       id: `pool:${pool.name}`,
       title: `${pool.name}/*`,
       ...twins.length === 0 ? {} : { value: `+${String(twins.length)} ${twins.length === 1 ? "alias" : "aliases"}` },
-      detail: pool.order.length === 0 ? "no account to try" : chain,
+      detail: `${pool.order.length === 0 ? "no account to try" : chain}${orderNote === void 0 ? "" : ` \xB7 ${orderNote}`}`,
+      expansion: {
+        expanded: controls.expanded(`order:${pool.name}`),
+        onToggle: () => {
+          controls.toggle(`order:${pool.name}`);
+        },
+        body: () => controls.orderBody(pool.name, pool.order)
+      },
       status: {
         tone,
         label: pool.order.length === 0 ? "empty" : tone === "neutral" ? "unknown" : ready === 0 ? tone === "attention" ? "sign-in to serve" : "none usable" : ready < pool.order.length ? `${String(ready)} of ${String(pool.order.length)} usable` : pool.order.length === 1 ? "1 account, no fallback" : `${String(pool.order.length)} accounts, fails over`
@@ -892,9 +898,18 @@ function page(html, svg, call, ui, context, state) {
       void call(CHANNELS.loginState, { id }).then((answer2) => {
         if (state.login !== login) return;
         login.view = answer2;
+        if (login.view.prompt !== void 0) login.collapsed = false;
         if (login.view.status !== "running") {
           stopPolling();
-          if (login.view.status === "done") void read().then(() => readUsage(login.provider));
+          if (login.view.status === "done") {
+            void read().then(() => {
+              readUsage(login.provider);
+              if (state.login === login) {
+                state.login = void 0;
+                redraw();
+              }
+            });
+          }
         }
         redraw();
       }).catch((error) => {
@@ -1026,6 +1041,7 @@ function page(html, svg, call, ui, context, state) {
     try {
       login.view = await call(CHANNELS.loginAnswer, { id: login.view.id, text });
       login.draft = "";
+      login.collapsed = login.view.prompt === void 0;
       if (login.submitTimer !== void 0) clearTimeout(login.submitTimer);
       login.submitTimer = void 0;
       login.error = void 0;
@@ -1040,6 +1056,27 @@ function page(html, svg, call, ui, context, state) {
       void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
     },
     // Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
+    reorder: (provider, order) => {
+      state.notes.delete(`order/${provider}`);
+      void act(`order/${provider}`, () => call(CHANNELS.reorder, { provider, order }));
+    },
+    orderBody: (provider, order) => {
+      const move = (index, delta) => {
+        const next = [...order];
+        const [held] = next.splice(index, 1);
+        next.splice(index + delta, 0, held);
+        return next;
+      };
+      return html`<div style="display:grid;gap:6px">${order.map((name, index) => html`<div style="display:flex;gap:8px;align-items:center">
+				<span style="flex:1;min-width:0;overflow-wrap:anywhere">${String(index + 1)}. ${name}</span>
+				${host.renderButton({ label: "Move up", disabled: index === 0, run: () => {
+        controls.reorder(provider, move(index, -1));
+      } })}
+				${index === order.length - 1 ? "" : host.renderButton({ label: "Move down", run: () => {
+        controls.reorder(provider, move(index, 1));
+      } })}
+			</div>`)}</div>`;
+    },
     remove: (provider, name) => {
       void askRemove(provider, name);
     },
@@ -1058,7 +1095,7 @@ function page(html, svg, call, ui, context, state) {
       const login = state.login;
       if (login === void 0) return void 0;
       const status = login.view === void 0 ? { label: login.error === void 0 ? "name it" : "check the name", tone: "neutral" } : login.view.status === "done" ? { label: "signed in", tone: "good" } : login.view.status === "running" ? { label: login.view.prompt !== void 0 ? "waiting for you" : "in progress", tone: "attention" } : { label: login.view.status, tone: "problem" };
-      return { provider: login.provider, mode: login.mode, ...login.name === void 0 ? {} : { name: login.name }, status };
+      return { provider: login.provider, mode: login.mode, ...login.name === void 0 ? {} : { name: login.name }, status, ...login.collapsed === true ? { collapsed: true } : {} };
     },
     loginBody,
     usage: (provider, name) => state.usage.get(`${provider}/${name}`),

@@ -141,6 +141,8 @@ export interface LoginState {
 	poll?: ReturnType<typeof setInterval>;
 	/** Pending auto-submit of a pasted answer. */
 	submitTimer?: ReturnType<typeof setTimeout>;
+	/** The panel folds away once nothing waits on the reader, and on success. */
+	collapsed?: boolean;
 }
 
 /** What the page keeps between draws: the last list, per-row notes and busy keys, open panels. */
@@ -352,9 +354,16 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 				.then((answer) => {
 					if (state.login !== login) return;
 					login.view = answer as LoginView;
+					if (login.view.prompt !== undefined) login.collapsed = false;
 					if (login.view.status !== "running") {
 						stopPolling();
-						if (login.view.status === "done") void read().then(() => readUsage(login.provider));
+						if (login.view.status === "done") {
+							void read().then(() => {
+								readUsage(login.provider);
+								// Success needs no confirmation panel: the row is the confirmation.
+								if (state.login === login) { state.login = undefined; redraw(); }
+							});
+						}
 					}
 					redraw();
 				})
@@ -481,6 +490,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		try {
 			login.view = (await call(CHANNELS.loginAnswer, { id: login.view.id, text })) as LoginView;
 			login.draft = "";
+			login.collapsed = login.view.prompt === undefined;
 			if (login.submitTimer !== undefined) clearTimeout(login.submitTimer);
 			login.submitTimer = undefined;
 			login.error = undefined;
@@ -496,6 +506,23 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
 		},
 		// Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
+		reorder: (provider: string, order: readonly string[]): void => {
+			state.notes.delete(`order/${provider}`);
+			void act(`order/${provider}`, () => call(CHANNELS.reorder, { provider, order }));
+		},
+		orderBody: (provider: string, order: readonly string[]): unknown => {
+			const move = (index: number, delta: -1 | 1): readonly string[] => {
+				const next = [...order];
+				const [held] = next.splice(index, 1);
+				next.splice(index + delta, 0, held!);
+				return next;
+			};
+			return html`<div style="display:grid;gap:6px">${order.map((name, index) => html`<div style="display:flex;gap:8px;align-items:center">
+				<span style="flex:1;min-width:0;overflow-wrap:anywhere">${String(index + 1)}. ${name}</span>
+				${host.renderButton({ label: "Move up", disabled: index === 0, run: () => { controls.reorder(provider, move(index, -1)); } })}
+				${index === order.length - 1 ? "" : host.renderButton({ label: "Move down", run: () => { controls.reorder(provider, move(index, 1)); } })}
+			</div>`)}</div>`;
+		},
 		remove: (provider: string, name: string): void => {
 			void askRemove(provider, name);
 		},
@@ -519,7 +546,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 					: login.view.status === "running"
 						? { label: login.view.prompt !== undefined ? "waiting for you" : "in progress", tone: "attention" as const }
 						: { label: login.view.status, tone: "problem" as const };
-			return { provider: login.provider, mode: login.mode, ...(login.name === undefined ? {} : { name: login.name }), status };
+			return { provider: login.provider, mode: login.mode, ...(login.name === undefined ? {} : { name: login.name }), status, ...(login.collapsed === true ? { collapsed: true } : {}) };
 		},
 		loginBody,
 		usage: (provider: string, name: string): UsageView | undefined => state.usage.get(`${provider}/${name}`),
