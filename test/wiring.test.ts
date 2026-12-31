@@ -35,6 +35,7 @@ const pi = {
 	registerCommand: (name: string) => {
 		commands.push(name);
 	},
+	registerTool: () => undefined,
 	registerProvider: () => undefined,
 	unregisterProvider: () => undefined,
 	setModel: async () => undefined,

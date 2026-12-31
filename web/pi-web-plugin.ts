@@ -435,6 +435,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		// Naming a new account.
 		if (login.view === undefined)
 			return html`<div style="display:grid;gap:8px;padding:4px 0 8px">
+				${login.provider === "openai" ? html`<p style=${muted}>This saves an OpenAI account. Persistent can check this connection directly; a separate Codex login is not required.</p>` : login.provider === "openai-codex" ? html`<p style=${muted}>This saves a separate ChatGPT / Codex account. Existing OpenAI accounts are kept. Persistent checks the selected connection before enabling.</p>` : ""}
 				<label style=${muted}>Name for the new ${labelOf(login.provider)} account (letters, digits, . _ -)</label>
 				${field(login, "e.g. work")}
 				${errorLine}

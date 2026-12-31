@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { mock } from "node:test";
 
 // Sign-in from the page, against a scripted provider: what the page sees at each step, and what is saved.
 const dir = mkdtempSync(join(tmpdir(), "pma-weblogin-"));
@@ -32,6 +34,50 @@ function scripted(result: (code: string) => Promise<Record<string, unknown>>) {
 			},
 		},
 	} as never;
+}
+
+// Stop the real adapter before OAuth can make a request or open its callback server.
+{
+	const before = readFileSync(join(dir, "pi-accounts.json"), "utf8");
+	const fetch = mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected OAuth request"); });
+	const listen = mock.method(Server.prototype, "listen", () => { throw new Error("Unexpected OAuth listener"); });
+	try {
+		const started = await startLogin({ provider: "openai-codex", name: "personal", mode: "add" });
+		try {
+			for (let i = 0; i < 200 && !loginState(started.id).prompt && loginState(started.id).status === "running"; i++) await settle();
+			const view = loginState(started.id);
+			assert.equal(view.provider, "openai-codex");
+			assert.equal(view.prompt?.kind, "select");
+			assert.match(view.prompt?.message ?? "", /Codex login method/);
+		} finally {
+			cancelLogin(started.id);
+			await done(started.id);
+		}
+		assert.equal(loginState(started.id).status, "cancelled");
+		assert.equal(fetch.mock.callCount(), 0);
+		assert.equal(listen.mock.callCount(), 0);
+		assert.equal(readFileSync(join(dir, "pi-accounts.json"), "utf8"), before);
+	} finally {
+		fetch.mock.restore();
+		listen.mock.restore();
+	}
+	console.log("ok: the Codex entry loads Codex OAuth without network requests or listeners");
+}
+
+// Identically named OpenAI and Codex accounts remain distinct at save time.
+{
+	for (const provider of ["openai", "openai-codex"]) {
+		const before = JSON.parse(readFileSync(join(dir, "pi-accounts.json"), "utf8")).providers.openai;
+		const adapter = { id: provider, displayName: provider, oauth: { login: async () => ({ type: "oauth", access: `test-${provider}`, refresh: "test", expires: 9_999_999_999_999, label: provider, subscriptionType: "test" }) } } as never;
+		const started = await startLogin({ provider, name: "personal", mode: "add", adapter });
+		await done(started.id);
+		assert.equal(loginState(started.id).status, "done");
+		if (provider === "openai-codex") assert.deepEqual(JSON.parse(readFileSync(join(dir, "pi-accounts.json"), "utf8")).providers.openai, before, "Codex keeps the complete OpenAI provider record, including active selection and metadata");
+	}
+	const providers = JSON.parse(readFileSync(join(dir, "pi-accounts.json"), "utf8")).providers;
+	assert.equal(providers.openai.accounts.personal.access, "test-openai");
+	assert.equal(providers["openai-codex"].accounts.personal.access, "test-openai-codex");
+	console.log("ok: Codex login preserves the existing OpenAI account");
 }
 
 // Re-sign-in: the link, the choice, the code; the account keeps its name, its metadata, and who is active.

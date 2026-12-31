@@ -255,6 +255,9 @@ function accountRow(provider: string, account: AccountRow, now: number, controls
 		...(account.kind === "oauth" && SIGNIN_PROVIDERS.has(provider)
 			? [{ id: "signin", label: "Sign in again", primary: needsSignIn, ...(busy ? { disabled: true } : {}), run: () => { controls.signIn(provider, account.name); } }]
 			: []),
+		...(provider === "openai" && account.kind === "oauth"
+			? [{ id: "codex-signin", label: "Add ChatGPT / Codex account", run: () => { controls.signIn("openai-codex"); } }]
+			: []),
 		// pi's own login has no stored entry to forget.
 		...(account.kind === "builtin" ? [] : [{ id: "remove", label: "Remove", tone: "danger" as const, ...(busy ? { disabled: true } : {}), run: () => { controls.remove(provider, account.name); } }]),
 	];
@@ -496,7 +499,7 @@ export function accountsListModel(
 			if (piLogin?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" }, ...add });
 			// A retired provider is only worth a line while it still holds something to remove.
 			else if (RETIRED.has(family.provider)) continue;
-			else if (flow !== undefined) canAdd.push({ id: `${family.provider}/add`, title: family.label, ...flow });
+			else if (flow !== undefined || family.provider === "openai-codex") canAdd.push({ id: `${family.provider}/add`, title: family.label, ...(family.provider === "openai-codex" ? { detail: "Separate from OpenAI; existing accounts are kept. Persistent validates the selected connection before enabling." } : {}), ...add });
 			else if ("action" in add) offers.push({ provider: family.provider, label: family.label });
 			else notSetUp.push(family.label);
 			continue;

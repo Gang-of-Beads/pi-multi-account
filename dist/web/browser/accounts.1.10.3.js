@@ -105,6 +105,9 @@ function accountRow(provider, account, now, controls, place) {
     ...account.kind === "oauth" && SIGNIN_PROVIDERS.has(provider) ? [{ id: "signin", label: "Sign in again", primary: needsSignIn, ...busy ? { disabled: true } : {}, run: () => {
       controls.signIn(provider, account.name);
     } }] : [],
+    ...provider === "openai" && account.kind === "oauth" ? [{ id: "codex-signin", label: "Add ChatGPT / Codex account", run: () => {
+      controls.signIn("openai-codex");
+    } }] : [],
     // pi's own login has no stored entry to forget.
     ...account.kind === "builtin" ? [] : [{ id: "remove", label: "Remove", tone: "danger", ...busy ? { disabled: true } : {}, run: () => {
       controls.remove(provider, account.name);
@@ -290,7 +293,7 @@ function accountsListModel(families, now, controls, readState = { reading: false
       } } } : {});
       if (piLogin?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" }, ...add });
       else if (RETIRED.has(family.provider)) continue;
-      else if (flow !== void 0) canAdd.push({ id: `${family.provider}/add`, title: family.label, ...flow });
+      else if (flow !== void 0 || family.provider === "openai-codex") canAdd.push({ id: `${family.provider}/add`, title: family.label, ...family.provider === "openai-codex" ? { detail: "Separate from OpenAI; existing accounts are kept. Persistent validates the selected connection before enabling." } : {}, ...add });
       else if ("action" in add) offers.push({ provider: family.provider, label: family.label });
       else notSetUp.push(family.label);
       continue;
@@ -975,6 +978,7 @@ function page(html, svg, call, ui, context, state) {
     const errorLine = login.error === void 0 ? "" : html`<p style="margin:0;color:var(--pi-danger)">${login.error}</p>`;
     if (login.view === void 0)
       return html`<div style="display:grid;gap:8px;padding:4px 0 8px">
+				${login.provider === "openai" ? html`<p style=${muted}>This saves an OpenAI account. Persistent can check this connection directly; a separate Codex login is not required.</p>` : login.provider === "openai-codex" ? html`<p style=${muted}>This saves a separate ChatGPT / Codex account. Existing OpenAI accounts are kept. Persistent checks the selected connection before enabling.</p>` : ""}
 				<label style=${muted}>Name for the new ${labelOf(login.provider)} account (letters, digits, . _ -)</label>
 				${field(login, "e.g. work")}
 				${errorLine}
