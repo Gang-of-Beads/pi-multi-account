@@ -3,6 +3,8 @@
 - `/codex-persistent on` checks the OpenAI Responses or Codex Responses connection you already use, so no
   separate Codex login is needed. The mode stays off until that connection has called a local clock
   tool and answered with its result, and a changed model or credential needs a new check.
+- A check that fails on a spent usage limit, or on a rate, quota or credit limit, says so instead of reading
+  as missing Persistent support.
 - The clock is an ordinary Pi tool, `pma_current_time`, instead of a server-hosted one. Persistent also
   no longer depends on the model catalog advertising it.
 - The Accounts page says that OpenAI and ChatGPT / Codex accounts are separate, and offers to add the

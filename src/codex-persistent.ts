@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Context } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { record } from "./core/storage.ts";
 
@@ -64,6 +64,15 @@ function persistentPayload(payload: Record<string, unknown>, input: unknown[], d
 	return { ...payload, reasoning, input: items };
 }
 
+/** A limit says nothing about Persistent, so it is named; the provider's own text is never shown. */
+function failure(reply: AssistantMessage | undefined, otherwise: string): string {
+	const error = reply?.errorMessage ?? "";
+	if (/usage.?limit/i.test(error)) return "This account has reached its usage limit; wait for it to reset before checking again.";
+	// A burst throttle or an empty credit balance is not a spent allowance, and waiting for a reset may not cure it.
+	if (/rate.?limit|quota/i.test(error)) return "The provider refused the check over a rate, quota or credit limit; this does not show whether Persistent is supported.";
+	return otherwise;
+}
+
 /** Two isolated requests, using the same payload shaping and executor as a real task. No user transcript. */
 async function validate(ctx: ExtensionContext, signal: AbortSignal): Promise<string | undefined> {
 	const model = ctx.model!;
@@ -83,7 +92,7 @@ async function validate(ctx: ExtensionContext, signal: AbortSignal): Promise<str
 	if (signal.aborted) return "The check was cancelled or timed out.";
 	const calls = first?.content.filter((part) => part.type === "toolCall");
 	if (first?.stopReason !== "toolUse" || calls?.length !== 1 || calls[0].name !== CLOCK || !calls[0].id || !record(calls[0].arguments) || Object.keys(calls[0].arguments).length) {
-		return "The connection did not complete the required clock call with Persistent enabled.";
+		return failure(first, "The connection did not complete the required clock call with Persistent enabled.");
 	}
 	const result = await clock.execute(calls[0].id, {}, signal);
 	transcript.messages.push(first, {
@@ -94,7 +103,7 @@ async function validate(ctx: ExtensionContext, signal: AbortSignal): Promise<str
 	if (signal.aborted) return "The check was cancelled or timed out.";
 	const text = second?.content.filter((part) => part.type === "text").map((part) => part.text).join("").trim();
 	if (second?.stopReason !== "stop" || second.content.some((part) => part.type === "toolCall") || text !== `PERSISTENT_OK ${result.content[0].type === "text" ? result.content[0].text : ""}`) {
-		return "The connection did not complete the reply after the local clock result.";
+		return failure(second, "The connection did not complete the reply after the local clock result.");
 	}
 }
 

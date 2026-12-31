@@ -132,6 +132,40 @@ try {
 		assert.equal(await h.request(), original);
 		assert.match(h.notes.at(-1)!, /No task was replayed/);
 	}
+	for (const stage of [1, 2]) {
+		const h = host();
+		const success = h.state.complete;
+		let calls = 0;
+		h.state.complete = async (...args) => ++calls === stage
+			? { stopReason: "error", content: [], errorMessage: "The ChatGPT user has reached their Subscription Sharing usage limit. private-token-NEVER-SHOW" }
+			: success(...args);
+		await h.command("on");
+		assert.equal(calls, stage);
+		assert.deepEqual(h.active, ["read", "bash"]);
+		assert.match(h.status!, /off.*retry/);
+		assert.doesNotMatch(h.status!, /private-token|Subscription Sharing/);
+		await h.command("status");
+		assert.match(h.notes.at(-1)!, /account has reached its usage limit/, "a spent allowance must not read as missing support");
+		assert.doesNotMatch(h.notes.join("\n"), /private-token|Subscription Sharing/);
+	}
+	for (const [errorMessage, limit] of [
+		["Unsupported value: disabled private-token-NEVER-SHOW", false],
+		["429 Rate limit reached for requests. Try again in 1s. private-token-NEVER-SHOW", true],
+		["429 rate_limit_exceeded private-token-NEVER-SHOW", true],
+		["insufficient_quota: You exceeded your current quota. private-token-NEVER-SHOW", true],
+	] as const) for (const stage of [1, 2]) {
+		const h = host();
+		const success = h.state.complete;
+		let calls = 0;
+		h.state.complete = async (...args) => ++calls === stage ? { stopReason: "error", content: [], errorMessage } : success(...args);
+		await h.command("on");
+		assert.equal(calls, stage);
+		assert.deepEqual(h.active, ["read", "bash"]);
+		await h.command("status");
+		assert.match(h.notes.at(-1)!, limit ? /rate, quota or credit limit/ : stage === 1 ? /required clock call/ : /after the local clock result/);
+		assert.doesNotMatch(h.notes.join("\n"), limit ? /usage limit/ : /usage limit|credit limit/, "only a spent allowance is worth waiting out");
+		assert.doesNotMatch(h.notes.join("\n") + h.status, /private-token|Unsupported value|Rate limit reached|rate_limit_exceeded|insufficient_quota|current quota/);
+	}
 	for (const reply of [
 		{ stopReason: "stop", content: [{ type: "text", text: "OK" }] },
 		{ stopReason: "toolUse", content: [{ type: "toolCall", id: "x", name: "bash", arguments: {} }] },
