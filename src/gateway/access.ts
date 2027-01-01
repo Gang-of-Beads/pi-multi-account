@@ -150,10 +150,8 @@ export class GatewayUsage {
 		}
 		const { createReadStream } = await import("node:fs");
 		const { createInterface } = await import("node:readline");
-		const reader = createInterface({
-			input: createReadStream(this.path, { fd: this.fd, autoClose: false, start: 0 }),
-			crlfDelay: Infinity,
-		});
+		const input = createReadStream(this.path, { fd: this.fd, autoClose: false, start: 0 });
+		const reader = createInterface({ input, crlfDelay: Infinity });
 		try {
 			for await (const line of reader) {
 				let r: UsageRecord;
@@ -174,6 +172,7 @@ export class GatewayUsage {
 			}
 		} finally {
 			reader.close();
+			input.on("error", () => undefined); // a refused ledger is closed with its next read still under way
 		}
 	}
 	private state(id: string): Accounted {
