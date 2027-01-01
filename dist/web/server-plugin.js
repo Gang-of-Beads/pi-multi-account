@@ -1801,6 +1801,9 @@ function historyOf(texts, now) {
   return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), week: buckets(turns, end, 7 * 24, HOUR), quota: quotaOf(texts.quota, now) };
 }
 
+// src/core/renames.ts
+import { join as join2 } from "node:path";
+
 // src/core/storage.ts
 import { constants as constants2, openSync as openSync2, fstatSync as fstatSync2, readFileSync as readFileSync3, closeSync as closeSync2 } from "node:fs";
 
@@ -2105,11 +2108,28 @@ function record(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// src/core/renames.ts
+var renamesPath = (dir) => join2(dir, "pi-multi-account-renames.json");
+var empty = () => ({ version: 1, renames: {} });
+function readRenames(dir) {
+  try {
+    const { renames } = readJson(renamesPath(dir), empty());
+    return record(renames) ? renames : {};
+  } catch {
+    return {};
+  }
+}
+function currentName(dir, provider, name, accounts) {
+  if (Object.hasOwn(accounts, name)) return name;
+  const now = readRenames(dir)[provider]?.[name];
+  return now !== void 0 && Object.hasOwn(accounts, now) ? now : void 0;
+}
+
 // src/core/chains-file.ts
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 var ALIAS_PREFIX = "anthropic-";
 function chainsPathFrom(dir) {
-  return process.env.PI_MULTI_ACCOUNT_CHAINS_FILE || join2(dir, "pi-multi-account-chains.json");
+  return process.env.PI_MULTI_ACCOUNT_CHAINS_FILE || join3(dir, "pi-multi-account-chains.json");
 }
 var NAME = /^[A-Za-z0-9._-]{1,64}$/;
 var MODEL = /^[A-Za-z0-9._:/-]{1,200}$/;
@@ -2173,7 +2193,7 @@ async function deleteChainAt(path, name) {
 }
 
 // web/server-plugin.ts
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 var PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"];
 var LABELS = {
   anthropic: "Anthropic",
@@ -2190,7 +2210,7 @@ var LABELS = {
 var NAME2 = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
 function piLogins(agentDir) {
   try {
-    const auth = JSON.parse(readFileSync4(join3(agentDir, "auth.json"), "utf8"));
+    const auth = JSON.parse(readFileSync4(join4(agentDir, "auth.json"), "utf8"));
     return new Set(Object.keys(auth));
   } catch {
     return /* @__PURE__ */ new Set();
@@ -2228,7 +2248,7 @@ function readJsonFile(path) {
 function routingOf(agentDir, anthropic) {
   const stored = (anthropic?.accounts ?? []).map((account) => account.name);
   const pools = [];
-  const poolsFile = readJsonFile(process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join3(agentDir, "pi-multi-account-pools.json"));
+  const poolsFile = readJsonFile(process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join4(agentDir, "pi-multi-account-pools.json"));
   const poolList = typeof poolsFile === "object" && poolsFile !== null ? Reflect.get(poolsFile, "pools") : void 0;
   if (Array.isArray(poolList))
     for (const pool of poolList) {
@@ -2239,7 +2259,7 @@ function routingOf(agentDir, anthropic) {
       const order = accounts === "all" ? active !== void 0 && stored.includes(active) ? [active, ...stored.filter((n) => n !== active)] : [...stored] : Array.isArray(accounts) ? accounts.filter((n) => typeof n === "string" && stored.includes(n)) : [];
       pools.push({ name, provider: "anthropic", order });
     }
-  const routesFile = readJsonFile(join3(agentDir, "pi-multi-account-routes.json"));
+  const routesFile = readJsonFile(join4(agentDir, "pi-multi-account-routes.json"));
   const routeList = typeof routesFile === "object" && routesFile !== null ? Reflect.get(routesFile, "routes") : void 0;
   const routes = Array.isArray(routeList) ? routeList.flatMap((route) => {
     const id = stringField(route, "id");
@@ -2297,7 +2317,7 @@ function agentDirOf(env) {
   return env["PI_WEB_AGENT_DIR"] ?? agentDirFrom(env);
 }
 function cliPath(context) {
-  return join3(context.packageRoot, "bin", "pi-multi-account.mjs");
+  return join4(context.packageRoot, "bin", "pi-multi-account.mjs");
 }
 function runnerFor(context) {
   return async (args, signal, timeoutMs = 2e4) => {
@@ -2330,7 +2350,7 @@ function operationsFor(run, agentDir = agentDirOf({}), login = () => Promise.rej
     "accounts.revision": async () => {
       const stamp = (file) => {
         try {
-          const stat2 = statSync2(join3(agentDir, file));
+          const stat2 = statSync2(join4(agentDir, file));
           return `${String(stat2.mtimeMs)}:${String(stat2.size)}`;
         } catch {
           return "none";
@@ -2357,10 +2377,10 @@ function operationsFor(run, agentDir = agentDirOf({}), login = () => Promise.rej
           return "";
         }
       };
-      const both = async (file) => `${await tail(join3(agentDir, `${file}.1`))}
-${await tail(join3(agentDir, file))}`;
+      const both = async (file) => `${await tail(join4(agentDir, `${file}.1`))}
+${await tail(join4(agentDir, file))}`;
       return historyOf(
-        { activity: await both("pi-multi-account-activity.jsonl"), gateway: await tail(join3(agentDir, "pi-multi-account-usage.jsonl")), quota: await both("pi-multi-account-quota.jsonl") },
+        { activity: await both("pi-multi-account-activity.jsonl"), gateway: await tail(join4(agentDir, "pi-multi-account-usage.jsonl")), quota: await both("pi-multi-account-quota.jsonl") },
         Date.now()
       );
     },
@@ -2425,25 +2445,29 @@ ${await tail(join3(agentDir, file))}`;
       if (!await deleteChainAt(chainsPathFrom(agentDir), name)) throw new Error(`no chain "${name}"`);
       return readChainsAt(chainsPathFrom(agentDir));
     },
-    /** A pool's order, written whole so a dropped or reordered member cannot race a partial edit. */
+    /** A pool's order, as the page shows it. A member the page has not heard of yet keeps its place behind the others. */
     "accounts.reorder": async (input) => {
       const provider = typeof input?.provider === "string" ? input.provider : "";
       if (!/^[A-Za-z0-9._-]{1,64}$/.test(provider)) throw new Error("a pool name is needed");
-      const order = Array.isArray(input?.order) ? input.order.filter((name) => typeof name === "string") : [];
-      const file = process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join3(agentDir, "pi-multi-account-pools.json");
+      const asked = Array.isArray(input?.order) ? input.order.filter((name) => typeof name === "string") : [];
+      const known = readJson(join4(agentDir, "pi-accounts.json"), {}).providers?.["anthropic"]?.accounts ?? {};
+      const order = [...new Set(asked.map((name) => currentName(agentDir, "anthropic", name, known) ?? name))];
+      const file = process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join4(agentDir, "pi-multi-account-pools.json");
       const kept = await updateJson(file, { version: 1, pools: [] }, async (data) => {
         const pools = Array.isArray(data.pools) ? data.pools : [];
         const pool = pools.find((entry) => typeof entry === "object" && entry !== null && Reflect.get(entry, "name") === provider);
         const accounts = pool !== void 0 && typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : void 0;
         if (pool === void 0) throw new Error(`"${provider}" has no pool`);
-        if (!Array.isArray(accounts)) return { value: data, result: false };
+        if (!Array.isArray(accounts)) return { value: data, result: void 0 };
         const members = accounts;
-        Reflect.set(pool, "accounts", order.filter((name) => members.includes(name)).map((name) => members[members.indexOf(name)]));
-        return { value: data, result: true };
+        const ordered = [.../* @__PURE__ */ new Set([...order.filter((name) => members.includes(name)), ...members])];
+        Reflect.set(pool, "accounts", ordered);
+        return { value: data, result: ordered };
       });
       if (!kept) throw new Error(`"${provider}" has no ordered pool`);
-      if (order[0] !== void 0) await write((value) => ["account", "activate", provider, order[0]])({ provider, name: order[0] }, { signal: AbortSignal.timeout(3e4) });
-      return order;
+      const first = kept.find((name) => Object.hasOwn(known, name));
+      if (provider === "anthropic" && first !== void 0) await write(() => ["account", "activate", provider, first])({ provider, name: first }, { signal: AbortSignal.timeout(3e4) });
+      return kept;
     },
     "accounts.remove": async (input, { signal }) => {
       const provider = providerOf(input);
@@ -2555,7 +2579,7 @@ var plugin = {
     const run = runnerFor(context);
     startQuotaSampler(run, agentDirOf(process.env));
     let loaded;
-    const login = () => loaded ??= import(pathToFileURL(join3(context.packageRoot, "dist", "cli.js")).href).catch((error) => {
+    const login = () => loaded ??= import(pathToFileURL(join4(context.packageRoot, "dist", "cli.js")).href).catch((error) => {
       loaded = void 0;
       throw error;
     });

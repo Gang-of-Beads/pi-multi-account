@@ -161,23 +161,27 @@ Consequences to decide together:
 
 ## Issue #16 against the code today
 
-Status per item, from `src/pool.ts`, `src/session-state.ts`, `src/pi-adapter.ts`:
+Status per item, each checked in a real pi with several sessions in one process
+(`test/pi-host.test.ts`):
 
-1. **A switch reaches every live session — partly there.** A store change already re-syncs providers and
-   the catalog, and the next turn resolves the new account. The footer does not refresh until a turn
-   starts, and a pinned session says only `anthropic-<name> · subscription billing` — no word that a
-   switch elsewhere does not move it. Missing: refresh on store change, "pinned to `<name>`" wording, and
-   an offer to follow when the account is gone (today: `notify` "re-add it with /accounts").
-2. **Quota as a failover trigger — there, with a wording gap.** 429 is already a failover status and an
-   exhausted balance is `out-of-credit` (400/402 + phrase). A *subscription* limit is described as "is
-   out of credit", which reads wrong for a plan window. Never failing over after output started is
-   already enforced by the callers.
-3. **A failed turn on an account that is no longer active — missing.** Nothing marks the last turn as
-   having failed on a stale account, and no retry is offered.
+1. **A switch, rename or removal reaches every live session.** Every store change, and every publish after
+   it, re-runs `PinnedSessions.follow`, the footer and the stale-failure note for each session. A pin follows
+   a rename to the new name (`pi-multi-account-renames.json` records it, so a session opened later follows it
+   too) and the active account after a removal, and the session is told once. The old name keeps answering as
+   an alias that lists no models, so a run under way is not cut. In PI WEB every session publishes into one
+   registry, and a session that has not read the change yet can take the new alias out again for a moment, so
+   a session that could not move tries again by itself. 1.9.0 claimed the follow-after-removal half, but called a
+   `ctx.setModel` that pi does not have; only the tests' stand-in did.
+2. **Quota is a failover trigger whatever the status.** `src/core/spent.ts` reads the vendor's words, for
+   pools, chains and routes alike. A spent account is announced once in the session it happened in, or, for a
+   request no open session made (a title, a compaction), in one on the same pool, chain or route; a
+   routine 429 or 5xx rotation stays in the log. Failover across all accounts of a provider is a pool with
+   every account, or a chain or route target with the accounts listed.
+3. **A failed turn on an account that is no longer active** is named in the session's status until a turn is
+   answered. There is no retry button: sending again retries on the new account, and the status says so.
 
-Plan if wanted: 2 is a one-line wording fix plus a test; 1 is a status-refresh hook on store change plus
-the pinned wording and a follow action; 3 is a session flag set on failure, cleared on the next success,
-with a `Retry on <active>` notice button.
+Pi may hold the provider it was first given for as long as it runs (PI WEB does), so pools, chains and
+routes read their file on every use instead of keeping the definition they were registered with.
 
 ## Open questions for review
 

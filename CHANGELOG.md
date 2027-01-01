@@ -1,3 +1,63 @@
+## Unreleased
+
+Everything here was found by running the extension in a real pi with several sessions in one process
+(`test/pi-host.test.ts`). The other tests use a stand-in for pi that accepts any call, which is how the
+first three shipped.
+
+PI WEB 2.202701.0 and older cannot add a provider while they run. There, a pool, a chain or an account created
+or renamed meanwhile can be chosen once the session daemon has restarted.
+
+- **Chains and routes work in pi.** `<chain>/<model>` and `pma/<route>` sent the vendor pi's placeholder key
+  (`local-chain`, `local-route`) instead of the account's, so every request from a session was refused. The
+  HTTP gateway was not affected.
+- **Named pools can be chosen.** A pool not called `anthropic` was registered in a form that lists no models:
+  `/pool-create team …` succeeded and `team/<model>` did not exist.
+- **A rename takes every session along (#14).** Sessions pinned to `anthropic-<old>` move to the new name with
+  their thinking level, including ones opened later, and for Codex, xAI and Copilot accounts as well. Pools,
+  chains, routes, gateway key scopes and pi's settings (the default, the scoped models, and what is set per
+  model) are renamed too. A session in the middle of a run is not interrupted, and where it cannot move yet the
+  old name goes on working.
+- **A pin whose account was removed follows the active account (#16)**, as 1.9.0 said it did: that version
+  called an API pi does not have and told you to add the account again. Removing the active Anthropic account
+  makes the next one active at once. With no account left a session stops, in every pi that is running, instead of
+  going on with the removed account's token.
+- **A session opens on the model it was left on.** pi goes by the last reply, which names the vendor, so a session
+  on a chain, a route or a Codex account came back on the active account or on the default model. When its model
+  is no longer available, the session says so and names the one it uses instead.
+- **A background subagent keeps its own model.** One that starts from a copy of its parent's conversation was put
+  on the parent's account when the parent was pinned to one: the run ended with `model_verification_failed`, or was
+  billed to the parent's account without a word.
+- **A spent plan or balance fails over whatever status reports it (#16)**, such as Anthropic's 400
+  "You're out of extra usage" or a 402, in pools, chains and routes. The session is told which account was spent
+  and which one is tried next. A route that runs out of targets ends with the vendor's own words.
+- **A turn that failed on an account the session has since left says so (#16).** The note existed and was
+  only looked at when a session opened. It needs pi 1.6.1 or newer, which tells extensions of a refused answer.
+- **Models that only pi knows no longer disappear (#18).** The `anthropic`, `openai-codex`, `xai` and
+  `github-copilot` wrappers stand on pi's own providers, with the catalogue `pi update --models` keeps, so
+  a vendor list that cannot be read no longer shrinks `/model`.
+- Edits to a pool, a chain or a route apply to the next request in PI WEB, and a route goes by an edited provider
+  definition. They used to wait for the session daemon to restart when the entry existed at startup, which a
+  session on a defined provider itself still does. A new order of a pool starts from its first account, where the
+  pool used to stay on the one it was using; on a chain or a route a session may keep its target for an hour, as
+  before.
+- A route in PI WEB can name a provider of another extension.
+- A store change that arrived while the previous one was still being read could be missed for up to
+  15 minutes.
+- An active account rejected with a 401 had its token replaced again with every store change until the run ended,
+  and each replacement revokes the one in use.
+- An account removed while its token was being renewed came back.
+- A change in `/accounts` from a session on pi's own Codex or Copilot login no longer breaks that login
+  ("No API key found for openai-codex") for every session until pi or the session daemon restarts.
+- A pool fails over on every 5xx, a proxy's 520 to 524 included.
+- In PI WEB, a pool's footer and the Accounts page's history name the account that served, not the active one.
+- Saving the order of a pool on the Accounts page no longer ends in "Unknown provider" when the pool is not
+  called `anthropic`, and keeps a member added since the page was read.
+- A router's model listed under `anthropic` (`pi.registerVirtualModel`) no longer keeps the Claude models pi does not
+  know yet out of `/model`.
+- A provider of your own in models.json whose id looks like an account's (`anthropic-proxy`) stays your default
+  model, and its errors are not blamed on an account.
+- For code that uses the core: `RouteRouter.provider()` takes no routes any more and reads the routes file.
+
 ## 1.10.4
 
 - `/codex-persistent on` checks the OpenAI Responses or Codex Responses connection you already use, so no

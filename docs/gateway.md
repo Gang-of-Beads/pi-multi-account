@@ -149,7 +149,8 @@ it is namespaced by gateway key so unrelated callers cannot share affinity. Rout
 affinity are in-memory; the usage ledger, not the scheduling counter, is durable.
 
 Only retryable failures before output can move to the next target: transport/setup failures,
-401/403/404/408/429, 5xx, or an unsuccessful 200 stream. A 400 validation error is not retried.
+401/402/403/404/408/429, 5xx, an unsuccessful 200 stream, or an answer that says the plan or the balance
+is used up, whatever its status (Anthropic reports that as a 400). Any other 400 is not retried.
 When every target fails, the caller gets the last failure's own status where it is meaningful, so an
 upstream 429 stays a 429 with its `Retry-After` rather than turning into a 502.
 Once content has been sent, failure ends that stream; it never silently replays on another account.
@@ -166,7 +167,7 @@ A target that cannot take a request in its protocol (`unsupported_translation`) 
 next target gets the request, and only when none is left does the caller get that 400.
 The same holds for a translated target that answers 400, 413 or 422 itself: it refused the translation, or its own
 limits (a conversation that fits the native target's context window can be too long for this one). A native target's
-400 is still the caller's and ends the request. A Messages `system` message between turns is translated like the chat
+400 is still the caller's and ends the request, unless it says the account is used up. A Messages `system` message between turns is translated like the chat
 protocol's system/developer message.
 
 Routes are re-read for each HTTP request. Changes affect new calls; in-flight calls keep their

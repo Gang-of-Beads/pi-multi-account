@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { randomUUID, createHash } from "node:crypto";
 import { join } from "node:path";
 import type { PmaEngine, ResolvedTarget } from "../core/engine.ts";
-import { findRoute, readRoutes, RouteRouter, retry429Delay, retryable, sleep, targetId, type Route } from "../core/routes.ts";
+import { findRoute, readRoutes, RouteRouter, retry429Delay, passing, retryable, sleep, targetId, type Route } from "../core/routes.ts";
 import { updateJson, record } from "../core/storage.ts";
 import { authenticate, GatewayError, GatewayUsage, permits } from "./access.ts";
 import { accountUsages } from "../core/usage.ts";
@@ -422,7 +422,7 @@ export async function startGateway(
 					}
 					lastFailure = error instanceof UpstreamFailure ? error : new UpstreamFailure(undefined);
 					if (error instanceof GatewayError && !(error instanceof UpstreamFailure)) throw error;
-					if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus)) throw error;
+					if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus, error.message)) throw error;
 					// a rate limit is often a burst: the same target gets its retries before the route gives it up
 					if (error instanceof UpstreamFailure && error.upstreamStatus === 429) {
 						const window = error.retryAfter ?? 0;
@@ -443,7 +443,7 @@ export async function startGateway(
 					if (index < targets.length) continue;
 					// The whole route refused on caps or errors that pass: wait and start again from the top, so the caller
 					// never sees a 429 that the gateway could have ridden out.
-					const capped = lastFailure instanceof UpstreamFailure && (lastFailure.upstreamStatus === 429 || retryable(lastFailure.upstreamStatus));
+					const capped = lastFailure instanceof UpstreamFailure && (lastFailure.upstreamStatus === 429 || passing(lastFailure.upstreamStatus));
 					if (!capped || routeRestartSeconds() <= 0) break;
 					const wait = [2000, 5000, 10000, 30000, 60000][Math.min(round++, 4)];
 					if (waited + wait > routeRestartSeconds() * 1000) break;

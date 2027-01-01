@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { historyOf } from "./history.js";
 import { agentDirFrom, pricesFromModels } from "../src/model-costs.ts";
+import { currentName } from "../src/core/renames.ts";
 import { readJson, updateJson } from "../src/core/storage.ts";
 import { chainsPathFrom, checkChain, deleteChainAt, readChainsAt, saveChainAt, type ChainDefinition } from "../src/core/chains-file.ts";
 import { join } from "node:path";
@@ -344,27 +345,33 @@ export function operationsFor(
 			if (!(await deleteChainAt(chainsPathFrom(agentDir), name))) throw new Error(`no chain "${name}"`);
 			return readChainsAt(chainsPathFrom(agentDir)) as unknown as JsonValue;
 		},
-		/** A pool's order, written whole so a dropped or reordered member cannot race a partial edit. */
+		/** A pool's order, as the page shows it. A member the page has not heard of yet keeps its place behind the others. */
 		"accounts.reorder": async (input): Promise<JsonValue> => {
 			// A pool name is not a provider id: it is whatever the reader called the chain.
 			const provider = typeof (input as { provider?: unknown })?.provider === "string" ? (input as { provider: string }).provider : "";
 			if (!/^[A-Za-z0-9._-]{1,64}$/.test(provider)) throw new Error("a pool name is needed");
-			const order = Array.isArray((input as { order?: unknown })?.order) ? ((input as { order: unknown[] }).order).filter((name): name is string => typeof name === "string") : [];
+			const asked = Array.isArray((input as { order?: unknown })?.order) ? ((input as { order: unknown[] }).order).filter((name): name is string => typeof name === "string") : [];
+			// The page may still show the name an account had before it was renamed.
+			const known = readJson<{ providers?: Record<string, { accounts?: Record<string, unknown> }> }>(join(agentDir, "pi-accounts.json"), {}).providers?.["anthropic"]?.accounts ?? {};
+			const order = [...new Set(asked.map((name) => currentName(agentDir, "anthropic", name, known) ?? name))];
 			const file = process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join(agentDir, "pi-multi-account-pools.json");
 			const kept = await updateJson(file, { version: 1, pools: [] as unknown[] }, async (data) => {
 				const pools = Array.isArray((data as { pools?: unknown }).pools) ? ((data as { pools: unknown[] }).pools) : [];
 				const pool = pools.find((entry) => typeof entry === "object" && entry !== null && Reflect.get(entry, "name") === provider);
 				const accounts: unknown = pool !== undefined && typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : undefined;
 				if (pool === undefined) throw new Error(`"${provider}" has no pool`);
-				if (!Array.isArray(accounts)) return { value: data as never, result: false };
+				if (!Array.isArray(accounts)) return { value: data as never, result: undefined };
 				const members = accounts as unknown[];
-				Reflect.set(pool as object, "accounts", order.filter((name) => members.includes(name)).map((name) => members[members.indexOf(name)]));
-				return { value: data as never, result: true };
+				const ordered = [...new Set([...order.filter((name) => members.includes(name)), ...members])] as string[];
+				Reflect.set(pool as object, "accounts", ordered);
+				return { value: data as never, result: ordered };
 			});
 			if (!kept) throw new Error(`"${provider}" has no ordered pool`);
-			// The first member is also the provider's default, so the next request starts where the list says.
-			if (order[0] !== undefined) await write((value) => ["account", "activate", provider, order[0]!])({ provider, name: order[0] }, { signal: AbortSignal.timeout(30_000) });
-			return order;
+			// The pool that stands in for the provider: its first member is also the default, so the next request starts
+			// where the list says. A pool of another name leaves the active account alone.
+			const first = kept.find((name) => Object.hasOwn(known, name));
+			if (provider === "anthropic" && first !== undefined) await write(() => ["account", "activate", provider, first])({ provider, name: first }, { signal: AbortSignal.timeout(30_000) });
+			return kept;
 		},
 		"accounts.remove": async (input, { signal }): Promise<JsonValue> => {
 			const provider = providerOf(input);

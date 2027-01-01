@@ -61,9 +61,10 @@ import { activeAnthropicToken, stripRefusedBoundsInMessages } from "./provider-s
 import { applyUserAgentOverride, attachShaping, buildUserAgent } from "./billing.ts";
 import { credentialSummary, logDebug, logError, logInfo } from "./debug-log.ts";
 import { errorMessage, isEndpointTrouble } from "./errors.ts";
-import { expandPoolAccounts, NATIVE_POOL_NAME, readPools, type PoolDefinition } from "./pools-store.ts";
+import { currentPool, expandPoolAccounts, NATIVE_POOL_NAME, readPools, type PoolDefinition } from "./pools-store.ts";
 import { isCredentialSuspect, markCredentialSuspect, REFRESH_SKEW_MS, refreshAccountCredential, refreshBlockedUntil, refreshFailureDetail, refreshFailurePermanent } from "./refresh.ts";
 import { wireCredential } from "./core/credentials.ts";
+import { SPENT_WORDS, spentAccount, type Spent } from "./core/spent.ts";
 import { storeObserver } from "./store-watch.ts";
 
 type ProviderModel = ProviderModelConfig & Record<string, unknown>;
@@ -71,7 +72,7 @@ type StreamKind = "stream" | "streamSimple";
 type ProviderState = Awaited<ReturnType<AccountStore["readProviderAsync"]>>;
 
 /** Statuses that are worth trying a different account for. */
-const FAILOVER_STATUSES = new Set([401, 402, 403, 408, 429, 500, 502, 503, 504, 529]);
+const FAILOVER_STATUSES = new Set([401, 402, 403, 408, 429]);
 
 /**
  * How many times the account list is walked before the request is reported failed.
@@ -87,19 +88,81 @@ const MAX_PASSES = 2;
 export interface PoolNotice {
 	message: string;
 	level: "info" | "warning" | "error";
+	/** What the request was made to: a pool, a chain, or `pma`. */
+	provider: string;
+	/** The session whose request it was, when that one is open. Otherwise a session on the same provider is told. */
+	session?: string;
 }
 
 /**
- * Failover notices nobody has shown the user yet.
+ * What the pools did last, for the footer, the activity log and the notices.
  *
- * The pool runs inside the agent loop where no UI context exists, so findings
- * are parked here and drained by the next `after_provider_response`.
+ * Held by the process, not by this module: PI WEB registers providers from one copy of this package
+ * and runs its sessions from another, so a pool's findings stayed in the copy no session could read.
  */
-const pendingNotices: PoolNotice[] = [];
+interface PoolFindings {
+	/**
+	 * Failover notices nobody has shown the user yet.
+	 *
+	 * The pool runs inside the agent loop where no UI context exists, so findings
+	 * are parked here and drained by the next `after_provider_response`.
+	 */
+	notices: PoolNotice[];
+	/** The account each pool last resolved a credential for. */
+	lastAccount: Map<string, string>;
+	/** Session id → pool → the account its last request went out with; see `useAccountForSession`. */
+	sessionAccounts: Map<string, Map<string, string>>;
+	/** Where each pool starts its next request; see `setPoolCursor`. */
+	cursor: Map<string, { account: string; members: string }>;
+	/** The providers registered as pools. */
+	names: Set<string>;
+	/** The open sessions, each with the notice it was given last. */
+	sessions: Map<string, { message: string; at: number } | undefined>;
+}
+const findings = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-multi-account.pool-findings.v1")] ??= {
+	notices: [],
+	lastAccount: new Map(),
+	sessionAccounts: new Map(),
+	cursor: new Map(),
+	names: new Set(),
+	sessions: new Map(),
+} satisfies PoolFindings) as PoolFindings;
+const pendingNotices = findings.notices;
 
-/** Take the failover notices no session has reported yet. */
-export function drainPoolNotices(): PoolNotice[] {
-	return pendingNotices.splice(0, pendingNotices.length);
+export function sessionOpened(session: string): void {
+	findings.sessions.set(session, findings.sessions.get(session));
+}
+export function sessionClosed(session: string): void {
+	findings.sessions.delete(session);
+	for (const notice of pendingNotices.filter((parked) => parked.session === session)) pendingNotices.splice(pendingNotices.indexOf(notice), 1);
+}
+
+/**
+ * Kept until a session takes it; the oldest go when none does. Not every request is a session's: PI WEB
+ * asks for a title with none, and pi names a compaction after an id nobody has open.
+ */
+function park({ session, ...notice }: PoolNotice): void {
+	pendingNotices.push({ ...notice, ...(session !== undefined && findings.sessions.has(session) ? { session } : {}) });
+	if (pendingNotices.length > 200) pendingNotices.shift();
+}
+
+/** A spent account that a chain or a route moved past, reported the way a pool's is. */
+export function noteSpentAccount(message: string, session: string | undefined, provider: string): void {
+	park({ message, level: "warning", session, provider });
+}
+
+/** Take the failover notices for a session that now uses this provider, or all of them. */
+export function drainPoolNotices(session?: string, provider?: string): PoolNotice[] {
+	const taken = pendingNotices.filter((notice) => session === undefined || (notice.session === undefined ? notice.provider === provider : notice.session === session));
+	for (const notice of taken) pendingNotices.splice(pendingNotices.indexOf(notice), 1);
+	if (session === undefined) return taken;
+	// A session's first request and the one for its title find the same account spent, moments apart.
+	return taken.filter(({ message }) => {
+		const last = findings.sessions.get(session);
+		if (last?.message === message && Date.now() - last.at < 60_000) return false;
+		findings.sessions.set(session, { message, at: Date.now() });
+		return true;
+	});
 }
 
 /**
@@ -111,10 +174,12 @@ export function drainPoolNotices(): PoolNotice[] {
  * pool keeps two pools in one process from reporting each other's account.
  */
 let lastResolvedAccount: string | undefined;
-const lastAccountByPool = new Map<string, string>();
+const lastAccountByPool = findings.lastAccount;
 
-export function lastPoolAccount(poolName?: string): string | undefined {
-	return poolName === undefined ? lastResolvedAccount : lastAccountByPool.get(poolName);
+/** A session's own request decides for it: two sessions on one pool can be served by different accounts. */
+export function lastPoolAccount(poolName?: string, session?: string): string | undefined {
+	if (poolName === undefined) return lastResolvedAccount;
+	return (session === undefined ? undefined : findings.sessionAccounts.get(session)?.get(poolName)) ?? lastAccountByPool.get(poolName);
 }
 
 /**
@@ -126,7 +191,7 @@ export function lastPoolAccount(poolName?: string): string | undefined {
  * stops being the starting point. The only pacing is `poolStalls`, which slows
  * a pool down once every account has failed several calls in a row.
  */
-const poolCursor = new Map<string, string>();
+const poolCursor = findings.cursor;
 
 /**
  * Pacing bound for a pool that keeps failing everywhere.
@@ -212,7 +277,7 @@ function stallPause(ms: number, signal: AbortSignal | undefined): Promise<void> 
  * resources in one call, so two pools in one session share the fate of the
  * first switch and the next request from the other pool rebuilds its own.
  */
-const sessionAccounts = new Map<string, Map<string, string>>();
+const sessionAccounts = findings.sessionAccounts;
 const MAX_SESSION_ACCOUNTS = 1_000;
 
 /** Drop a session's provider state if this pool now serves it with another account. */
@@ -232,16 +297,22 @@ export function useAccountForSession(poolName: string, sessionId: string | undef
 	logDebug("pool.session_resources_reset", { pool: poolName, from: previous, to: accountName });
 }
 
-/** Point a pool at the account that just served it. */
-function setPoolCursor(poolName: string, accountName: string): void {
-	if (poolCursor.get(poolName) === accountName) return;
-	poolCursor.set(poolName, accountName);
+/** Point a pool at the account that just served it. A list that is edited afterwards starts from its own first again. */
+function setPoolCursor(poolName: string, accountName: string, members: readonly string[]): void {
+	if (poolStart(poolName, members) === accountName) return;
+	poolCursor.set(poolName, { account: accountName, members: members.join() });
 	logDebug("pool.cursor", { pool: poolName, account: accountName });
+}
+
+function poolStart(poolName: string, members: readonly string[]): string | undefined {
+	const cursor = poolCursor.get(poolName);
+	return cursor?.members === members.join() ? cursor.account : undefined;
 }
 
 /** Reset rotation state and notices. Tests only. */
 export function resetPoolStateForTesting(): void {
 	pendingNotices.length = 0;
+	findings.sessions.clear();
 	lastResolvedAccount = undefined;
 	lastAccountByPool.clear();
 	poolCursor.clear();
@@ -259,28 +330,7 @@ export function resetPoolStateForTesting(): void {
  * inside a 200 response, so no 4xx/5xx status ever exists to match. The observed
  * incident: a pool sat on one account while every retry hit the same block.
  */
-export type FailoverReason = "no-status" | "transient-status" | "stream-error" | "out-of-credit" | "out-of-quota";
-
-/**
- * A 400 that is about the account, not the request.
- *
- * Anthropic answers an exhausted API-key balance with 400 `invalid_request_error` and
- * "Your credit balance is too low"; a plain 400 stays a request error, so the phrase
- * match is what separates "this key cannot pay" from "this request is wrong".
- */
-const OUT_OF_CREDIT = /credit balance is too low|insufficient[_ ]quota|exceeded your current quota|quota exceeded/iu;
-/**
- * A plan window that is spent, as opposed to a key that cannot pay.
- *
- * Both stop the account and both fail over, but they are fixed differently: a balance is topped up,
- * a limit waits for its reset or an upgrade. Saying "out of credit" about a weekly cap sent people
- * to the billing page for something they had already paid for (issue #16).
- */
-const OUT_OF_QUOTA = /usage limit|limit reached|out of quota|extra usage|weekly limit|resets? (?:in|at)/iu;
-
-export function isOutOfCredit(status: number | undefined, message: string): boolean {
-	return (status === 400 || status === 402) && OUT_OF_CREDIT.test(message);
-}
+export type FailoverReason = "no-status" | "transient-status" | "stream-error" | Spent;
 
 /**
  * The sentence that keeps "credential validation failed" from reading as a bad account.
@@ -295,10 +345,10 @@ export function validationHint(body: string): string {
 }
 
 export function failoverReason(status: number | undefined, message = ""): FailoverReason | undefined {
+	const spent = spentAccount(message);
+	if (spent !== undefined) return spent;
 	if (status === undefined || status === 0) return "no-status";
-	if (isOutOfCredit(status, message)) return "out-of-credit";
-	if ((status === 429 || status === 403) && OUT_OF_QUOTA.test(message)) return "out-of-quota";
-	if (FAILOVER_STATUSES.has(status)) return "transient-status";
+	if (FAILOVER_STATUSES.has(status) || status >= 500) return "transient-status";
 	return status < 400 ? "stream-error" : undefined;
 }
 
@@ -318,11 +368,9 @@ export function describeFailureText(reason: FailoverReason, status: number | und
 		? "failed before answering"
 		: reason === "stream-error"
 			? `answered ${status} then failed on the stream`
-			: reason === "out-of-credit"
-				? "is out of credit"
-				: reason === "out-of-quota"
-					? "hit its account limit"
-					: `failed (${status})`;
+			: reason === "transient-status"
+				? `failed (${status})`
+				: SPENT_WORDS[reason];
 }
 
 /**
@@ -355,7 +403,7 @@ export function poolFirstPick(
 	const definition = readPools().find((pool) => pool.name === poolName);
 	if (!definition) return undefined;
 	const accounts = expandPoolAccounts(definition, Object.keys(state.accounts), state.active);
-	return planAccountOrder(accounts, poolCursor.get(poolName))[0];
+	return planAccountOrder(accounts, poolStart(poolName, accounts))[0];
 }
 
 /** The surface of the built-in provider the pool delegates to (narrowed for tests). */
@@ -386,7 +434,7 @@ export function poolsEnabled(): boolean {
 }
 
 /** Provider ids currently registered for pools in this process. */
-const poolProviderNames = new Set<string>();
+const poolProviderNames = findings.names;
 
 /** Whether this provider id was registered as a pool in this process. */
 export function isPoolProvider(providerId: string | undefined): boolean {
@@ -438,7 +486,8 @@ export function createPoolRuntime(
 	store: AccountStore,
 	options: PoolRuntimeOptions = {},
 ): PoolRuntime {
-	poolProviderNames.clear();
+	// The names are every copy's, so only those of deleted pools go: a file that cannot be read deletes none.
+	for (const name of poolProviderNames) if (currentPool({ name, accounts: "all" }) === undefined) poolProviderNames.delete(name);
 	if (!poolsEnabled()) {
 		logInfo("pool.disabled", { reason: "PI_MULTI_ACCOUNT_FAILOVER=0" });
 		return {
@@ -582,13 +631,17 @@ export function createPoolRuntime(
 		}
 	};
 
+	/** Read on every use: PI WEB keeps the provider it was given at startup, while pools are edited and accounts renamed. A deleted pool has no members. */
+	const current = (registered: PoolDefinition): PoolDefinition => currentPool(registered) ?? { ...registered, accounts: [] };
+
 	const runPool = (
-		definition: PoolDefinition,
+		registered: PoolDefinition,
 		kind: StreamKind,
 		model: ProviderModel,
 		context: unknown,
 		options_: Record<string, unknown> | undefined,
 	): AssistantMessageEventStream => {
+		const definition = current(registered);
 		const outer = createAssistantMessageEventStream();
 		void (async () => {
 			const signal = options_?.signal as AbortSignal | undefined;
@@ -601,10 +654,8 @@ export function createPoolRuntime(
 				outer.end();
 				return;
 			}
-			const accounts = planAccountOrder(
-				expandPoolAccounts(definition, Object.keys(state.accounts), state.active),
-				poolCursor.get(definition.name),
-			);
+			const members = expandPoolAccounts(definition, Object.keys(state.accounts), state.active);
+			const accounts = planAccountOrder(members, poolStart(definition.name, members));
 			if (accounts.length === 0) {
 				outer.push(
 					errorEvent(
@@ -695,7 +746,7 @@ export function createPoolRuntime(
 					// `done`, which has already resolved the outer stream's result.
 					// The account that worked becomes the next request's starting
 					// point: rotation only moves on failure.
-					setPoolCursor(definition.name, accountName);
+					setPoolCursor(definition.name, accountName, members);
 					notePoolSuccess(definition.name);
 					const responded = sawContent || heldStart !== undefined;
 					if (heldStart) outer.push(heldStart);
@@ -751,20 +802,20 @@ export function createPoolRuntime(
 				// A rejected token still gets marked for refresh: that is credential
 				// health, not rotation policy — it is what lets the account come
 				// back on its own the next time the rotation reaches it.
+				const reason = failoverReason(errorStatus, failureMessage)!;
 				if (errorStatus === 401 || errorStatus === 403) {
 					markCredentialSuspect("anthropic", accountName, `provider answered ${errorStatus}`);
-				} else if (isOutOfCredit(errorStatus, failureMessage)) {
+				} else if (reason === "out-of-credit") {
 					// Billing health, like a rejected token: the account comes back on its
 					// own once it is topped up, and until then the rotation skips it.
 					markCredentialSuspect("anthropic", accountName, "out of credit");
 				}
 				lastFailure = failure;
-				const reason = failoverReason(errorStatus, failureMessage)!;
 				lastReason = reason;
 				const next = accounts[index + 1];
 				// Move the rotation on, so the next request starts at the account
 				// this one is about to try instead of failing here again.
-				if (next !== undefined) setPoolCursor(definition.name, next);
+				if (next !== undefined) setPoolCursor(definition.name, next, members);
 				logInfo("pool.failover", {
 					pool: definition.name,
 					from: accountName,
@@ -777,13 +828,14 @@ export function createPoolRuntime(
 				});
 				// A failover that has somewhere to go is routine - the whole point of
 				// the pool is that a 429 moves to the next account, and announcing each
-				// one buried the notices that mattered. Running out of accounts is not
-				// routine, so that one stays a warning.
-				pendingNotices.push({
-					message: next
-						? `Pool "${definition.name}": account "${accountName}" ${describeFailureText(reason, errorStatus)}; retrying with "${next}".`
-						: `Pool "${definition.name}": account "${accountName}" ${describeFailureText(reason, errorStatus)}; no other account available.`,
-					level: next ? "info" : "warning",
+				// one buried the notices that mattered. A spent account is not routine:
+				// another one pays from here on, and this one waits for its reset (#16).
+				// Neither is running out of accounts.
+				park({
+					message: `Pool "${definition.name}": account "${accountName}" ${describeFailureText(reason, errorStatus)}; ${next === undefined ? "no other account available" : `trying "${next}" next`}.`,
+					level: next !== undefined && spentAccount(failureMessage) === undefined ? "info" : "warning",
+					provider: definition.name,
+					session: sessionId,
 				});
 			}
 
@@ -865,7 +917,7 @@ export function createPoolRuntime(
 		async check({ signal }: { signal: AbortSignal }) {
 			signal.throwIfAborted();
 			const state = await store.readProviderAsync("anthropic");
-			return expandPoolAccounts(definition, Object.keys(state.accounts), state.active).length > 0
+			return expandPoolAccounts(current(definition), Object.keys(state.accounts), state.active).length > 0
 				? { type: "api_key" as const, source: `pi-accounts:${definition.name}` }
 				: undefined;
 		},
@@ -880,7 +932,7 @@ export function createPoolRuntime(
 				// first pick for anything that inspects the key before streaming.
 				const state = await store.readProviderAsync("anthropic");
 				logInfo("diag.auth_resolve_store_read", { pool: definition.name, elapsedMs: Date.now() - t0 });
-				const accounts = expandPoolAccounts(definition, Object.keys(state.accounts), state.active);
+				const accounts = expandPoolAccounts(current(definition), Object.keys(state.accounts), state.active);
 				for (const accountName of accounts) {
 					const credential = await resolveAccount(accountName, signal, definition.name);
 					logInfo("diag.auth_resolve_account", { pool: definition.name, account: accountName, ok: credential !== undefined, elapsedMs: Date.now() - t0 });
@@ -1016,29 +1068,20 @@ export function createPoolRuntime(
 				baseUrl: "https://api.anthropic.com",
 			}));
 			pi.unregisterProvider(definition.name);
-			// Named form, like the native override: the object form goes to pi's
-			// `registerNativeProvider`, which the composer's stream routing and
-			// auth-status check do not consult. With the named form the composer
-			// sees this extension's `api` and routes the turn through its stream.
-			pi.registerProvider(definition.name, {
+			// The provider object, like an account alias or a chain. The named form
+			// takes a `models` array and knows nothing of `getModels` or `auth`, so
+			// a pool registered that way listed no model and could not be chosen.
+			pi.registerProvider({
 				id: definition.name,
 				name: definition.name,
-				api: "anthropic-messages",
 				baseUrl: "https://api.anthropic.com",
 				headers: { "user-agent": buildUserAgent() },
-				// `auth.apiKey` resolves the account; the top-level `apiKey` is
-				// what pi's `configuredRequestAuthStatus` reads, and it must not
-				// be an env template. Without this the pool is only "configured"
-				// while a native `/login anthropic` credential sits in auth.json:
-				// delete that file's entry and every pooled request dies with
-				// "Provider is not configured: anthropic" even though three
-				// pooled accounts are healthy - the aggregate simply vanishes
-				// from the picker's usable providers.
 				auth: { apiKey: poolApiKeyAuth(definition) },
-				getModels: () => aliasModels,
+				// A deleted pool lists nothing, also where its registration cannot be taken back.
+				getModels: () => (currentPool(definition) === undefined ? [] : aliasModels),
 				stream: stream("stream"),
 				streamSimple: stream("streamSimple"),
-			} as unknown as Parameters<typeof pi.registerProvider>[1]);
+			} as unknown as Provider);
 		}
 
 		poolProviderNames.add(definition.name);

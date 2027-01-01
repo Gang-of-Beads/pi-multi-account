@@ -10,7 +10,7 @@ See the [gateway and v1 architecture guide](docs/gateway.md) for standalone oper
 - Import existing Claude Code sign-ins and expose pinned `anthropic-<name>` providers in `/model`.
 - Send Claude Code-style billing metadata for Anthropic OAuth (`sk-ant-oat...`) requests.
 - Shape the request body so Anthropic's payload classifier stops answering with `You're out of extra usage` or the `reasoning_extraction` refusal. See [Request shaping](#request-shaping).
-- Create aggregate pools that fail over to another Anthropic account on 401/403/408/429/5xx errors before output starts.
+- Create aggregate pools that fail over to another Anthropic account on 401/402/403/408/429/5xx errors, or on a plan or balance that is used up, before output starts.
 
 ## Accounts page in PI WEB
 
@@ -81,7 +81,7 @@ Create a pool with an ordered account list:
 /pool-create team personal work
 ```
 
-Then select `team/<model>` in `/model`. The pool tries one account at a time and retries the same request with the next account only before any content has streamed. An attempt is worth another account when it never answered (a timeout, a stream that threw), when it answered with a retryable status (401/403/408/429, 5xx), or when it answered `200` and the stream then failed — the shape the Anthropic gateway uses for its client-fingerprint block. It has no cooldown or retry-after scheduler; a failed account is simply no longer the next starting point.
+Then select `team/<model>` in `/model`. The pool tries one account at a time and retries the same request with the next account only before any content has streamed. An attempt is worth another account when it never answered (a timeout, a stream that threw), when it answered with a retryable status (401/402/403/408/429, 5xx), when the answer says the plan or the balance is used up whatever its status, or when it answered `200` and the stream then failed — the shape the Anthropic gateway uses for its client-fingerprint block. It has no cooldown or retry-after scheduler; a failed account is simply no longer the next starting point.
 
 The one pace control is for the case where nothing works anywhere: after three consecutive requests in which every account failed, the next request waits before its first attempt, doubling from 1 s to a 30 s ceiling. A request that streams anything clears the streak, and a request more than a minute after the last failure does not count as part of one — coming back to a session later never makes you wait. The pool's error says so when it fires, and logs `pool.stall_pause`.
 

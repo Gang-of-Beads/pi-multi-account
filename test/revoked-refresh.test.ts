@@ -99,6 +99,17 @@ await loop.refreshNow();
 assert.equal(refreshCalls, 1);
 loop.stop();
 
+// The catalogue read refreshes too, outside the sweep: the new token answers the rejection there as well.
+markCredentialSuspect("anthropic", "personal", "provider answered 401");
+await refreshAccountCredential(store, adapter, "personal", (await store.readProviderAsync("anthropic")).accounts["personal"] as never, Date.now(), { force: true });
+assert.equal(refreshCalls, 2);
+assert.equal(isCredentialSuspect("anthropic", "personal"), false, "a store change would otherwise ask for the next token, and the next");
+
+// An account removed while its token is being replaced stays removed.
+const removing = { ...adapter, oauth: { refresh: async (credential: never) => { await store.updateProviderAsync("anthropic", async () => ({ accounts: {} })); return adapter.oauth.refresh(credential, undefined as never); } } } as never;
+await refreshAccountCredential(store, removing, "personal", (await store.readProviderAsync("anthropic")).accounts["personal"] as never, Date.now(), { force: true });
+assert.deepEqual(Object.keys((await store.readProviderAsync("anthropic")).accounts), []);
+
 // A rejected *active* account is still protected while a run is in flight:
 // rotating it there would break the request that is already outstanding.
 resetSuspectCredentialsForTesting();

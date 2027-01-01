@@ -8,6 +8,9 @@
  * for every other session on the machine. A session that merely *opened* on a
  * pinned model was enough to move it, and an unrelated session mid-request
  * could then fail with a 401 from an account it never chose.
+ *
+ * What becomes of a pin whose account was renamed or removed is checked in a
+ * real pi: pi-host.test.ts.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, readFileSync } from "node:fs";
@@ -47,7 +50,8 @@ writeFileSync(
 );
 
 const { AccountStore } = await import("@narumitw/pi-accounts/src/accounts.ts");
-const { reportPinnedAliasAccount } = await import("../src/session-state.ts");
+const { PmaEngine } = await import("../src/core/engine.ts");
+const { PinnedSessions } = await import("../src/pinned-sessions.ts");
 
 const store = new AccountStore();
 
@@ -56,9 +60,9 @@ const ctx = {
 	ui: {
 		notify: () => undefined,
 	},
-} as unknown as Parameters<typeof reportPinnedAliasAccount>[1];
+} as unknown as Parameters<InstanceType<typeof PinnedSessions>["follow"]>[0];
 
-await reportPinnedAliasAccount(store, ctx);
+await new PinnedSessions({} as ConstructorParameters<typeof PinnedSessions>[0], new PmaEngine(agentDir, { store, providers: [] }), store).follow(ctx);
 
 const active = (JSON.parse(readFileSync(accountsFile, "utf8")) as {
 	providers: { anthropic: { active?: string } };
@@ -73,28 +77,6 @@ assert.equal(
 );
 
 console.log("alias pinning: selecting an alias leaves the active account alone");
-
-// A pin that no longer resolves: the session follows the active account rather than dying on a
-// provider id nobody can find, and it says so (#16).
-{
-	const { followActiveAccount } = await import("../src/session-state.ts");
-	const told: string[] = [];
-	const switched: { provider: string; id: string }[] = [];
-	const pinnedCtx = {
-		model: { provider: "anthropic-gone", id: "claude-fable-5" },
-		ui: { notify: (message: string) => { told.push(message); }, setStatus: () => undefined },
-		modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) },
-		setModel: async (next: { provider: string; id: string }) => { switched.push(next); },
-	} as unknown as Parameters<typeof followActiveAccount>[0];
-	await followActiveAccount(pinnedCtx, "gone");
-	assert.deepEqual(switched, [{ provider: "anthropic", id: "claude-fable-5" }], "it resolves the canonical provider's copy of the same model and switches to it");
-	assert.match(told[0] ?? "", /follows the active account/, "and tells the reader the pin is gone");
-
-	const failingCtx = { model: { provider: "anthropic-x", id: "m" }, modelRegistry: { find: () => undefined }, ui: { notify: (m: string) => told.push(m), setStatus: () => undefined } } as never;
-	await followActiveAccount(failingCtx, "gone");
-	assert.match(told.at(-1) ?? "", /Re-add it with \/accounts/, "a host that cannot switch keeps the old advice");
-	console.log("ok: a pinned session follows the active account when its account is gone");
-}
 
 // The footer says a pin is a pin, and a failed turn on a now-unused account says which one.
 {
@@ -114,19 +96,4 @@ console.log("alias pinning: selecting an alias leaves the active account alone")
 	assert.equal(status.get("pma-stale"), undefined, "a failure on the account in use now needs no note");
 	clearTurnFailure("s-1", liveCtx);
 	console.log("ok: a stale failure names the old account, and is dropped once it is not stale");
-}
-
-// The status hook itself follows a gone pin: a session is repaired, not just told.
-{
-	const { reportPinnedAliasAccount } = await import("../src/session-state.ts");
-	const switched: string[] = [];
-	const statusCtx = {
-		model: { provider: "anthropic-ghost", id: "claude-fable-5" },
-		ui: { notify: () => undefined, setStatus: () => undefined },
-		modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) },
-		setModel: async (next: { provider: string; id: string }) => { switched.push(`${next.provider}/${next.id}`); },
-	} as unknown as Parameters<typeof reportPinnedAliasAccount>[1];
-	await reportPinnedAliasAccount(store, statusCtx);
-	assert.deepEqual(switched, ["anthropic/claude-fable-5"], "reporting a gone pin follows the active account");
-	console.log("ok: the status hook repairs a gone pin");
 }

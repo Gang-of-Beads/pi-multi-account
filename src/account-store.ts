@@ -1,9 +1,12 @@
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { forgetNames } from "./core/renames.ts";
 import { readJson } from "./core/storage.ts";
+import { logError } from "./debug-log.ts";
+import { errorMessage } from "./errors.ts";
 import { ACCOUNTS_FILE, type AccountsData, AccountStore, parseAccountsData } from "@narumitw/pi-accounts/src/account-store.ts";
 import { SUPPORTED_PROVIDER_IDS } from "@narumitw/pi-accounts/src/oauth.ts";
 import { FileAccountStorageBackend, type AccountStorageBackend } from "@narumitw/pi-accounts/src/storage.ts";
@@ -57,12 +60,25 @@ export class LocklessReadAccountStore extends AccountStore {
 	): Promise<AccountsData> {
 		const run = (): Promise<AccountsData> =>
 			new FileAccountStorageBackend(this.filePath).withLockAsync(async (current) => {
-				const next = await mutator(this.parse(current));
+				const before = this.parse(current);
+				const next = await mutator(before);
+				await this.forgetNames(before, next);
 				return { result: next, next: `${JSON.stringify(next, null, 2)}\n` };
 			}, signal);
 		const pending = this.writeTail.then(run, run);
 		this.writeTail = pending.catch(() => undefined);
 		return pending;
+	}
+
+	/** A sign-in must not fail over this note, so a failure is only logged. */
+	private async forgetNames(before: AccountsData, next: AccountsData): Promise<void> {
+		const names = (data: AccountsData, provider: string): string[] => Object.keys(data.providers[provider]?.accounts ?? {});
+		for (const provider of new Set([...Object.keys(before.providers), ...Object.keys(next.providers)])) {
+			const had = names(before, provider);
+			const has = names(next, provider);
+			await forgetNames(dirname(this.filePath), provider, has.filter((name) => !had.includes(name)), had.filter((name) => !has.includes(name)))
+				.catch((error: unknown) => logError("account.forget_names_failed", { provider, detail: errorMessage(error) }));
+		}
 	}
 
 	/** One write at a time in this process, as pi-accounts' own queue does. */

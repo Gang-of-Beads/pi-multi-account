@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { accountProviderId, activeProviderId } from "./account-ids.ts";
 import { readJson, record, updateJson } from "./storage.ts";
 const ALIAS_PREFIX = "anthropic-"; // aliases.ts drags pi-coding-agent into the server bundle
 
@@ -80,6 +81,20 @@ export async function saveChainAt(path: string, chain: ChainDefinition): Promise
 		const cycle = chainCycle(chains, clean.name);
 		if (cycle !== undefined) throw new Error(`that would make a loop: ${cycle}`);
 		return { result: clean, changed: true };
+	});
+}
+
+/** Every target that names an account by its old name, in its list or as the account's alias. */
+export async function renameChainAccount(path: string, provider: string, from: string, to: string): Promise<void> {
+	const ids = [provider, activeProviderId(provider)];
+	const renamed = (target: ChainTarget): ChainTarget =>
+		target.provider === accountProviderId(provider, from) ? { ...target, provider: accountProviderId(provider, to) }
+			: target.provider !== undefined && ids.includes(target.provider) && target.accounts?.includes(from) ? { ...target, accounts: [...new Set(target.accounts.map((name) => (name === from ? to : name)))] }
+				: target;
+	if (!readChainsAt(path).some((chain) => chain.targets.some((target) => renamed(target) !== target))) return;
+	await mutateAt(path, async (chains) => {
+		for (const chain of chains) chain.targets = chain.targets.map(renamed);
+		return { result: undefined, changed: true };
 	});
 }
 

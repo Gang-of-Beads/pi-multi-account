@@ -119,6 +119,9 @@ export function asRegisteredModel(model: RegisteredModel): RegisteredModel {
 	};
 }
 
+/** The api of a model that only routes to others (`pi.registerVirtualModel`). Pi refuses it in a registration. */
+export const ROUTER_API = "pi-virtual";
+
 /**
  * Register the complete anthropic catalogue, with the extras appended.
  *
@@ -127,7 +130,7 @@ export function asRegisteredModel(model: RegisteredModel): RegisteredModel {
  * one-model list, which is the failure that would hide every other Claude model.
  */
 export function registerAnthropicModels(pi: Pick<ExtensionAPI, "registerProvider">, models: readonly RegisteredModel[] | undefined): boolean {
-	const anthropic = [...new Map((models ?? []).filter((model) => model.provider === "anthropic").map((model) => [model.id, asRegisteredModel(model)])).values()];
+	const anthropic = [...new Map((models ?? []).filter((model) => model.provider === "anthropic" && model.api !== ROUTER_API).map((model) => [model.id, asRegisteredModel(model)])).values()];
 	if (anthropic.length === 0) return false;
 	pi.registerProvider("anthropic", { models: withExtraModels(anthropic) });
 	return true;

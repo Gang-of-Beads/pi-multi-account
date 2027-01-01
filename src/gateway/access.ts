@@ -75,6 +75,15 @@ export async function revokeCallerKey(dir: string, id: string): Promise<void> {
 		return { value: file, result: undefined };
 	});
 }
+/** A key scoped to `<alias>/<model>` keeps what it was allowed when the account behind the alias is renamed. */
+export async function renameKeyScopes(dir: string, from: string, to: string): Promise<void> {
+	const scope = (route: string): string => (route.startsWith(`${from}/`) ? `${to}${route.slice(from.length)}` : route);
+	if (!validateKeys(readJson(keysPath(dir), { version: 1, keys: [] })).keys.some((key) => key.routes.some((route) => scope(route) !== route))) return;
+	await updateJson<KeysFile, void>(keysPath(dir), { version: 1, keys: [] }, async (raw) => ({
+		value: { version: 1, keys: validateKeys(raw).keys.map((key) => ({ ...key, routes: key.routes.map(scope) })) },
+		result: undefined,
+	}));
+}
 const hash = (s: string): string => createHash("sha256").update(s).digest("hex");
 export const permits = (key: CallerKey, route: string): boolean => key.routes.includes("*") || key.routes.includes(route);
 export function authenticate(dir: string, request: IncomingMessage): CallerKey {

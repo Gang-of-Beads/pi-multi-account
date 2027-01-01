@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import { EXTRA_ANTHROPIC_MODELS, asRegisteredModel, withExtraModels } from "../src/models.ts";
+import { EXTRA_ANTHROPIC_MODELS, ROUTER_API, asRegisteredModel, registerAnthropicModels, withExtraModels } from "../src/models.ts";
 import { builtinAnthropicModels } from "../src/aliases.ts";
 
 const opus5 = {
@@ -41,6 +41,11 @@ const cleaned = asRegisteredModel({ ...opus5, provider: "anthropic" });
 assert.equal("provider" in cleaned, false);
 assert.equal(cleaned.id, "claude-opus-5");
 assert.equal(cleaned.contextWindow, 1_000_000);
+
+// A router's model has no address, and pi refuses a list that holds one as a whole.
+let listed: readonly { id: string }[] = [];
+registerAnthropicModels({ registerProvider: (_id: string, config: { models: typeof listed }) => (listed = config.models) } as never, [opus5, { ...opus5, id: "auto", api: ROUTER_API, baseUrl: "" }]);
+assert.deepEqual(listed.map((model) => model.id), merged.map((model) => model.id));
 
 // Both extras mirror the model they were cloned from (see src/models.ts:38-41) —
 // and nothing about the canonical shape may drift either way.

@@ -17,9 +17,11 @@ import type {
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
 import { parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
 import { logInfo } from "./debug-log.ts";
+import { ROUTER_API } from "./models.ts";
 import { type PoolRuntime } from "./pool.ts";
 import {
 	checkPoolName,
+	currentPool,
 	deletePool,
 	NATIVE_POOL_NAME,
 	readPools,
@@ -30,11 +32,11 @@ import {
 
 type PoolModel = ProviderModelConfig & Record<string, unknown>;
 
-/** Anthropic models as pi currently sees them, for pool provider catalogues. */
+/** Anthropic models as pi currently sees them, for pool provider catalogues. A router answers under its own provider only. */
 function readAnthropicModels(ctx: ExtensionContext): PoolModel[] {
 	return ctx.modelRegistry
 		.getAvailable()
-		.filter((model) => model.provider === "anthropic")
+		.filter((model) => model.provider === "anthropic" && model.api !== ROUTER_API)
 		.map(({ provider: _provider, baseUrl: _baseUrl, ...model }) => ({ ...model })) as PoolModel[];
 }
 
@@ -321,10 +323,9 @@ export function registerPoolCommands(
 			for (const definition of definitions) {
 				runtime.registerPool(definition, models);
 			}
-			// Definitions deleted here or by another session must not linger in /model.
-			const defined = new Set(definitions.map((pool) => pool.name));
+			// Definitions deleted here or by another session must not linger in /model. A file that cannot be read deletes none.
 			for (const name of runtime.registeredPoolNames()) {
-				if (!defined.has(name)) runtime.unregisterPool(name);
+				if (currentPool({ name, accounts: "all" }) === undefined) runtime.unregisterPool(name);
 			}
 		},
 	};

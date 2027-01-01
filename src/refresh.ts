@@ -79,8 +79,12 @@ export function markRunFinished(): void {
  * account heals itself before the next turn; when it is not, the refresh
  * failure is recorded and surfaced as "needs re-login" rather than as an
  * unexplained 401.
+ *
+ * One set for every copy of this package in the process: in PI WEB the copy that
+ * answers and the sessions' own each saw the same rejection, and each replaced
+ * the token once more.
  */
-const suspectCredentials = new Set<string>();
+const suspectCredentials = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-multi-account.suspect-credentials.v1")] ??= new Set()) as Set<string>;
 
 function suspectKey(providerId: string, accountName: string): string {
 	return `${providerId}:${accountName}`;
@@ -588,6 +592,9 @@ async function refreshAccountCredentialOnce(
 	try {
 		refreshed = await provider.oauth.refresh(current, AbortSignal.timeout(30_000));
 		clearRefreshFailure(provider.id, accountName);
+		// The mark was about the token just replaced. Left standing it forced the next refresh too, whose
+		// write is a store change that starts another, and every rotation revokes the token in use.
+		suspectCredentials.delete(suspectKey(provider.id, accountName));
 		storeObserver(provider.id).expectSelfChange(`refresh ${accountName}`);
 		logInfo("refresh.succeeded", {
 			provider: provider.id,
@@ -632,11 +639,13 @@ async function refreshAccountCredentialOnce(
 	try {
 		await store.updateProviderAsync(provider.id, async (state) => {
 			const latest = state.accounts[accountName];
+			// Removed in the meantime: the new token may finish this request, but must not bring the account back.
+			if (latest === undefined) return state;
 			// A writer that landed while the round trip was in flight wins: its
 			// credential is at least as new as this one, and overwriting it would
 			// invalidate a token another process is already using. A key pasted in
 			// the meantime has no refresh of its own, so it wins outright.
-			if (latest && (latest.type === "api_key" || latest.access !== current.access)) {
+			if (latest.type === "api_key" || latest.access !== current.access) {
 				refreshed = wireCredential(latest);
 				return state;
 			}

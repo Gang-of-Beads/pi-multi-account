@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, writeFileSync, symlinkSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCallerKey, revokeCallerKey, authenticate, GatewayUsage, keysPath, permits } from "../src/gateway/access.ts";
+import { createCallerKey, renameKeyScopes, revokeCallerKey, authenticate, GatewayUsage, keysPath, permits } from "../src/gateway/access.ts";
 const dir = mkdtempSync(join(tmpdir(), "pma-access-v1-"));
 const { key, secret } = await createCallerKey(dir, "client", { routes: ["daily"], maxConcurrent: 1, dailyTokens: 1000, rpm: 3 });
 const request = (headers: object) => ({ headers }) as never;
@@ -49,6 +49,11 @@ for (const headers of [
 	const ledger = readFileSync(join(dir, "pi-multi-account-usage.jsonl"), "utf8");
 	assert.equal(ledger.trim().split("\n").length, 3);
 	assert.ok(!ledger.includes(secret));
+}
+{
+	const scoped = await createCallerKey(dir, "scoped", { routes: ["anthropic-cc/*", "anthropic-cc2/x", "daily"] });
+	await renameKeyScopes(dir, "anthropic-cc", "anthropic-personal");
+	assert.deepEqual(JSON.parse(readFileSync(keysPath(dir), "utf8")).keys.map((k: { id: string; routes: string[] }) => [k.id, k.routes]), [[key.id, ["daily"]], [scoped.key.id, ["anthropic-personal/*", "anthropic-cc2/x", "daily"]]], "a renamed account keeps the keys scoped to it");
 }
 {
 	await revokeCallerKey(dir, key.id);

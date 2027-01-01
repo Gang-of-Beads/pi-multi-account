@@ -20509,7 +20509,7 @@ var require_snapshot_recorder = __commonJS({
   "node_modules/undici/lib/mock/snapshot-recorder.js"(exports, module) {
     "use strict";
     var { writeFile: writeFile5, readFile: readFile6, mkdir: mkdir4 } = __require("node:fs/promises");
-    var { dirname: dirname26, resolve: resolve14 } = __require("node:path");
+    var { dirname: dirname27, resolve: resolve14 } = __require("node:path");
     var { setTimeout: setTimeout2, clearTimeout: clearTimeout2 } = __require("node:timers");
     var { InvalidArgumentError, UndiciError } = require_errors();
     var { setHeader: setHeader2 } = require_util();
@@ -20756,7 +20756,7 @@ var require_snapshot_recorder = __commonJS({
           throw new InvalidArgumentError("Snapshot path is required");
         }
         const resolvedPath = resolve14(path17);
-        await mkdir4(dirname26(resolvedPath), { recursive: true });
+        await mkdir4(dirname27(resolvedPath), { recursive: true });
         const data = Array.from(this.#snapshots.entries()).map(([hash2, snapshot]) => ({
           hash: hash2,
           snapshot
@@ -36887,8 +36887,8 @@ function getBunSandboxEnvValue(name) {
   if (procEnvCache === null) {
     procEnvCache = /* @__PURE__ */ new Map();
     try {
-      const { readFileSync: readFileSync28 } = __require("node:fs");
-      const data = readFileSync28("/proc/self/environ", "utf-8");
+      const { readFileSync: readFileSync30 } = __require("node:fs");
+      const data = readFileSync30("/proc/self/environ", "utf-8");
       for (const entry of data.split("\0")) {
         const idx = entry.indexOf("=");
         if (idx > 0) {
@@ -43858,10 +43858,10 @@ async function setupSkills(ctx) {
   for (const skill of session.agent.skills) {
     try {
       const version2 = await client.beta.skills.versions.retrieve(skill.version, { skill_id: skill.skill_id });
-      let dirname26 = path.basename(version2.name.trim());
-      if (dirname26 === "" || dirname26 === "." || dirname26 === "..")
-        dirname26 = skill.skill_id;
-      const dest = path.resolve(skillsRoot, dirname26);
+      let dirname27 = path.basename(version2.name.trim());
+      if (dirname27 === "" || dirname27 === "." || dirname27 === "..")
+        dirname27 = skill.skill_id;
+      const dest = path.resolve(skillsRoot, dirname27);
       if (dest !== skillsRoot && !dest.startsWith(skillsRoot + path.sep)) {
         log.warn("skill name escapes the skills dir; skipping", {
           component: "agent-tool-context",
@@ -152571,7 +152571,7 @@ var require_core = __commonJS({
       return match3 && match3.index === 0;
     }
     var BACKREF_RE = /\[(?:[^\\\]]|\\.)*\]|\(\??|\\([1-9][0-9]*)|\\./;
-    function join54(regexps, separator = "|") {
+    function join58(regexps, separator = "|") {
       let numCaptures = 0;
       return regexps.map((regex) => {
         numCaptures += 1;
@@ -152875,7 +152875,7 @@ var require_core = __commonJS({
             this.exec = () => null;
           }
           const terminators = this.regexes.map((el) => el[1]);
-          this.matcherRe = langRe(join54(terminators), true);
+          this.matcherRe = langRe(join58(terminators), true);
           this.lastIndex = 0;
         }
         /** @param {string} s */
@@ -197372,12 +197372,12 @@ function createDefaultTransport(entry, cwd, authProvider) {
     stderr: "pipe"
   });
 }
-async function withoutTemplates(list2, empty) {
+async function withoutTemplates(list2, empty2) {
   try {
     return await list2();
   } catch (error) {
     if (error instanceof McpError && error.code === JSON_RPC_ERROR_CODES.methodNotFound)
-      return empty;
+      return empty2;
     throw error;
   }
 }
@@ -201110,7 +201110,7 @@ import {
   readFileSync as readFileSync20,
   rmSync as rmSync10
 } from "node:fs";
-import { basename as basename14, dirname as dirname23, join as join38 } from "node:path";
+import { basename as basename14, dirname as dirname24, join as join40 } from "node:path";
 function normalizeApiKeyCredential(key) {
   if (!key.trim() || /[\s\p{Cc}\p{Cf}]/u.test(key)) {
     throw new Error("API key must be non-empty and contain no whitespace or control characters.");
@@ -201294,8 +201294,8 @@ function migrateReleasedCodexData(raw) {
 }
 function createDefaultBackend() {
   const agentDir = getAgentDir();
-  const canonical = join38(agentDir, ACCOUNTS_FILE);
-  const legacyCandidates = [join38(agentDir, LEGACY_CODEX_ACCOUNTS_FILE), join38(agentDir, OLDEST_CODEX_ACCOUNTS_FILE)];
+  const canonical = join40(agentDir, ACCOUNTS_FILE);
+  const legacyCandidates = [join40(agentDir, LEGACY_CODEX_ACCOUNTS_FILE), join40(agentDir, OLDEST_CODEX_ACCOUNTS_FILE)];
   pendingMigrationNotice = void 0;
   for (const legacy of legacyCandidates) {
     if (!pathEntryExists2(legacy) && !pathEntryExists2(canonical)) continue;
@@ -201327,7 +201327,7 @@ function migrateLegacyCodexAccountsFileSync(legacyPath, canonicalPath) {
   });
 }
 function cleanupStaleMigrationTemps(canonicalPath) {
-  const parent = dirname23(canonicalPath);
+  const parent = dirname24(canonicalPath);
   const prefix = `.${basename14(canonicalPath)}.`;
   let names2;
   try {
@@ -201338,7 +201338,7 @@ function cleanupStaleMigrationTemps(canonicalPath) {
   }
   for (const name of names2) {
     if (!name.startsWith(prefix) || !name.endsWith(".tmp")) continue;
-    const candidate = join38(parent, name);
+    const candidate = join40(parent, name);
     try {
       const info = lstatSync2(candidate);
       if (Date.now() - info.mtimeMs >= MIGRATION_TEMP_STALE_MS) rmSync10(candidate, { force: true });
@@ -201524,7 +201524,7 @@ __export(activity_exports, {
   resolveAccount: () => resolveAccount
 });
 import { appendFile, open as open5, rename as rename2, stat as stat6, unlink as unlink2 } from "node:fs/promises";
-import { join as join50 } from "node:path";
+import { join as join51 } from "node:path";
 function resolveAccount(providerId, lookup) {
   if (lookup.isPool(providerId)) return { provider: "anthropic", account: lookup.poolAccount(providerId) ?? lookup.accounts("anthropic").active };
   const native = NATIVE[providerId];
@@ -201591,27 +201591,31 @@ var init_activity = __esm({
     PREFIXES = { anthropic: "anthropic", codex: "openai-codex", xai: "xai", copilot: "github-copilot" };
     NATIVE = { anthropic: "anthropic", "openai-codex": "openai-codex", codex: "openai-codex", xai: "xai", "github-copilot": "github-copilot", copilot: "github-copilot" };
     MAX_BYTES = 8 * 1024 * 1024;
-    activityPath = (dir = getAgentDir()) => join50(dir, "pi-multi-account-activity.jsonl");
+    activityPath = (dir = getAgentDir()) => join51(dir, "pi-multi-account-activity.jsonl");
   }
 });
 
 // src/cli.ts
 init_dist11();
-import { readFileSync as readFileSync27 } from "node:fs";
+import { readFileSync as readFileSync29 } from "node:fs";
 import { parseArgs as parseArgs2 } from "node:util";
 
 // src/core/engine.ts
 init_dist3();
 init_all();
 import { createHash as createHash10 } from "node:crypto";
-import { join as join47 } from "node:path";
+import { statSync as statSync11 } from "node:fs";
+import { join as join48 } from "node:path";
 
 // src/account-store.ts
 init_dist11();
 import { constants as constants10 } from "node:fs";
-import { createHash as createHash6 } from "node:crypto";
+import { createHash as createHash7 } from "node:crypto";
 import { open as open4 } from "node:fs/promises";
-import { join as join39 } from "node:path";
+import { dirname as dirname25, join as join41 } from "node:path";
+
+// src/core/renames.ts
+import { join as join38 } from "node:path";
 
 // src/core/storage.ts
 init_storage();
@@ -201697,19 +201701,166 @@ function positive(value) {
 }
 var offline = () => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? "");
 
+// src/core/renames.ts
+var renamesPath = (dir) => join38(dir, "pi-multi-account-renames.json");
+var empty = () => ({ version: 1, renames: {} });
+function readRenames(dir) {
+  try {
+    const { renames } = readJson(renamesPath(dir), empty());
+    return record(renames) ? renames : {};
+  } catch {
+    return {};
+  }
+}
+async function updateRenames(dir, change) {
+  await updateJson(renamesPath(dir), empty(), async (file) => ({ value: { version: 1, renames: change(record(file.renames) ? file.renames : {}) }, result: void 0 }));
+}
+function currentName(dir, provider2, name, accounts) {
+  if (Object.hasOwn(accounts, name)) return name;
+  const now = readRenames(dir)[provider2]?.[name];
+  return now !== void 0 && Object.hasOwn(accounts, now) ? now : void 0;
+}
+async function forgetNames(dir, provider2, given, removed) {
+  const kept = (names3) => Object.entries(names3).filter(([old, now]) => !given.includes(old) && !removed.includes(now));
+  const names2 = readRenames(dir)[provider2] ?? {};
+  if (kept(names2).length === Object.keys(names2).length) return;
+  await updateRenames(dir, (renames) => ({ ...renames, [provider2]: Object.fromEntries(kept(renames[provider2] ?? {})) }));
+}
+
+// src/debug-log.ts
+init_dist11();
+import { appendFileSync as appendFileSync4, mkdirSync as mkdirSync16, renameSync as renameSync5, statSync as statSync9 } from "node:fs";
+import { createHash as createHash6, randomBytes as randomBytes2 } from "node:crypto";
+import { hostname } from "node:os";
+import { dirname as dirname23, join as join39 } from "node:path";
+var MAX_LOG_BYTES2 = 4 * 1024 * 1024;
+var RUNTIME_ID = randomBytes2(3).toString("hex");
+var cachedLevel;
+var cachedPath;
+var sinkBroken = false;
+function envLevel() {
+  const raw = (process.env.PI_MULTI_ACCOUNT_LOG ?? "").trim().toLowerCase();
+  if (raw === "0" || raw === "off" || raw === "false" || raw === "none") return "off";
+  if (raw === "debug" || raw === "trace" || raw === "2") return "debug";
+  return "info";
+}
+function logLevel() {
+  cachedLevel ??= envLevel();
+  return cachedLevel;
+}
+function logPath() {
+  cachedPath ??= process.env.PI_MULTI_ACCOUNT_LOG_FILE || join39(getAgentDir(), "pi-multi-account.log");
+  return cachedPath;
+}
+function fingerprint(secret) {
+  if (!secret) return void 0;
+  return createHash6("sha256").update(secret).digest("hex").slice(0, 8);
+}
+function credentialSummary(credential) {
+  if (!credential) return void 0;
+  const expires = credential.expires;
+  return {
+    access: fingerprint(credential.access),
+    refresh: fingerprint(credential.refresh),
+    ...typeof expires === "number" ? { expiresAt: new Date(expires).toISOString(), expiresInSec: Math.round((expires - Date.now()) / 1e3) } : {}
+  };
+}
+function rotateIfNeeded(path17) {
+  try {
+    if (statSync9(path17).size < MAX_LOG_BYTES2) return;
+    renameSync5(path17, `${path17}.1`);
+  } catch {
+  }
+}
+function write(level, event, fields) {
+  if (sinkBroken) return;
+  const configured = logLevel();
+  if (configured === "off") return;
+  if (level === "debug" && configured !== "debug") return;
+  const line = `${JSON.stringify({
+    ts: (/* @__PURE__ */ new Date()).toISOString(),
+    event,
+    host: hostname(),
+    pid: process.pid,
+    rt: RUNTIME_ID,
+    ...fields
+  })}
+`;
+  const path17 = logPath();
+  try {
+    rotateIfNeeded(path17);
+    appendFileSync4(path17, line, "utf8");
+  } catch {
+    try {
+      mkdirSync16(dirname23(path17), { recursive: true });
+      appendFileSync4(path17, line, "utf8");
+    } catch {
+      sinkBroken = true;
+    }
+  }
+}
+function logInfo(event, fields = {}) {
+  write("info", event, fields);
+}
+function logDebug(event, fields = {}) {
+  write("debug", event, fields);
+}
+function logError(event, fields = {}) {
+  write("info", event, { level: "error", ...fields });
+}
+
+// src/errors.ts
+var SANITIZED = /* @__PURE__ */ Symbol.for("pi-multi-account.sanitizedRefreshError");
+function errorMessage6(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+function isEndpointTrouble(detail) {
+  if (/invalid_grant|invalid_request|unauthorized_client|status=401/i.test(detail)) return false;
+  return /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EACCES|fetch failed|getaddrinfo|socket hang up|Connection error|network|UND_ERR_/i.test(
+    detail
+  ) || /status[= ]\(?(403|408|429|5\d\d)\)?/i.test(detail);
+}
+function conciseRefreshFailure(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  const payloadMatch = message.match(/body=(\{.*\})/s);
+  if (payloadMatch) {
+    try {
+      const payload = JSON.parse(payloadMatch[1]);
+      if (typeof payload.error === "string" && typeof payload.error_description === "string") {
+        return `${payload.error} (${payload.error_description})`;
+      }
+      if (typeof payload.error === "string") return payload.error;
+    } catch {
+    }
+  }
+  if (/invalid_grant/i.test(message) && /Refresh token not found or invalid/i.test(message)) {
+    return "invalid_grant (refresh token not found or invalid)";
+  }
+  return message.replace(/; stack=.*$/s, "").replace(/^Anthropic token refresh request failed\.\s*/i, "").replace(/^Token exchange request failed\.\s*/i, "").replace(/^OAuth refresh failed\.\s*/i, "").replace(/\burl=https?:\/\/[^;]+;?\s*/gi, "").replace(/\bdetails=/gi, "").replace(/\s+/g, " ").trim();
+}
+function sanitizeRefreshError(providerId, accountName, error) {
+  if (error instanceof Error && SANITIZED in error) return error;
+  const subject = accountName ? `${providerId} account "${accountName}"` : `${providerId} account`;
+  const detail = conciseRefreshFailure(error) || "refresh failed";
+  const guidance = /invalid_grant/i.test(detail) ? " Re-login this account in /accounts." : "";
+  const sanitized = new Error(`${subject} refresh failed: ${detail}.${guidance}`.replace(/\.\s*\./g, "."));
+  Object.defineProperty(sanitized, SANITIZED, { value: true });
+  return sanitized;
+}
+
 // src/account-store.ts
 init_account_store();
 init_oauth3();
 init_storage();
 var LocklessReadAccountStore = class extends AccountStore {
-  constructor(filePath = join39(getAgentDir(), ACCOUNTS_FILE), backend) {
+  constructor(filePath = join41(getAgentDir(), ACCOUNTS_FILE), backend) {
     super(backend ?? new FileAccountStorageBackend(filePath));
     this.filePath = filePath;
   }
   filePath;
   /** Serialize network rotations per account, not across the entire account file. */
   async withCredentialRefreshLock(provider2, account, task) {
-    const id = createHash6("sha256").update(`${provider2}\0${account}`).digest("hex").slice(0, 24);
+    const id = createHash7("sha256").update(`${provider2}\0${account}`).digest("hex").slice(0, 24);
     return new FileAccountStorageBackend(`${this.filePath}.refresh-${id}`).withLockAsync(async () => ({ result: await task() }));
   }
   read() {
@@ -201726,13 +201877,24 @@ var LocklessReadAccountStore = class extends AccountStore {
    */
   async updateAsync(mutator, signal) {
     const run2 = () => new FileAccountStorageBackend(this.filePath).withLockAsync(async (current) => {
-      const next = await mutator(this.parse(current));
+      const before = this.parse(current);
+      const next = await mutator(before);
+      await this.forgetNames(before, next);
       return { result: next, next: `${JSON.stringify(next, null, 2)}
 ` };
     }, signal);
     const pending = this.writeTail.then(run2, run2);
     this.writeTail = pending.catch(() => void 0);
     return pending;
+  }
+  /** A sign-in must not fail over this note, so a failure is only logged. */
+  async forgetNames(before, next) {
+    const names2 = (data, provider2) => Object.keys(data.providers[provider2]?.accounts ?? {});
+    for (const provider2 of /* @__PURE__ */ new Set([...Object.keys(before.providers), ...Object.keys(next.providers)])) {
+      const had = names2(before, provider2);
+      const has3 = names2(next, provider2);
+      await forgetNames(dirname25(this.filePath), provider2, has3.filter((name) => !had.includes(name)), had.filter((name) => !has3.includes(name))).catch((error) => logError("account.forget_names_failed", { provider: provider2, detail: errorMessage6(error) }));
+    }
   }
   /** One write at a time in this process, as pi-accounts' own queue does. */
   writeTail = Promise.resolve();
@@ -201791,47 +201953,6 @@ async function readIfExists(filePath) {
 
 // src/adapters.ts
 init_oauth3();
-
-// src/errors.ts
-var SANITIZED = /* @__PURE__ */ Symbol.for("pi-multi-account.sanitizedRefreshError");
-function errorMessage6(error) {
-  return error instanceof Error ? error.message : String(error);
-}
-function isEndpointTrouble(detail) {
-  if (/invalid_grant|invalid_request|unauthorized_client|status=401/i.test(detail)) return false;
-  return /ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EACCES|fetch failed|getaddrinfo|socket hang up|Connection error|network|UND_ERR_/i.test(
-    detail
-  ) || /status[= ]\(?(403|408|429|5\d\d)\)?/i.test(detail);
-}
-function conciseRefreshFailure(error) {
-  const message = error instanceof Error ? error.message : String(error);
-  const payloadMatch = message.match(/body=(\{.*\})/s);
-  if (payloadMatch) {
-    try {
-      const payload = JSON.parse(payloadMatch[1]);
-      if (typeof payload.error === "string" && typeof payload.error_description === "string") {
-        return `${payload.error} (${payload.error_description})`;
-      }
-      if (typeof payload.error === "string") return payload.error;
-    } catch {
-    }
-  }
-  if (/invalid_grant/i.test(message) && /Refresh token not found or invalid/i.test(message)) {
-    return "invalid_grant (refresh token not found or invalid)";
-  }
-  return message.replace(/; stack=.*$/s, "").replace(/^Anthropic token refresh request failed\.\s*/i, "").replace(/^Token exchange request failed\.\s*/i, "").replace(/^OAuth refresh failed\.\s*/i, "").replace(/\burl=https?:\/\/[^;]+;?\s*/gi, "").replace(/\bdetails=/gi, "").replace(/\s+/g, " ").trim();
-}
-function sanitizeRefreshError(providerId, accountName, error) {
-  if (error instanceof Error && SANITIZED in error) return error;
-  const subject = accountName ? `${providerId} account "${accountName}"` : `${providerId} account`;
-  const detail = conciseRefreshFailure(error) || "refresh failed";
-  const guidance = /invalid_grant/i.test(detail) ? " Re-login this account in /accounts." : "";
-  const sanitized = new Error(`${subject} refresh failed: ${detail}.${guidance}`.replace(/\.\s*\./g, "."));
-  Object.defineProperty(sanitized, SANITIZED, { value: true });
-  return sanitized;
-}
-
-// src/adapters.ts
 var patched;
 function patchedProviders() {
   patched ??= createBuiltinProviderAdapters().map((provider2) => ({
@@ -202042,9 +202163,9 @@ function probeCliVersion(command) {
 
 // src/core/catalog.ts
 init_dist3();
-import { createHash as createHash7 } from "node:crypto";
-import { join as join40 } from "node:path";
-import { statSync as statSync9 } from "node:fs";
+import { createHash as createHash8 } from "node:crypto";
+import { join as join42 } from "node:path";
+import { statSync as statSync10 } from "node:fs";
 init_storage();
 var CODEX_FLOOR = "0.170.0";
 var GROK_FLOOR = "1.0.13";
@@ -202072,7 +202193,7 @@ var COPILOT_HEADERS = {
   "Copilot-Integration-Id": "vscode-chat"
 };
 var copilotHeaders = (base) => base.find((m3) => m3.headers?.["Editor-Version"])?.headers ?? COPILOT_HEADERS;
-var catalogKey = (provider2, identity) => `${provider2}:${createHash7("sha256").update(identity).digest("hex").slice(0, 24)}`;
+var catalogKey = (provider2, identity) => `${provider2}:${createHash8("sha256").update(identity).digest("hex").slice(0, 24)}`;
 async function fetchJson(url, init, request2 = fetch, limit3 = 16 << 20) {
   return JSON.parse(await fetchText(url, init, request2, limit3));
 }
@@ -202103,7 +202224,7 @@ async function fetchText(url, init, request2, limit3) {
 var ModelCatalog = class {
   constructor(agentDir, request2 = fetch) {
     this.request = request2;
-    this.path = join40(agentDir, "pi-multi-account-catalog.json");
+    this.path = join42(agentDir, "pi-multi-account-catalog.json");
     this.file = this.read();
     for (const [id, entry] of Object.entries(this.file.published ?? {}))
       if (entry && isCliVersion(entry.version)) published.set(id, highestVersion(entry.version, published.get(id)));
@@ -202123,7 +202244,7 @@ var ModelCatalog = class {
   }
   get(key) {
     try {
-      const s2 = statSync9(this.path);
+      const s2 = statSync10(this.path);
       const stamp = `${s2.ino}:${s2.mtimeMs}:${s2.size}`;
       if (stamp !== this.stamp) {
         this.file = this.read();
@@ -202350,88 +202471,6 @@ function parseModels(provider2, body, base, metadata = {}) {
     seen.add(id);
   }
   return out;
-}
-
-// src/debug-log.ts
-init_dist11();
-import { appendFileSync as appendFileSync4, mkdirSync as mkdirSync16, renameSync as renameSync5, statSync as statSync10 } from "node:fs";
-import { createHash as createHash8, randomBytes as randomBytes2 } from "node:crypto";
-import { hostname } from "node:os";
-import { dirname as dirname24, join as join41 } from "node:path";
-var MAX_LOG_BYTES2 = 4 * 1024 * 1024;
-var RUNTIME_ID = randomBytes2(3).toString("hex");
-var cachedLevel;
-var cachedPath;
-var sinkBroken = false;
-function envLevel() {
-  const raw = (process.env.PI_MULTI_ACCOUNT_LOG ?? "").trim().toLowerCase();
-  if (raw === "0" || raw === "off" || raw === "false" || raw === "none") return "off";
-  if (raw === "debug" || raw === "trace" || raw === "2") return "debug";
-  return "info";
-}
-function logLevel() {
-  cachedLevel ??= envLevel();
-  return cachedLevel;
-}
-function logPath() {
-  cachedPath ??= process.env.PI_MULTI_ACCOUNT_LOG_FILE || join41(getAgentDir(), "pi-multi-account.log");
-  return cachedPath;
-}
-function fingerprint(secret) {
-  if (!secret) return void 0;
-  return createHash8("sha256").update(secret).digest("hex").slice(0, 8);
-}
-function credentialSummary(credential) {
-  if (!credential) return void 0;
-  const expires = credential.expires;
-  return {
-    access: fingerprint(credential.access),
-    refresh: fingerprint(credential.refresh),
-    ...typeof expires === "number" ? { expiresAt: new Date(expires).toISOString(), expiresInSec: Math.round((expires - Date.now()) / 1e3) } : {}
-  };
-}
-function rotateIfNeeded(path17) {
-  try {
-    if (statSync10(path17).size < MAX_LOG_BYTES2) return;
-    renameSync5(path17, `${path17}.1`);
-  } catch {
-  }
-}
-function write(level, event, fields) {
-  if (sinkBroken) return;
-  const configured = logLevel();
-  if (configured === "off") return;
-  if (level === "debug" && configured !== "debug") return;
-  const line = `${JSON.stringify({
-    ts: (/* @__PURE__ */ new Date()).toISOString(),
-    event,
-    host: hostname(),
-    pid: process.pid,
-    rt: RUNTIME_ID,
-    ...fields
-  })}
-`;
-  const path17 = logPath();
-  try {
-    rotateIfNeeded(path17);
-    appendFileSync4(path17, line, "utf8");
-  } catch {
-    try {
-      mkdirSync16(dirname24(path17), { recursive: true });
-      appendFileSync4(path17, line, "utf8");
-    } catch {
-      sinkBroken = true;
-    }
-  }
-}
-function logInfo(event, fields = {}) {
-  write("info", event, fields);
-}
-function logDebug(event, fields = {}) {
-  write("debug", event, fields);
-}
-function logError(event, fields = {}) {
-  write("info", event, { level: "error", ...fields });
 }
 
 // src/billing.ts
@@ -202726,7 +202765,7 @@ function withModelLimits(model2, metadata) {
 // src/refresh.ts
 init_dist11();
 import { readFileSync as readFileSync21, writeFileSync as writeFileSync14 } from "node:fs";
-import { join as join42 } from "node:path";
+import { join as join43 } from "node:path";
 
 // src/core/credentials.ts
 init_account_store();
@@ -202739,6 +202778,11 @@ function wireCredential(credential) {
 }
 function normalizeApiKeyInput(input) {
   return normalizeApiKeyCredential(input.trim().replace(/^["']|["']$/g, "").trim());
+}
+function withoutAccount(provider2, state3, name) {
+  const accounts = defineOwnMap(state3.accounts);
+  delete accounts[name];
+  return { accounts, active: state3.active !== name ? state3.active : provider2 === "anthropic" ? Object.keys(accounts)[0] : void 0 };
 }
 
 // src/store-watch.ts
@@ -202753,7 +202797,8 @@ function snapshotProviderState(state3) {
 }
 function diffSnapshots(previous, next) {
   const changes = [];
-  if (previous.active !== next.active) {
+  const renamed = previous.active !== void 0 && next.active !== void 0 && !(previous.active in next.access) && previous.access[previous.active] !== void 0 && previous.access[previous.active] === next.access[next.active];
+  if (previous.active !== next.active && !renamed) {
     changes.push({
       kind: "active_account",
       ...previous.active === void 0 ? {} : { from: previous.active },
@@ -202862,7 +202907,7 @@ function markRunStarted() {
 function markRunFinished() {
   inFlightRunCount = Math.max(0, inFlightRunCount - 1);
 }
-var suspectCredentials = /* @__PURE__ */ new Set();
+var suspectCredentials = globalThis[/* @__PURE__ */ Symbol.for("pi-multi-account.suspect-credentials.v1")] ??= /* @__PURE__ */ new Set();
 function suspectKey(providerId, accountName) {
   return `${providerId}:${accountName}`;
 }
@@ -202876,7 +202921,7 @@ function isCredentialSuspect(providerId, accountName) {
 }
 var refreshFailures = /* @__PURE__ */ new Map();
 var persistedRefreshFailures;
-var refreshFailuresPath = () => join42(getAgentDir(), "pi-multi-account-refresh-failures.json");
+var refreshFailuresPath = () => join43(getAgentDir(), "pi-multi-account-refresh-failures.json");
 function persistedFailures(now) {
   if (persistedRefreshFailures !== void 0) return persistedRefreshFailures;
   const loaded = /* @__PURE__ */ new Map();
@@ -203008,6 +203053,7 @@ async function refreshAccountCredentialOnce(store, provider2, accountName, crede
   try {
     refreshed = await provider2.oauth.refresh(current, AbortSignal.timeout(3e4));
     clearRefreshFailure(provider2.id, accountName);
+    suspectCredentials.delete(suspectKey(provider2.id, accountName));
     storeObserver(provider2.id).expectSelfChange(`refresh ${accountName}`);
     logInfo("refresh.succeeded", {
       provider: provider2.id,
@@ -203037,7 +203083,8 @@ async function refreshAccountCredentialOnce(store, provider2, accountName, crede
   try {
     await store.updateProviderAsync(provider2.id, async (state3) => {
       const latest = state3.accounts[accountName];
-      if (latest && (latest.type === "api_key" || latest.access !== current.access)) {
+      if (latest === void 0) return state3;
+      if (latest.type === "api_key" || latest.access !== current.access) {
         refreshed = wireCredential(latest);
         return state3;
       }
@@ -203053,17 +203100,22 @@ async function refreshAccountCredentialOnce(store, provider2, accountName, crede
   return refreshed;
 }
 
+// src/core/account-ids.ts
+var ACTIVE = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
+var activeProviderId = (provider2) => ACTIVE[provider2] ?? provider2;
+var accountProviderId = (provider2, account) => `${activeProviderId(provider2)}-${account}`;
+
 // src/codex-catalog.ts
 init_dist11();
 import { randomUUID as randomUUID9 } from "node:crypto";
 import { readFileSync as readFileSync23 } from "node:fs";
 import { mkdir as mkdir3, rename, rm as rm2, writeFile as writeFile4 } from "node:fs/promises";
-import { dirname as dirname25, join as join44 } from "node:path";
+import { dirname as dirname26, join as join45 } from "node:path";
 
 // src/codex-shared.ts
 init_dist11();
 import { readFileSync as readFileSync22 } from "node:fs";
-import { join as join43 } from "node:path";
+import { join as join44 } from "node:path";
 var REFRESH_SKEW_MS3 = 5 * 60 * 1e3;
 
 // src/codex-catalog.ts
@@ -203074,7 +203126,7 @@ function applyContextWindows(models, windows) {
   return models.map((model2) => ({ ...model2, contextWindow: windows.get(model2.id) ?? model2.contextWindow }));
 }
 function catalogCacheFile() {
-  return join44(getAgentDir(), "pi-multi-account-codex-catalog.json");
+  return join45(getAgentDir(), "pi-multi-account-codex-catalog.json");
 }
 function readCachedCatalogs(file = catalogCacheFile()) {
   const catalogs = /* @__PURE__ */ new Map();
@@ -203095,9 +203147,9 @@ function readCachedCatalogs(file = catalogCacheFile()) {
 init_dist11();
 
 // src/core/chains-file.ts
-import { join as join45 } from "node:path";
+import { join as join46 } from "node:path";
 function chainsPathFrom(dir) {
-  return process.env.PI_MULTI_ACCOUNT_CHAINS_FILE || join45(dir, "pi-multi-account-chains.json");
+  return process.env.PI_MULTI_ACCOUNT_CHAINS_FILE || join46(dir, "pi-multi-account-chains.json");
 }
 function readChainsAt(path17) {
   const file = readJson(path17, { version: 1, chains: [] });
@@ -203112,14 +203164,14 @@ var readChains = () => readChainsAt(chainsPath());
 // src/core/provider-defs.ts
 init_compat();
 import { readFileSync as readFileSync24 } from "node:fs";
-import { join as join46 } from "node:path";
+import { join as join47 } from "node:path";
 var PROVIDER_APIS = ["anthropic-messages", "openai-completions", "openai-responses"];
 var TRANSPORTS = {
   "anthropic-messages": streamSimple10,
   "openai-responses": streamSimple10,
   "openai-completions": streamSimple10
 };
-var providerDefsPath = (agentDir) => join46(agentDir, "pi-multi-account-providers.json");
+var providerDefsPath = (agentDir) => join47(agentDir, "pi-multi-account-providers.json");
 var ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 var BUILTIN_PROVIDER_IDS = ["anthropic", "openai-codex", "xai", "github-copilot"];
 var BUILTIN_ALIAS = /^(anthropic|codex|xai|copilot)-/;
@@ -203293,17 +203345,17 @@ function definitionToProvider(definition) {
 }
 
 // src/core/engine.ts
-var ACTIVE = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
-var accountProviderId = (provider2, account) => `${ACTIVE[provider2] ?? provider2}-${account}`;
+var WRAPPED = ["anthropic", "openai-codex", "xai", "github-copilot"];
+var imported = globalThis[/* @__PURE__ */ Symbol.for("pi-multi-account.imported-providers.v1")] ??= /* @__PURE__ */ new Map();
 var PmaEngine = class {
   constructor(agentDir, options = {}) {
     this.agentDir = agentDir;
-    this.store = options.store ?? new LocklessReadAccountStore(join47(agentDir, "pi-accounts.json"));
+    this.store = options.store ?? new LocklessReadAccountStore(join48(agentDir, "pi-accounts.json"));
     this.catalog = new ModelCatalog(agentDir, options.fetch);
-    this.models = createModels({ credentials: nativeCredentials(join47(agentDir, "auth.json")) });
+    this.models = createModels({ credentials: nativeCredentials(join48(agentDir, "auth.json")) });
     this.baseline = new Map((options.providers ?? builtinProviders()).map((p) => [p.id, p]));
     this.definitions = readProviderDefs(agentDir).providers;
-    for (const chain of this.readChains()) this.chains.set(chain.name, chain);
+    this.reloadChains();
     for (const p of this.baseline.values()) {
       const wrapped = {
         ...p,
@@ -203341,16 +203393,15 @@ var PmaEngine = class {
    * it now describes differently. A malformed file throws, so a half-written edit never leaves half
    * a provider list registered.
    */
-  /** A malformed chains file must not take the provider list down with it. */
-  readChains() {
+  /** A malformed file keeps the last chains, and never takes the provider list down with it. */
+  reloadChains() {
     try {
-      return readChains();
+      this.chains = new Map(readChains().map((chain) => [chain.name, chain]));
     } catch {
-      return [];
     }
   }
   reloadDefinitions() {
-    this.chains = new Map(this.readChains().map((chain) => [chain.name, chain]));
+    this.reloadChains();
     const next = readProviderDefs(this.agentDir).providers;
     const ids = new Set(next.map((definition) => definition.id));
     for (const [id, cached] of this.definitionProviders) {
@@ -203369,6 +203420,7 @@ var PmaEngine = class {
    */
   syncDefinitions() {
     for (const definition of this.definitions) {
+      imported.set(this.importKey(definition.id), "defined");
       if (this.owned.has(definition.id)) continue;
       const identity = JSON.stringify(definition);
       let cached = this.definitionProviders.get(definition.id);
@@ -203387,8 +203439,8 @@ var PmaEngine = class {
     return [...this.definitionProviders.values()].map((cached) => cached.provider).filter((provider2) => !this.owned.has(provider2.id));
   }
   nativeSnapshot(id) {
-    if (!["anthropic", "openai-codex", "xai", "github-copilot"].includes(id)) return void 0;
-    const stored = readJson(join47(this.agentDir, "auth.json"), {})[id];
+    if (!WRAPPED.includes(id)) return void 0;
+    const stored = readJson(join48(this.agentDir, "auth.json"), {})[id];
     const env2 = { anthropic: "ANTHROPIC_API_KEY", xai: "XAI_API_KEY", "github-copilot": "COPILOT_GITHUB_TOKEN" }[id];
     const token = stored?.access ?? stored?.key ?? (env2 ? process.env[env2] : void 0);
     if (!token) return void 0;
@@ -203400,12 +203452,37 @@ var PmaEngine = class {
   canonicalProvider(id) {
     return this.aliases.get(id)?.provider ?? id;
   }
+  /** Every account id seen while this engine lives, gone ones included. */
+  pins = /* @__PURE__ */ new Map();
+  /**
+   * The account a session on this provider id was pinned to. Only an id known to have been an account's
+   * counts: `anthropic-proxy` may as well be a provider of the user's own.
+   */
+  pinnedAccount(id) {
+    return this.pins.get(id);
+  }
+  /** The vendor an account answers for, by its alias or as the active one: replies are recorded under it. */
+  vendorOf(id) {
+    return (this.aliases.get(id) ?? this.pins.get(id))?.provider;
+  }
+  /** Whether a provider id is one this package answers under: a chain, the routes, or a provider's active account. */
+  answersAs(id) {
+    return id === "pma" || this.chains.has(id) || this.aliases.has(id) && !this.pins.has(id);
+  }
+  importKey(id) {
+    return `${this.agentDir}\0${id}`;
+  }
+  importedAs(id) {
+    return imported.get(this.importKey(id));
+  }
   importProvider(provider2) {
-    if (provider2.id !== "pma" && !this.owned.has(provider2.id)) this.models.setProvider(provider2);
+    if (provider2.id === "pma" || this.owned.has(provider2.id) || this.importedAs(provider2.id) === "defined") return;
+    this.models.setProvider(provider2);
+    if (!WRAPPED.includes(provider2.id)) imported.set(this.importKey(provider2.id), provider2);
   }
   get dynamicProviders() {
     return [...this.nativeProviders.values()].filter(
-      (p) => ["anthropic", "openai-codex", "xai", "github-copilot"].includes(p.id) && !this.owned.has(p.id)
+      (p) => WRAPPED.includes(p.id) && !this.owned.has(p.id)
     );
   }
   get accountProviders() {
@@ -203419,7 +203496,28 @@ var PmaEngine = class {
     }
   }
   async syncAccounts() {
-    const all = await this.store.readAsync();
+    this.adopt(await this.store.readAsync());
+  }
+  caughtUp = "";
+  /**
+   * Adopt what the files say now, when they changed since the last look. For whoever answers pi from an
+   * engine nobody keeps in step: PI WEB holds the chains and routes of the copy it loaded at startup.
+   */
+  catchUp() {
+    const inDir = ["pi-accounts.json", "pi-multi-account-renames.json", "pi-multi-account-providers.json"].map((name) => join48(this.agentDir, name));
+    const stamp = [...inDir, chainsPathFrom(this.agentDir)].map((path17) => {
+      const stat7 = statSync11(path17, { throwIfNoEntry: false });
+      return stat7 && `${stat7.ino}:${stat7.mtimeMs}:${stat7.size}`;
+    }).join("|");
+    if (stamp === this.caughtUp) return;
+    try {
+      this.adopt(this.store.read());
+      this.reloadDefinitions();
+      this.caughtUp = stamp;
+    } catch {
+    }
+  }
+  adopt(all) {
     const wanted = /* @__PURE__ */ new Set();
     for (const [canonical, state3] of Object.entries(all.providers)) {
       const base = this.baseline.get(canonical);
@@ -203432,11 +203530,19 @@ var PmaEngine = class {
       }
       const active = state3.active ? state3.accounts[state3.active] : void 0;
       if (state3.active && active && (active.type === "oauth" || isApiKeyCredential(active))) {
-        const id = ACTIVE[canonical] ?? canonical;
+        const id = activeProviderId(canonical);
         wanted.add(id);
         this.install(id, canonical);
       }
     }
+    for (const [canonical, names2] of Object.entries(readRenames(this.agentDir)))
+      for (const old of Object.keys(names2)) {
+        const accounts = all.providers[canonical]?.accounts ?? {};
+        if (Object.hasOwn(accounts, old) || currentName(this.agentDir, canonical, old, accounts) === void 0 || !this.baseline.has(canonical)) continue;
+        const id = accountProviderId(canonical, old);
+        wanted.add(id);
+        this.install(id, canonical, old);
+      }
     for (const id of this.owned)
       if (!wanted.has(id)) {
         this.models.deleteProvider(id);
@@ -203450,6 +203556,7 @@ var PmaEngine = class {
   install(id, canonical, pinned) {
     const base = this.baseline.get(canonical);
     this.aliases.set(id, { provider: canonical, account: pinned });
+    if (pinned !== void 0) this.pins.set(id, { provider: canonical, account: pinned });
     const provider2 = {
       id,
       name: id,
@@ -203515,7 +203622,7 @@ var PmaEngine = class {
   }
   async account(provider2, pinned) {
     const state3 = await this.store.readProviderAsync(provider2);
-    const name = pinned ?? state3.active;
+    const name = pinned === void 0 ? state3.active : currentName(this.agentDir, provider2, pinned, state3.accounts);
     const credential = name ? state3.accounts[name] : void 0;
     return name && credential ? { name, credential } : void 0;
   }
@@ -203560,7 +203667,7 @@ var PmaEngine = class {
     const base = this.baseModels(provider2);
     if (provider2 === "openai-codex") {
       const accountId = chatgptAccountId(stored.access);
-      const legacy = accountId ? readCachedCatalogs(join47(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : void 0;
+      const legacy = accountId ? readCachedCatalogs(join48(this.agentDir, "pi-multi-account-codex-catalog.json")).get(accountId) : void 0;
       if (legacy) return applyContextWindows(base, legacy.windows).map(withModelLimits);
     }
     return base;
@@ -203591,7 +203698,7 @@ var PmaEngine = class {
         }
       })
     );
-    const native = readJson(join47(this.agentDir, "auth.json"), {});
+    const native = readJson(join48(this.agentDir, "auth.json"), {});
     await Promise.all(
       this.dynamicProviders.map(async (p) => {
         if (options.refreshTokens === false && native[p.id]?.type === "oauth" && native[p.id].expires <= Date.now() + REFRESH_SKEW_MS2)
@@ -203620,6 +203727,8 @@ var PmaEngine = class {
       const name = this.store.read().providers[active.provider]?.active;
       if (name) id = accountProviderId(active.provider, name);
     }
+    const other = this.owned.has(id) ? void 0 : this.importedAs(id);
+    if (other !== void 0 && other !== "defined") this.models.setProvider(other);
     const found = this.models.getModel(id, target.model);
     if (!found) throw new Error(`Unknown model: ${id}/${target.model}; refresh the catalog`);
     const model2 = target.api === void 0 || target.api === found.api ? found : { ...found, api: target.api };
@@ -203680,7 +203789,18 @@ function isDefaultPiLoginName(value) {
 
 // src/core/routes.ts
 init_dist3();
-import { join as join48 } from "node:path";
+import { join as join49 } from "node:path";
+
+// src/core/spent.ts
+var OUT_OF_CREDIT = /credit balance is too low|insufficient[_ ]quota|exceeded your current quota|quota exceeded/iu;
+var OUT_OF_QUOTA = /usage limit|(?<!rate )limit reached|out of quota|extra usage|weekly limit|\bresets? (?:in|at)/iu;
+var SPENT_WORDS = { "out-of-credit": "is out of credit", "out-of-quota": "hit its account limit" };
+function spentAccount(message) {
+  if (OUT_OF_CREDIT.test(message)) return "out-of-credit";
+  return OUT_OF_QUOTA.test(message) ? "out-of-quota" : void 0;
+}
+
+// src/core/routes.ts
 var REASONING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 var findRoute = (routes, name) => routes.find((r2) => r2.id === name) ?? routes.find((r2) => r2.aliases?.includes(name));
 var RETRY_BASE_MS2 = () => {
@@ -203700,7 +203820,7 @@ var sleep8 = (ms, signal) => new Promise((resolve14, reject) => {
   };
   signal?.addEventListener("abort", abort, { once: true });
 });
-var routesPath = (dir) => join48(dir, "pi-multi-account-routes.json");
+var routesPath = (dir) => join49(dir, "pi-multi-account-routes.json");
 function parseTarget(reference) {
   const slash = reference.indexOf("/");
   if (slash < 1) throw new Error("Use provider[@account]/model for each target");
@@ -203745,8 +203865,10 @@ async function saveRoute(dir, route) {
     return { value: file, result: void 0 };
   });
 }
+var describeTarget = (t2) => t2.account === void 0 ? t2.provider : accountProviderId(t2.provider, t2.account);
 var targetId = (t2) => `${t2.provider}/${t2.account ?? ""}/${t2.model}${t2.api === void 0 ? "" : `:${t2.api}`}`;
-var retryable = (status) => status === void 0 || status === 200 || [401, 403, 404, 408, 429].includes(status) || status >= 500;
+var passing = (status) => status === void 0 || status === 200 || [401, 403, 404, 408, 429].includes(status) || status >= 500;
+var retryable = (status, message = "") => passing(status) || status === 402 || spentAccount(message) !== void 0;
 function errorMessage7(model2, message, aborted = false) {
   return {
     role: "assistant",
@@ -203768,10 +203890,12 @@ function errorMessage7(model2, message, aborted = false) {
   };
 }
 var RouteRouter = class {
-  constructor(engine) {
+  constructor(engine, onSpent) {
     this.engine = engine;
+    this.onSpent = onSpent;
   }
   engine;
+  onSpent;
   cursors = /* @__PURE__ */ new Map();
   used = /* @__PURE__ */ new Map();
   sticky = /* @__PURE__ */ new Map();
@@ -203827,12 +203951,13 @@ var RouteRouter = class {
   stream(route, context, options = {}) {
     const routeName = route?.id ?? "removed-route";
     const output = createAssistantMessageEventStream();
+    let last;
     void (async () => {
-      let last;
       try {
         if (!route) throw new Error("The route was removed");
+        this.engine.catchUp();
         const candidates = await this.candidates(route, options.sessionId);
-        for (const target of candidates) {
+        for (const [index3, target] of candidates.entries()) {
           options.signal?.throwIfAborted();
           let resolved;
           try {
@@ -203847,6 +203972,9 @@ var RouteRouter = class {
             try {
               const stream12 = this.engine.stream(resolved, structuredClone(context), {
                 ...options,
+                // Pi hands over the key it resolved for the route's own provider, a placeholder. An explicit key
+                // wins over the account's, so passing it on sent "local-route" to the vendor.
+                apiKey: void 0,
                 maxRetries: 0,
                 onResponse: async (r2, m3) => {
                   status = r2.status;
@@ -203856,7 +203984,7 @@ var RouteRouter = class {
               for await (const event of stream12) {
                 if (event.type === "error") {
                   last = event.error;
-                  if (committed || !retryable(status) || options.signal?.aborted) {
+                  if (committed || !retryable(status, event.error.errorMessage) || options.signal?.aborted) {
                     output.push(event);
                     output.end();
                     return;
@@ -203890,13 +204018,19 @@ var RouteRouter = class {
             if (status !== 429 || attempt >= (route.retry429 ?? 0)) break;
             await sleep8(retry429Delay(attempt + 1), options.signal);
           }
+          const spent = spentAccount(last?.errorMessage ?? "");
+          const next = candidates[index3 + 1];
+          if (spent !== void 0 && next !== void 0)
+            this.onSpent?.(`${describeTarget(target)} ${SPENT_WORDS[spent]}; trying ${describeTarget(next)} next.`, options.sessionId);
         }
         throw new Error(last?.errorMessage ?? `Route ${route.id} exhausted its targets`);
       } catch {
         const model2 = { id: routeName, provider: "pma", api: "pma-route" };
         const error = errorMessage7(
           model2,
-          `Route ${routeName} could not complete a request; check account availability and the route targets`,
+          `Route ${routeName} could not complete a request; check account availability and the route targets${last?.errorMessage ? `
+
+${last.errorMessage}` : ""}`,
           options.signal?.aborted
         );
         output.push({ type: "error", reason: options.signal?.aborted ? "aborted" : "error", error });
@@ -203905,12 +204039,22 @@ var RouteRouter = class {
     })();
     return output;
   }
-  provider(routes) {
+  known = [];
+  /** The routes as their file has them now; an invalid file keeps the last good ones. Pi may hold the provider below for as long as it runs. */
+  routes() {
+    this.engine.catchUp();
+    try {
+      this.known = readRoutes(this.engine.agentDir).routes;
+    } catch {
+    }
+    return this.known;
+  }
+  provider() {
     return {
       id: "pma",
       name: "Multi-account routes",
       auth: { apiKey: { name: "Local routes", resolve: async () => ({ auth: { apiKey: "local-route" } }) } },
-      getModels: () => routes.map((route) => {
+      getModels: () => this.routes().map((route) => {
         const models = route.targets.flatMap((t2) => {
           const names2 = t2.account === "*" ? Object.keys(this.engine.store.read().providers[t2.provider]?.accounts ?? {}) : [t2.account];
           return names2.flatMap((account) => {
@@ -203934,8 +204078,8 @@ var RouteRouter = class {
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
         };
       }),
-      stream: (model2, context, options) => this.stream(routes.find((r2) => r2.id === model2.id), context, options),
-      streamSimple: (model2, context, options) => this.stream(routes.find((r2) => r2.id === model2.id), context, options)
+      stream: (model2, context, options) => this.stream(this.routes().find((r2) => r2.id === model2.id), context, options),
+      streamSimple: (model2, context, options) => this.stream(this.routes().find((r2) => r2.id === model2.id), context, options)
     };
   }
 };
@@ -203943,20 +204087,21 @@ var RouteRouter = class {
 // src/pools-store.ts
 init_dist11();
 init_storage();
-import { readFileSync as readFileSync26, rmSync as rmSync11 } from "node:fs";
-import { join as join52 } from "node:path";
+import { readFileSync as readFileSync28, rmSync as rmSync11 } from "node:fs";
+import { join as join56 } from "node:path";
 
 // src/aliases.ts
 init_dist11();
 
 // src/pi-adapter.ts
 init_dist11();
-import { readFileSync as readFileSync25, watch as watch2, statSync as statSync11 } from "node:fs";
+import { readFileSync as readFileSync27, watch as watch2, statSync as statSync12 } from "node:fs";
+import { join as join55 } from "node:path";
 
 // src/gateway/access.ts
 import { createHash as createHash11, randomBytes as randomBytes3, timingSafeEqual } from "node:crypto";
 import { appendFileSync as appendFileSync5, mkdirSync as mkdirSync17, openSync as openSync4, closeSync as closeSync4, fstatSync as fstatSync4, fchmodSync as fchmodSync3, readSync, constants as constants11 } from "node:fs";
-import { join as join49 } from "node:path";
+import { join as join50 } from "node:path";
 var GatewayError = class extends Error {
   constructor(status, message, code = "gateway_error") {
     super(message);
@@ -203966,7 +204111,7 @@ var GatewayError = class extends Error {
   status;
   code;
 };
-var keysPath = (dir) => join49(dir, "pi-multi-account-gateway.json");
+var keysPath = (dir) => join50(dir, "pi-multi-account-gateway.json");
 function validateKeys(raw) {
   if (!record(raw) || raw.version !== 1 || !Array.isArray(raw.keys)) throw new Error("Invalid gateway keys file");
   const ids = /* @__PURE__ */ new Set();
@@ -204026,7 +204171,7 @@ var GatewayUsage = class {
   path;
   constructor(dir) {
     mkdirSync17(dir, { recursive: true, mode: 448 });
-    this.path = join49(dir, "pi-multi-account-usage.jsonl");
+    this.path = join50(dir, "pi-multi-account-usage.jsonl");
     this.fd = openSync4(this.path, constants11.O_RDWR | constants11.O_APPEND | constants11.O_CREAT | (constants11.O_NOFOLLOW ?? 0), 384);
     try {
       if (!fstatSync4(this.fd).isFile()) throw new Error("Usage ledger must be a regular file");
@@ -204047,10 +204192,8 @@ var GatewayUsage = class {
     }
     const { createReadStream: createReadStream3 } = await import("node:fs");
     const { createInterface: createInterface6 } = await import("node:readline");
-    const reader = createInterface6({
-      input: createReadStream3(this.path, { fd: this.fd, autoClose: false, start: 0 }),
-      crlfDelay: Infinity
-    });
+    const input = createReadStream3(this.path, { fd: this.fd, autoClose: false, start: 0 });
+    const reader = createInterface6({ input, crlfDelay: Infinity });
     try {
       for await (const line of reader) {
         let r2;
@@ -204066,6 +204209,7 @@ var GatewayUsage = class {
       }
     } finally {
       reader.close();
+      input.on("error", () => void 0);
     }
   }
   state(id) {
@@ -204138,7 +204282,7 @@ import { createServer as createServer2 } from "node:http";
 import { hostname as hostname2 } from "node:os";
 import { isIP as isIP2 } from "node:net";
 import { randomUUID as randomUUID11, createHash as createHash12 } from "node:crypto";
-import { join as join51 } from "node:path";
+import { join as join52 } from "node:path";
 
 // src/core/usage.ts
 var ANTHROPIC_WINDOW = /^[a-z0-9_]+$/;
@@ -205226,7 +205370,7 @@ function alive(pid) {
   }
 }
 async function claim(dir) {
-  const path17 = join51(dir, "pi-multi-account-gateway-owner.json");
+  const path17 = join52(dir, "pi-multi-account-gateway-owner.json");
   const mine = { pid: process.pid, host: hostname2(), nonce: randomUUID11() };
   await updateJson(path17, null, async (owner) => {
     if (owner !== null && (!record(owner) || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || owner.host !== mine.host || alive(owner.pid)))
@@ -205568,7 +205712,7 @@ async function startGateway(engine, options = {}, router = new RouteRouter(engin
           }
           lastFailure = error instanceof UpstreamFailure ? error : new UpstreamFailure(void 0);
           if (error instanceof GatewayError && !(error instanceof UpstreamFailure)) throw error;
-          if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus)) throw error;
+          if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus, error.message)) throw error;
           if (error instanceof UpstreamFailure && error.upstreamStatus === 429) {
             const window2 = error.retryAfter ?? 0;
             if (window2 > 60) {
@@ -205583,7 +205727,7 @@ async function startGateway(engine, options = {}, router = new RouteRouter(engin
           }
           next();
           if (index3 < targets.length) continue;
-          const capped = lastFailure instanceof UpstreamFailure && (lastFailure.upstreamStatus === 429 || retryable(lastFailure.upstreamStatus));
+          const capped = lastFailure instanceof UpstreamFailure && (lastFailure.upstreamStatus === 429 || passing(lastFailure.upstreamStatus));
           if (!capped || routeRestartSeconds() <= 0) break;
           const wait = [2e3, 5e3, 1e4, 3e4, 6e4][Math.min(round++, 4)];
           if (waited + wait > routeRestartSeconds() * 1e3) break;
@@ -205682,11 +205826,36 @@ async function startGateway(engine, options = {}, router = new RouteRouter(engin
   };
 }
 
+// src/pool.ts
+import "node:fs";
+import "node:os";
+import "node:path";
+
+// src/provider-schema.ts
+init_dist11();
+import { readFileSync as readFileSync25 } from "node:fs";
+import { join as join53 } from "node:path";
+
+// src/pool.ts
+var findings = globalThis[/* @__PURE__ */ Symbol.for("pi-multi-account.pool-findings.v1")] ??= {
+  notices: [],
+  lastAccount: /* @__PURE__ */ new Map(),
+  sessionAccounts: /* @__PURE__ */ new Map(),
+  cursor: /* @__PURE__ */ new Map(),
+  names: /* @__PURE__ */ new Set(),
+  sessions: /* @__PURE__ */ new Map()
+};
+var pendingNotices = findings.notices;
+var lastAccountByPool = findings.lastAccount;
+var poolCursor = findings.cursor;
+var sessionAccounts = findings.sessionAccounts;
+var poolProviderNames = findings.names;
+
 // src/aliases.ts
 var ALIAS_PREFIX = "anthropic-";
 
 // src/pools-store.ts
-var poolsFilePath = () => process.env.PI_MULTI_ACCOUNT_POOLS_FILE || join52(getAgentDir(), "pi-multi-account-pools.json");
+var poolsFilePath = () => process.env.PI_MULTI_ACCOUNT_POOLS_FILE || join56(getAgentDir(), "pi-multi-account-pools.json");
 function checkPoolName(raw) {
   const name = raw.trim();
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(name))
@@ -205888,9 +206057,7 @@ async function main2(argv) {
       await store.updateProvider(id, (current) => {
         if (!getOwnCredential(current.accounts, name)) return current;
         removed = true;
-        const accounts = defineOwnMap(current.accounts);
-        delete accounts[name];
-        return { active: current.active === name ? void 0 : current.active, accounts };
+        return withoutAccount(id, current, name);
       });
       if (!removed) throw new Error(`no ${id} account "${name}"`);
       process.stdout.write(`removed ${id} ${name}
@@ -205950,7 +206117,7 @@ async function main2(argv) {
 `);
     } else if (action === "add") {
       const input = rest.join(" ");
-      const text2 = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync27(input, "utf8")).trim();
+      const text2 = (input === "-" || input === "" ? await readStdin() : input.startsWith("{") ? input : readFileSync29(input, "utf8")).trim();
       if (!text2) throw new Error("provider add needs a definition: a file path, - for stdin, or the JSON itself");
       const added = await addProviderDef(dir, JSON.parse(text2));
       process.stdout.write(`added ${added.id} (${added.api}, ${added.models.length} models)
@@ -206007,7 +206174,7 @@ async function main2(argv) {
 init_account_store();
 init_dist11();
 init_account_store();
-import { join as join53 } from "node:path";
+import { join as join57 } from "node:path";
 var WEB_LOGIN_PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"];
 var flows = /* @__PURE__ */ new Map();
 var starting = /* @__PURE__ */ new Set();
@@ -206052,7 +206219,7 @@ async function startLogin(request2) {
   return flow.view;
 }
 function storeOf(agentDir) {
-  return new LocklessReadAccountStore(join53(agentDir, ACCOUNTS_FILE));
+  return new LocklessReadAccountStore(join57(agentDir, ACCOUNTS_FILE));
 }
 function run(flow, adapter, name, request2) {
   const controller = flow.controller;

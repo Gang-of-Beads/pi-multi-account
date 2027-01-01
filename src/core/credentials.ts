@@ -13,7 +13,9 @@
  */
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import {
+	defineOwnMap,
 	normalizeApiKeyCredential,
+	type ProviderAccountsData,
 	type StoredApiKeyCredential,
 	type StoredCredential,
 } from "@narumitw/pi-accounts/src/account-store.ts";
@@ -38,4 +40,15 @@ export function wireCredential(credential: StoredCredential): OAuthCredential {
  */
 export function normalizeApiKeyInput(input: string): StoredApiKeyCredential {
 	return normalizeApiKeyCredential(input.trim().replace(/^["']|["']$/g, "").trim());
+}
+
+/**
+ * A provider's accounts without this one. When it was the active one, Anthropic's first remaining
+ * account takes its place, which every session start would do anyway: until then, each session that
+ * follows the active account had none. For the other vendors the choice stays the user's.
+ */
+export function withoutAccount(provider: string, state: ProviderAccountsData, name: string): ProviderAccountsData {
+	const accounts = defineOwnMap(state.accounts);
+	delete accounts[name];
+	return { accounts, active: state.active !== name ? state.active : provider === "anthropic" ? Object.keys(accounts)[0] : undefined };
 }

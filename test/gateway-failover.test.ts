@@ -27,9 +27,11 @@ let capped = new Set<string>();
 let seen: Context | undefined;
 let reasoning: unknown;
 let refuse = new Set<string>();
+const spent = new Map<string, string>();
 const mockFetch = (async (url, init) => {
 	const host = new URL(String(url)).hostname;
 	hosts.push(host);
+	if (spent.has(host)) return Response.json({ error: { type: "invalid_request_error", message: spent.get(host) } }, { status: 400 });
 	if (capped.has(host)) return new Response("weekly cap", { status: 429, headers: { "retry-after": "482940" } });
 	if (limited.has(host) && hosts.filter((h) => h === host).length <= limitedTimes) return new Response("limited", { status: 429 });
 	const body = JSON.parse(String(init?.body));
@@ -198,6 +200,7 @@ const reset = () => {
 	seen = undefined;
 	refuse = new Set();
 	capped = new Set();
+	spent.clear();
 	restingTargets.clear();
 	process.env.PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS = "0";
 };
@@ -275,6 +278,17 @@ try {
 	r = await post("/v1/messages", { model: "skip", max_tokens: 20, messages: [{ role: "tool", content: "hi" }] });
 	assert.equal(r.status, 400);
 	assert.deepEqual(hosts, []);
+	// a native 400 is the caller's, unless its words say that the account is spent: the next target still can (#16)
+	reset();
+	spent.set("first.test", "messages: field required");
+	r = await post("/v1/responses", { model: "noretry", input: "hi" });
+	assert.equal(r.status, 400);
+	assert.deepEqual(hosts, ["first.test"]);
+	reset();
+	spent.set("first.test", "You're out of extra usage. Add more and keep going.");
+	r = await post("/v1/responses", { model: "noretry", input: "hi" });
+	assert.equal(r.status, 200, await r.clone().text());
+	assert.deepEqual(hosts, ["first.test", "second.test"]);
 	// a long window: no retries, and the next request does not knock on that door again
 	reset();
 	capped = new Set(["first.test"]);

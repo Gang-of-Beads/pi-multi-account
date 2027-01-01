@@ -84,10 +84,15 @@ export function chainModels(engine: PmaEngine, chain: ChainDefinition, depth = 0
 }
 
 /** One provider per chain, routing through a router of its own so failover rules stay in one place. */
-export function chainProvider(engine: PmaEngine, chain: ChainDefinition): Provider {
-	const router = new RouteRouter(engine);
-	const models = (): Model<Api>[] => chainModels(engine, chain);
-	const routeOf = (model: string): Route => ({ id: model, mode: "order", targets: chainTargets(engine, chain, model) });
+export function chainProvider(engine: PmaEngine, chain: ChainDefinition, onSpent?: (message: string, session: string | undefined) => void): Provider {
+	const router = new RouteRouter(engine, onSpent);
+	// Read on every use: PI WEB keeps the provider it was given at startup, while the chain is edited and its accounts renamed.
+	const now = (): ChainDefinition => {
+		engine.catchUp();
+		return engine.chains.get(chain.name) ?? { ...chain, targets: [] };
+	};
+	const models = (): Model<Api>[] => chainModels(engine, now());
+	const routeOf = (model: string): Route => ({ id: model, mode: "order", targets: chainTargets(engine, now(), model) });
 	return {
 		id: chain.name,
 		name: `Chain ${chain.name}`,

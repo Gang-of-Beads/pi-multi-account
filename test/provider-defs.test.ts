@@ -138,6 +138,20 @@ test("a definition becomes an available model, and one id keeps one provider obj
 	assert.equal(engine.models.getProvider("relay"), undefined);
 });
 
+test("pi's copy of a definition from before an edit is not taken for another extension's provider", async () => {
+	const dir = agentDir();
+	await addProviderDef(dir, { ...definition, auth: { kind: "key", key: "old" } });
+	const routes = new PmaEngine(dir); // the copy PI WEB loaded at startup
+	const registered = routes.definedProviders[0]!;
+	await removeProviderDef(dir, "relay");
+	routes.catchUp();
+	new PmaEngine(dir).importProvider(registered); // a session's, which finds it still registered in pi
+	assert.throws(() => routes.resolve({ provider: "relay", model: "gpt-x" }), /Unknown model/);
+	await addProviderDef(dir, { ...definition, baseUrl: "https://relay2.example/v1", auth: { kind: "key", key: "new" } });
+	routes.catchUp();
+	assert.equal(routes.resolve({ provider: "relay", model: "gpt-x" }).model.baseUrl, "https://relay2.example/v1");
+});
+
 test("a definition is served by the transport of its own model's shape", async () => {
 	const dir = agentDir();
 	await addProviderDef(dir, {

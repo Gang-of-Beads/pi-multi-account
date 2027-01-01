@@ -4,10 +4,10 @@ import { parseArgs } from "node:util";
 import { PmaEngine } from "./core/engine.ts";
 import { fingerprint } from "./debug-log.ts";
 import { LocklessReadAccountStore } from "./account-store.ts";
-import { isApiKeyCredential, normalizeApiKeyInput } from "./core/credentials.ts";
+import { isApiKeyCredential, normalizeApiKeyInput, withoutAccount } from "./core/credentials.ts";
 import { type AccountStore, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
 import { SUPPORTED_PROVIDER_IDS, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
-import { defineOwn, defineOwnMap, getOwnCredential } from "@narumitw/pi-accounts/src/account-store.ts";
+import { defineOwn, getOwnCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { isDefaultPiLoginName } from "./names.ts";
 import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
 import { prioritizeAccount } from "./pools-store.ts";
@@ -215,9 +215,7 @@ export async function main(argv: string[]): Promise<void> {
 			await store.updateProvider(id, (current) => {
 				if (!getOwnCredential(current.accounts, name)) return current;
 				removed = true;
-				const accounts = defineOwnMap(current.accounts);
-				delete accounts[name];
-				return { active: current.active === name ? undefined : current.active, accounts };
+				return withoutAccount(id, current, name);
 			});
 			if (!removed) throw new Error(`no ${id} account "${name}"`);
 			process.stdout.write(`removed ${id} ${name}\n`);
