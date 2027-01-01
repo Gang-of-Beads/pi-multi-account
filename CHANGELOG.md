@@ -1,4 +1,4 @@
-## Unreleased
+## 1.10.4
 
 - `/codex-persistent on` checks the OpenAI Responses or Codex Responses connection you already use, so no
   separate Codex login is needed. The mode stays off until that connection has called a local clock
