@@ -107,7 +107,7 @@ A pool named `anthropic` deliberately replaces the native Anthropic provider, so
 | `/routes [add <id> <provider/model>...]` | List or create shared cross-provider routes |
 | `/gateway start [port]`, `stop`, `status`, `key` | Explicitly manage an optional HTTP listener and caller keys |
 | `/codex-fast [on\|off\|status]` | Priority service for this session. `/fast` remains an alias. |
-| `/codex-persistent [on\|off\|status]` | [Persistent mode](#codex-persistent-mode) for this session on a supported Codex subscription model |
+| `/codex-persistent [on\|off\|status]` | [Persistent mode](#codex-persistent-mode), enabled only after validating the selected OpenAI or Codex Responses connection |
 | `/pool-create [name] [accounts...]` | Create a pool; omitted accounts can be chosen interactively |
 | `/pool-add`, `/pool-remove`, `/pool-delete` | Change or delete a pool |
 
@@ -204,11 +204,13 @@ A successful `/compact` therefore no longer carries the assistant's reasoning in
 
 ## Codex Persistent mode
 
-Select a Codex subscription model, for example `codex-work/gpt-6.3-astra`, and run `/codex-persistent on` before sending your task. Use `/codex-persistent status` to check the mode and `/codex-persistent off` to stop applying it to subsequent requests. Stop an in-flight request with the normal Stop control. A bare command toggles either Codex mode. Both overrides live in memory for the current session only: a fork, reload or new session starts with the defaults.
+Select your existing OpenAI Responses or Codex Responses model and run `/codex-persistent on` while idle. No separate Codex login or credential migration is required. PMA keeps the mode **off** during two short synthetic requests: the model must call the local `pma_current_time` function, then continue with the returned timestamp. Both requests use Persistent wire settings and the selected connection's model registry. No project files or conversation are sent in the check. It can consume tokens; the 60-second client timeout is not a server-side generation or cost limit (ChatGPT connections may omit the requested output-token limit).
 
-This is an experimental Codex subscription feature, not a new `/thinking` level or a public OpenAI API-key setting. PMA checks that the selected model advertises `persistent` (refresh with `/pma-models`). Switching to an unsupported model turns it off. Like the [Codex client](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/protocol/src/openai_models/reasoning_effort.rs), PMA uses `disabled` instead of fixed effort on the wire and supplies time and task guidance. Your normal thinking selection is unchanged. Some backends reject that value; PMA reports the failure rather than replaying the task.
+Use `/codex-persistent status` to see the latest state, `/codex-persistent on` to retry a failed check, and `/codex-persistent off` to cancel validation or stop applying the mode to subsequent requests. A bare command toggles it. Stop an in-flight task with the normal Stop control. Model/connection changes, including credential replacement or rotation, require another check; a check cancelled by a new turn cannot enable the mode afterward. Overrides live in memory for the current session only: fork, reload and new sessions start off.
 
-Persistent requests can use substantially more tokens. PMA gives each user task a 24-hour budget, refreshed after twelve hours of work as the Codex catalog does, checked before each request and enforced by a timer so a runaway turn stops even without another request. It supplies the clock tool and reminders the model paces itself with. It does not re-prompt after a final answer, run a background scheduler or grant any additional permissions.
+This is experimental, not a new `/thinking` level or a promise that every OpenAI account supports Persistent. Like the [Codex client](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/protocol/src/openai_models/reasoning_effort.rs), PMA uses `disabled` instead of fixed effort on the wire and supplies time and task guidance. Your normal thinking selection is unchanged. The clock is an ordinary Pi-executed function, not a server-hosted `clock` tool. Failed validation stays off with a retry action; a later backend rejection disables the mode without replaying the task. A successful check establishes the short tool loop on that connection, not entitlement or sustained execution.
+
+Persistent requests can use substantially more tokens. PMA gives each user task a 24-hour budget, refreshed after twelve hours of work, checked before each request and enforced by a timer. These are client-side bounds, not a guarantee of 24-hour server execution. It does not re-prompt after a final answer, run a background scheduler or grant additional permissions. Other tools and Fast mode are preserved.
 
 ## Codex Fast mode
 

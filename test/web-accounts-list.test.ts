@@ -303,6 +303,32 @@ const group = (model: ReturnType<typeof accountsListModel>, id: string) => model
 	console.log("ok: pi's login shows where it matters, the rest collapse to a line");
 }
 
+// Codex stays discoverable beside an existing OpenAI login without renewing or moving it.
+{
+	const control = controls();
+	const families = [
+		family({ provider: "openai", label: "OpenAI", accounts: [account("personal")] }),
+		family({ provider: "openai-codex", label: "ChatGPT / Codex" }),
+	];
+	const model = accountsListModel(families, Date.now(), control.value);
+	const codex = group(model, "add")!.rows.find((row) => row.id === "openai-codex/add");
+	assert.ok(codex, "Codex setup must stay visible outside Other providers");
+	assert.equal(codex.title, "ChatGPT / Codex");
+	assert.match(codex.detail!, /Separate from OpenAI/);
+	assert.match(codex.detail!, /validates the selected connection/);
+	assert.doesNotMatch(codex.detail!, /Codex modes require/);
+	codex.action!.run();
+	const openai = group(model, "openai")!.rows[0]!;
+	buttonsOf(openai).find((button) => button.label === "Add ChatGPT / Codex account")!.run();
+	buttonsOf(openai).find((button) => button.label === "Sign in again")!.run();
+	assert.deepEqual(control.calls, ["signin openai-codex (new)", "signin openai-codex (new)", "signin openai personal"]);
+	control.setSigning({ provider: "openai-codex", mode: "add", status: { label: "in progress", tone: "attention" } });
+	const signing = group(accountsListModel(families, Date.now(), control.value), "add")!.rows.find((row) => row.id === "openai-codex/add")!;
+	assert.equal(signing.expansion!.body(), "[signin]");
+	assert.equal(signing.action, undefined, "the sign-in replaces its launch action");
+	console.log("ok: Codex login is visible and never renews the OpenAI account");
+}
+
 // A stored account that happens to be named "default" is not the login: it keeps its removal.
 {
 	const rows = group(accountsListModel([family({ accounts: [account("default"), login({ signedIn: true })] })], Date.now(), controls().value), "anthropic")!.rows;
