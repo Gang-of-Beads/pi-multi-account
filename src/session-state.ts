@@ -4,42 +4,62 @@
  */
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ALIAS_PREFIX, aliasAccountName } from "./aliases.ts";
+import { accountOf, accountProviderId, activeProviderId, type StoredProviders } from "./core/account-ids.ts";
+import { currentName } from "./core/renames.ts";
+import { record } from "./core/storage.ts";
 import { credentialSummary, logError, logInfo } from "./debug-log.ts";
-import { wireCredential } from "./core/credentials.ts";
+import { isApiKeyCredential, wireCredential } from "./core/credentials.ts";
 import { errorMessage } from "./errors.ts";
+import { changeDefaultProvider, readPiFile } from "./pi-settings.ts";
 import { isPoolProvider, lastPoolAccount, poolFirstPick, poolLabel } from "./pool.ts";
+import { activeAnthropicToken } from "./provider-schema.ts";
 import { accountsNeedingRelogin } from "./refresh.ts";
 
 const BILLING_STATUS_KEY = "pi-multi-account";
+
+/** The stored account a provider id stands for now: the one it names, under the name that has today, or its provider's active one. */
+function servedBy(id: string, stored: StoredProviders): { provider: string; account?: string } | undefined {
+	return accountOf(id, stored) ?? Object.keys(stored).flatMap((provider) => {
+		const prefix = accountProviderId(provider, "");
+		const account = id.startsWith(prefix) ? currentName(getAgentDir(), provider, id.slice(prefix.length), stored[provider]?.accounts ?? {}) : undefined;
+		return account === undefined ? [] : [{ provider, account }];
+	})[0];
+}
+
+/** The account behind another vendor's provider id; nothing for a provider this package holds no account of. */
+function accountLabel(id: string, stored: StoredProviders): string | undefined {
+	const served = servedBy(id, stored);
+	if (served?.account === undefined) return undefined;
+	const credential = stored[served.provider]?.accounts?.[served.account] as { type?: string } | undefined;
+	return `${activeProviderId(served.provider)}: ${served.account} · ${isApiKeyCredential(credential) ? "API key" : "subscription"}`;
+}
 
 export async function updateBillingStatus(store: AccountStore, ctx: ExtensionContext): Promise<void> {
 	try {
 		const selected = ctx.model?.provider;
 		if (selected === "pma") { ctx.ui.setStatus(BILLING_STATUS_KEY, `route: ${ctx.model?.id}`); return; }
 		if (selected && !isPoolProvider(selected) && selected !== "anthropic" && !selected.startsWith(ALIAS_PREFIX)) {
-			const family = (["codex", "xai", "copilot"] as const).find((id) => selected === id || selected.startsWith(`${id}-`));
-			if (!family) { ctx.ui.setStatus(BILLING_STATUS_KEY, undefined); return; }
-			const provider = family === "codex" ? "openai-codex" : family === "copilot" ? "github-copilot" : family;
-			const stored = await store.readProviderAsync(provider);
-			const name = selected === family ? stored.active : selected.slice(family.length + 1);
-			ctx.ui.setStatus(BILLING_STATUS_KEY, name ? `${family}: ${name} · subscription` : undefined);
+			ctx.ui.setStatus(BILLING_STATUS_KEY, accountLabel(selected, (await store.readAsync()).providers));
 			return;
 		}
 		const state = await store.readProviderAsync("anthropic");
 		const failedAccounts = accountsNeedingRelogin("anthropic", Object.keys(state.accounts), state.accounts);
 		// Prefer the account bound to the selected alias: that is the account this
 		// session actually authenticates as, regardless of the stored active one.
-		const sessionAccount = aliasAccountName(ctx.model?.provider);
+		const pinned = aliasAccountName(ctx.model?.provider);
+		const sessionAccount = pinned && currentName(getAgentDir(), "anthropic", pinned, state.accounts);
+		// Gone, or a provider of the user's own that only looks like an account's alias.
+		if (pinned && !sessionAccount) return ctx.ui.setStatus(BILLING_STATUS_KEY, undefined);
 		const poolName = !sessionAccount && isPoolProvider(ctx.model?.provider) ? ctx.model?.provider : undefined;
 		// A pool picks its account per request, so before the first request of a
 		// session there is no "current" account yet — fall back to the account it
 		// would try next, so the footer never goes blank on a pool model.
 		const poolAccount = poolName === undefined
 			? undefined
-			: (lastPoolAccount(poolName) ?? poolFirstPick(poolName, state));
+			: (lastPoolAccount(poolName, sessionKeyOf(ctx)) ?? poolFirstPick(poolName, state));
 		const account = sessionAccount ?? (poolName !== undefined ? poolAccount : state.active);
 		if (account) {
 			const warning = failedAccounts.length > 0
@@ -132,185 +152,50 @@ export async function healActiveAccount(store: AccountStore): Promise<void> {
 	});
 }
 
-/**
- * Drop a persisted `anthropic-<account>` defaultProvider only when that account
- * no longer exists. Alias selections are meant to survive restarts; a dangling
- * alias is not, because nothing will ever register that provider id again.
- */
-export async function pruneStaleAliasDefaultProvider(store: AccountStore): Promise<void> {
-	const settingsPath = join(getAgentDir(), "settings.json");
-	let parsed: Record<string, unknown>;
-	try {
-		parsed = JSON.parse(await readFile(settingsPath, "utf8")) as Record<string, unknown>;
-	} catch {
-		return;
-	}
-	const provider = typeof parsed.defaultProvider === "string" ? parsed.defaultProvider : undefined;
-	const accountName = provider?.startsWith(ALIAS_PREFIX) ? provider.slice(ALIAS_PREFIX.length) : undefined;
-	if (!accountName) return;
-	const anthropicState = await store.readProviderAsync("anthropic");
-	if (anthropicState.accounts[accountName]) return;
-	parsed.defaultProvider = "anthropic";
-	await writeFile(settingsPath, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+interface RuntimeKeys {
+	setRuntimeApiKey?: (provider: string, key: string) => Promise<void>;
+	removeRuntimeApiKey?: (provider: string) => Promise<void>;
 }
+/** The key each pi runtime holds from us, for every copy of this package: sessions in PI WEB share a runtime. */
+const handed = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-multi-account.handed-keys.v1")] ??= new WeakMap()) as WeakMap<RuntimeKeys, string>;
 
 /**
- * Report which account a session is pinned to, without changing anything.
- *
- * This deliberately does not write the stored `active` account. An alias
- * resolves its own bound account, so the write bought the choosing session
- * nothing -- while deciding, for every *other* session, which account the
- * canonical `anthropic` provider sends. One session opening on a pinned model
- * could move the whole machine, and an unrelated session mid-request could then
- * fail with a 401 from an account it never chose.
+ * Give pi the active Anthropic account's key, which is all its one-shot CLI consults, and take it back
+ * once no account is active: pi's own provider answers then, and went on with the removed account's token.
+ * A key pi was given on its command line is not ours to take. A session that `starts` is given the key again:
+ * a `/logout` since then has taken it.
  */
-export async function reportPinnedAliasAccount(store: AccountStore, ctx: ExtensionContext): Promise<void> {
-	const accountName = aliasAccountName(ctx.model?.provider);
-	if (!accountName) return;
-	const state = await store.readProviderAsync("anthropic");
-	if (state.accounts[accountName]) return;
-	// The account was renamed or removed under a pinned session. The fallback chain is exactly what a
-	// session with no pin uses, so following it keeps the session answering instead of leaving it on a
-	// provider id that no longer resolves (#16).
-	logError("alias.account_missing", { account: accountName });
-	if (ctx.model === undefined) return;
-	await followActiveAccount(ctx, accountName);
-}
-
-/**
- * Move a session pinned to a gone account onto the canonical provider.
- *
- * Reported once, never silently: the reader chose a pin, so they are told the pin is gone and what
- * the session does now.
- */
-export async function followActiveAccount(ctx: ExtensionContext, accountName: string): Promise<void> {
-	const modelId = ctx.model?.id;
-	if (modelId === undefined) return;
-	const pinned = `anthropic-${accountName}/${modelId}`;
-	const canonical = `anthropic/${modelId}`;
-	try {
-		await pi_setModel(ctx, "anthropic", modelId);
-		ctx.ui.notify(`Account "${accountName}" is gone; this session now follows the active account (${canonical}).`, "warning");
-	} catch (error) {
-		logError("alias.follow_failed", { pinned, detail: errorMessage(error) });
-		ctx.ui.notify(`Account "${accountName}" is unavailable. Re-add it with /accounts.`, "error");
+export async function handActiveKey(ctx: ExtensionContext, starts = false): Promise<void> {
+	const runtime = (ctx.modelRegistry as unknown as { runtime?: RuntimeKeys }).runtime;
+	if (runtime === undefined) return;
+	const token = activeAnthropicToken();
+	if (token === undefined) {
+		if (handed.delete(runtime)) await runtime.removeRuntimeApiKey?.("anthropic");
+	} else if (starts || handed.get(runtime) !== token) {
+		handed.set(runtime, token);
+		await runtime.setRuntimeApiKey?.("anthropic", token);
 	}
 }
 
 /**
- * pi's model switch. It takes a resolved `Model`, not an id, so the canonical provider's copy of the
- * same model is looked up in the registry first.
+ * Let a persisted `anthropic-<account>` defaultProvider follow an account that was renamed while pi's settings
+ * could not be written. Without a record of a rename the id may be another extension's own, and is left alone.
  */
-async function pi_setModel(ctx: ExtensionContext, provider: string, modelId: string): Promise<void> {
-	const model = ctx.modelRegistry?.find(provider, modelId);
-	if (model === undefined) throw new Error(`no ${provider}/${modelId} in the registry`);
-	const withSwitch = ctx as unknown as { setModel?: (next: unknown) => Promise<unknown> };
-	if (withSwitch.setModel === undefined) throw new Error("this host cannot change the model");
-	await withSwitch.setModel(model);
-}
-
-/**
- * Re-pin a session to the `anthropic-<account>` alias it is supposed to use.
- *
- * pi resolves the initial model (settings default, or the model restored from a
- * session) *before* an alias provider can report configured auth: alias
- * providers are registered natively, and native registration only marks a
- * provider "configured" after an async availability refresh. pi therefore falls
- * back to a plain `anthropic/...` model and the account pin is silently lost.
- * Restoring it here, once aliases are synced, is what makes an alias selection
- * survive restarts and `--continue`.
- *
- * An explicit `--model` / `--models` / `--provider` on the command line always
- * wins, and a session already sitting on an alias is left alone.
- */
-export async function restoreAliasSelection(
-	pi: ExtensionAPI,
-	store: AccountStore,
-	ctx: ExtensionContext,
-): Promise<void> {
-	if (!ctx.model) return;
-	if (aliasAccountName(ctx.model.provider)) return;
-	if (hasCliModelOverride()) return;
-
-	// A session that already recorded a model selection owns its choice; only a
-	// session with no selection at all falls back to the settings default.
-	const recorded = recordedSessionModel(ctx);
-	if (recorded?.kind === "explicit") return;
-	const desired = recorded?.model ?? (await desiredAliasFromSettings());
-	if (!desired) return;
-	if (desired.provider === ctx.model.provider && desired.modelId === ctx.model.id) return;
-
-	const accountName = aliasAccountName(desired.provider);
-	if (!accountName) return;
-	const state = await store.readProviderAsync("anthropic");
-	if (!state.accounts[accountName]) return;
-
-	const model =
-		ctx.modelRegistry.find(desired.provider, desired.modelId) ??
-		ctx.modelRegistry.find(desired.provider, ctx.model.id);
-	if (!model) {
-		logError("alias.restore_failed", {
-			wanted: `${desired.provider}/${desired.modelId}`,
-			reason: "model not registered",
-		});
-		return;
-	}
-	logInfo("alias.restored", {
-		from: `${ctx.model.provider}/${ctx.model.id}`,
-		to: `${model.provider}/${model.id}`,
-		source: recorded?.kind ?? "settings default",
-	});
-	await pi.setModel(model);
-}
-
-/** True when the user pinned a model on the command line. */
-function hasCliModelOverride(): boolean {
-	return process.argv
-		.slice(2)
-		.some((arg) => /^--(model|models|provider)(=|$)/.test(arg));
-}
-
-/**
- * Latest model selection recorded in the session being restored.
- *
- * `alias` means the session was last pinned to an `anthropic-<account>` model
- * and should go back to it. `explicit` means the last selection was a normal
- * provider, which must be respected instead of re-applying a settings default.
- */
-function recordedSessionModel(
-	ctx: ExtensionContext,
-): { kind: "alias"; model: { provider: string; modelId: string } } | { kind: "explicit" } | undefined {
-	let last: { provider: string; modelId: string } | undefined;
-	try {
-		for (const entry of ctx.sessionManager.getBranch()) {
-			if (entry.type === "model_change") last = { provider: entry.provider, modelId: entry.modelId };
-		}
-	} catch {
-		return undefined;
-	}
-	if (!last) return undefined;
-	return last.provider.startsWith(ALIAS_PREFIX) ? { kind: "alias", model: last } : { kind: "explicit" };
-}
-
-/** Alias model persisted as the settings default, if any. */
-async function desiredAliasFromSettings(): Promise<{ provider: string; modelId: string } | undefined> {
-	const settingsPath = join(getAgentDir(), "settings.json");
-	try {
-		const parsed = JSON.parse(await readFile(settingsPath, "utf8")) as Record<string, unknown>;
-		const provider = typeof parsed.defaultProvider === "string" ? parsed.defaultProvider : undefined;
-		const modelId = typeof parsed.defaultModel === "string" ? parsed.defaultModel : undefined;
-		if (!provider?.startsWith(ALIAS_PREFIX) || !modelId) return undefined;
-		return { provider, modelId };
-	} catch {
-		return undefined;
-	}
+export async function followRenamedDefaultProvider(store: AccountStore): Promise<void> {
+	const provider = readPiFile("settings.json")?.defaultProvider;
+	const accountName = typeof provider === "string" ? aliasAccountName(provider) : undefined;
+	if (typeof provider !== "string" || accountName === undefined) return;
+	const { accounts } = await store.readProviderAsync("anthropic");
+	const now = currentName(getAgentDir(), "anthropic", accountName, accounts);
+	if (now !== undefined && now !== accountName) await changeDefaultProvider(provider, accountProviderId("anthropic", now));
 }
 
 /**
  * A turn that failed on an account the session no longer uses.
  *
  * The switch that made it stale is exactly the fix, so the session says the last turn died on the old
- * account and whose it is now: silence there reads as "it failed for no reason" (#16).
+ * account and whose it is now, and offers the turn again: silence there reads as "it failed for no
+ * reason" (#16).
  */
 const STALE_STATUS_KEY = "pma-stale";
 
@@ -328,29 +213,75 @@ export function sessionKeyOf(ctx: ExtensionContext): string {
 	}
 	return made;
 }
-const staleFailures = new Map<string, { account: string; at: number }>();
+interface TurnFailure {
+	readonly provider: string;
+	readonly account: string;
+	readonly at: number;
+	/** The timestamp of the failed reply, by which it is known in the session. */
+	readonly reply: number;
+	/** The question on screen, and the account it names. */
+	offer?: { readonly account: string; readonly withdraw: AbortController };
+	/** The reader has said no. */
+	declined?: boolean;
+}
+const failures = new Map<string, TurnFailure>();
 
-export function noteTurnFailure(sessionId: string, account: string): void {
-	staleFailures.set(sessionId, { account, at: Date.now() });
+export function noteTurnFailure(session: string, provider: string, account: string, reply: number): void {
+	withdrawRetry(session);
+	failures.set(session, { provider, account, at: Date.now(), reply });
 }
 
 /** The next answered turn proves the session is fine again. */
-export function clearTurnFailure(sessionId: string, ctx: ExtensionContext): void {
-	if (!staleFailures.delete(sessionId)) return;
-	ctx.ui.setStatus(STALE_STATUS_KEY, undefined);
+export function clearTurnFailure(session: string, ctx: ExtensionContext): void {
+	withdrawRetry(session);
+	if (failures.delete(session)) ctx.ui.setStatus(STALE_STATUS_KEY, undefined);
 }
 
-/** Say it when the account the turn failed on is no longer the one this session would use. */
-export async function showStaleFailure(sessionId: string, store: AccountStore, ctx: ExtensionContext): Promise<void> {
-	const failure = staleFailures.get(sessionId);
+/** A turn under way, or an account that is back, answers the question by itself. */
+export function withdrawRetry(session: string): void {
+	const failure = failures.get(session);
+	failure?.offer?.withdraw.abort();
+	if (failure) failure.offer = undefined;
+}
+
+/** Whether the branch the reader is on still ends with that failed reply: a move in the session tree, or a turn on a pool, may have left it behind. */
+function endsWith(ctx: ExtensionContext, { reply }: TurnFailure): boolean {
+	const turns = ctx.sessionManager.getBranch().flatMap((entry) => (entry.type === "message" && (entry.message.role === "user" || entry.message.role === "assistant") ? [entry.message] : []));
+	const last = turns.at(-1);
+	return last?.role === "assistant" && last.timestamp === reply;
+}
+
+/** Say it when the account the turn failed on is no longer the one this session would use, and offer the turn again on that one. */
+export async function showStaleFailure(pi: Pick<ExtensionAPI, "sendMessage">, store: AccountStore, ctx: ExtensionContext): Promise<void> {
+	const session = sessionKeyOf(ctx);
+	const failure = failures.get(session);
 	if (failure === undefined) return;
 	// Older than a session's attention span: a day later it is history, not a hint.
-	if (Date.now() - failure.at > 24 * 3_600_000) {
-		staleFailures.delete(sessionId);
-		ctx.ui.setStatus(STALE_STATUS_KEY, undefined);
-		return;
+	if (Date.now() - failure.at > 24 * 3_600_000) return clearTurnFailure(session, ctx);
+	const stored = (await store.readAsync()).providers as StoredProviders;
+	if (failures.get(session) !== failure) return; // answered, or failed again, in the meantime
+	const provider = ctx.model?.provider;
+	// A pool picks an account per request and reports its own failures; another vendor's model has nothing to retry here.
+	const now = provider === undefined || isPoolProvider(provider) ? undefined : servedBy(provider, stored);
+	const failed = currentName(getAgentDir(), failure.provider, failure.account, stored[failure.provider]?.accounts ?? {}) ?? failure.account;
+	if (now?.provider !== failure.provider || now.account === failed || !endsWith(ctx, failure)) {
+		withdrawRetry(session);
+		return ctx.ui.setStatus(STALE_STATUS_KEY, undefined);
 	}
-	const now = aliasAccountName(ctx.model?.provider) ?? (await store.readProviderAsync("anthropic")).active;
-	if (now === failure.account) return ctx.ui.setStatus(STALE_STATUS_KEY, undefined);
-	ctx.ui.setStatus(STALE_STATUS_KEY, `last turn failed on ${failure.account}; now ${now ?? "no account"} — send again to retry on it`);
+	ctx.ui.setStatus(STALE_STATUS_KEY, `last turn failed on ${failure.account}; now ${now.account ?? "no account"}${now.account === undefined ? "" : " — send again to retry on it"}`);
+	// Nobody waits for the answer: it may take the reader a day.
+	if (now.account !== undefined) void offerRetry(pi, ctx, failure, now.account).catch((error: unknown) => logError("session.retry_failed", { detail: errorMessage(error) }));
+}
+
+async function offerRetry(pi: Pick<ExtensionAPI, "sendMessage">, ctx: ExtensionContext, failure: TurnFailure, account: string): Promise<void> {
+	if (!ctx.hasUI || failure.declined === true || failure.offer?.account === account || !ctx.isIdle()) return;
+	failure.offer?.withdraw.abort();
+	const withdraw = new AbortController();
+	failure.offer = { account, withdraw };
+	const again = await ctx.ui.confirm("Try the last turn again?", `It failed on "${failure.account}". This session now uses "${account}".`, { signal: withdraw.signal });
+	if (withdraw.signal.aborted) return;
+	failure.offer = undefined;
+	failure.declined = !again;
+	// Pi keeps the failed reply out of the model's context, so the turn goes on from what came before it.
+	if (again && ctx.isIdle() && endsWith(ctx, failure)) pi.sendMessage({ customType: "pi-multi-account.retry", content: "The last turn ended in an error before it was finished. Go on with it.", display: false }, { triggerTurn: true });
 }

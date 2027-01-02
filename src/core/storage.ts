@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants, openSync, fstatSync, readFileSync, closeSync } from "node:fs";
 import { FileAccountStorageBackend } from "@narumitw/pi-accounts/src/storage.ts";
 import type { Credential, CredentialStore } from "@earendil-works/pi-ai";
@@ -94,3 +95,15 @@ export function positive(value: unknown): value is number {
 	return Number.isSafeInteger(value) && (value as number) > 0;
 }
 export const offline = (): boolean => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? "");
+
+/**
+ * Short, non-reversible identifier for a secret.
+ *
+ * The point is comparability: the same token logged by two processes produces
+ * the same fingerprint, so "the container rotated the token I was holding" is
+ * visible in the log without the token ever being in it.
+ */
+export function fingerprint(secret: string | undefined): string | undefined {
+	if (!secret) return undefined;
+	return createHash("sha256").update(secret).digest("hex").slice(0, 8);
+}

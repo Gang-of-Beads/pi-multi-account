@@ -4,7 +4,7 @@ import { isIP } from "node:net";
 import { randomUUID, createHash } from "node:crypto";
 import { join } from "node:path";
 import type { PmaEngine, ResolvedTarget } from "../core/engine.ts";
-import { findRoute, readRoutes, RouteRouter, retry429Delay, retryable, sleep, targetId, type Route } from "../core/routes.ts";
+import { findRoute, readRoutes, RouteRouter, retry429Delay, passing, retryable, sleep, targetId, type Route } from "../core/routes.ts";
 import { updateJson, record } from "../core/storage.ts";
 import { authenticate, GatewayError, GatewayUsage, permits } from "./access.ts";
 import { accountUsages } from "../core/usage.ts";
@@ -300,10 +300,33 @@ export async function startGateway(
 			reservation = Buffer.byteLength(JSON.stringify(body)) + outputLimit;
 			finish = usage.reserve(key, reservation);
 			let lastFailure: GatewayError | undefined;
+			/** This round's cap, whichever target had it: the request itself is fine there, whatever a later target says of it. */
+			let capped: UpstreamFailure | undefined;
+			const failed = (failure: GatewayError): void => {
+				lastFailure = failure;
+				if (failure instanceof UpstreamFailure && failure.upstreamStatus === 429) capped = failure;
+			};
+			/** What a wait may ride out. */
+			const passes = (): UpstreamFailure | undefined => (lastFailure instanceof UpstreamFailure && passing(lastFailure.upstreamStatus) ? lastFailure : capped);
 			const retries429 = route.retry429 ?? 0;
 			let waited = 0;
 			let round = 0;
-			for (let index = 0, attempt = 0; index < targets.length; ) {
+			for (let index = 0, attempt = 0; ; ) {
+				if (index >= targets.length) {
+					// The whole route refused. Where that may pass, wait and start again from the top, so the caller
+					// never sees a 429 that the gateway could have ridden out.
+					const wait = [2000, 5000, 10000, 30000, 60000][Math.min(round++, 4)];
+					if (passes() === undefined || waited + wait > routeRestartSeconds() * 1000) break;
+					// A wait the caller's deadline cannot cover is not started: hand back the 429, not a 504.
+					if (started + (options.timeoutMs ?? 120_000) - Date.now() < wait + 1000) break;
+					waited += wait;
+					if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
+						console.error(`route ${route.id}: every target refused, waiting ${Math.round(wait / 1000)} s and trying again (${Math.round(waited / 1000)} s of ${routeRestartSeconds()} s)`);
+					await sleep(wait, signal);
+					index = 0;
+					attempt = 0;
+					capped = undefined;
+				}
 				const target = targets[index];
 				const next = () => {
 					index++;
@@ -398,31 +421,28 @@ export async function startGateway(
 					// anything was sent, so the next one gets its turn. With no target left, the caller sees this reason.
 					if (error instanceof GatewayError && !(error instanceof UpstreamFailure) && error.code === "unsupported_translation") {
 						if (process.env.PI_MULTI_ACCOUNT_LOG !== "0") console.error(`skip ${chosen}: ${error.message}`);
-						lastFailure = error;
+						failed(error);
 						next();
 						continue;
 					}
 					// A translated target that refuses the request (400/413/422) refuses the translation, or its own smaller
 					// limits: a conversation that fits the native target's window can be too long for this one. That is no
 					// verdict on the caller's request, so the next target decides. A native target's 400 is the caller's.
-					if (
-						translated &&
-						(index < targets.length - 1 || routeRestartSeconds() > 0) &&
-						((error instanceof UpstreamFailure && [400, 413, 422, 429].includes(error.upstreamStatus ?? 0)) ||
-							(error instanceof GatewayError && !(error instanceof UpstreamFailure) && error.status === 400))
-					) {
+					const refusal = error instanceof UpstreamFailure ? error.upstreamStatus : error instanceof GatewayError ? error.status : undefined;
+					const passedOver = refusal === 400 || refusal === 413 || refusal === 422 || (refusal === 429 && (index < targets.length - 1 || routeRestartSeconds() > 0));
+					if (translated && error instanceof GatewayError && passedOver) {
 						// A 429 on a translated target is a cap on that target, not a verdict on the request: rest it and go on.
-						if (error instanceof UpstreamFailure && error.upstreamStatus === 429) {
+						if (error instanceof UpstreamFailure && refusal === 429) {
 							const window = error.retryAfter ?? 0;
 							resting.set(chosen, Date.now() + Math.min(Math.max(window, 600), restMaxSeconds()) * 1000);
 						}
-						lastFailure = error;
+						failed(error);
 						next();
 						continue;
 					}
-					lastFailure = error instanceof UpstreamFailure ? error : new UpstreamFailure(undefined);
+					failed(error instanceof UpstreamFailure ? error : new UpstreamFailure(undefined));
 					if (error instanceof GatewayError && !(error instanceof UpstreamFailure)) throw error;
-					if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus)) throw error;
+					if (error instanceof UpstreamFailure && !retryable(error.upstreamStatus, error.message)) throw error;
 					// a rate limit is often a burst: the same target gets its retries before the route gives it up
 					if (error instanceof UpstreamFailure && error.upstreamStatus === 429) {
 						const window = error.retryAfter ?? 0;
@@ -440,24 +460,9 @@ export async function startGateway(
 						} else if (retries429 > 0) resting.set(chosen, Date.now() + 5 * 60_000);
 					}
 					next();
-					if (index < targets.length) continue;
-					// The whole route refused on caps or errors that pass: wait and start again from the top, so the caller
-					// never sees a 429 that the gateway could have ridden out.
-					const capped = lastFailure instanceof UpstreamFailure && (lastFailure.upstreamStatus === 429 || retryable(lastFailure.upstreamStatus));
-					if (!capped || routeRestartSeconds() <= 0) break;
-					const wait = [2000, 5000, 10000, 30000, 60000][Math.min(round++, 4)];
-					if (waited + wait > routeRestartSeconds() * 1000) break;
-					// A wait the caller's deadline cannot cover is not started: hand back the 429, not a 504.
-					if (started + (options.timeoutMs ?? 120_000) - Date.now() < wait + 1000) break;
-					waited += wait;
-					if (process.env.PI_MULTI_ACCOUNT_LOG !== "0")
-						console.error(`route ${route.id}: every target refused, waiting ${Math.round(wait / 1000)} s and trying again (${Math.round(waited / 1000)} s of ${routeRestartSeconds()} s)`);
-					await sleep(wait, signal);
-					index = 0;
-					attempt = 0;
 				}
 			}
-			throw lastFailure ?? new UpstreamFailure(undefined, "All route targets failed before output");
+			throw passes() ?? lastFailure ?? new UpstreamFailure(undefined, "All route targets failed before output");
 		} catch (error) {
 			status = signal.aborted ? (controller.signal.aborted ? 499 : 504) : error instanceof GatewayError ? error.status : 502;
 			if (!res.destroyed) {

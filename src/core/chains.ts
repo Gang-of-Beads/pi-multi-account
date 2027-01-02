@@ -7,6 +7,7 @@
  */
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import type { ChainDefinition } from "../chains-store.ts";
+import { accountProviderId } from "./account-ids.ts";
 import type { PmaEngine, Target } from "./engine.ts";
 import { RouteRouter, type Route } from "./routes.ts";
 
@@ -67,7 +68,7 @@ export function chainModels(engine: PmaEngine, chain: ChainDefinition, depth = 0
 		if (target.provider === undefined) continue;
 		for (const account of accountsOf(engine, target.provider, target.accounts)) {
 			// An account provider exists only for OAuth families; elsewhere the provider itself answers.
-			const ids = [`${target.provider}-${account}`, target.provider];
+			const ids = [accountProviderId(target.provider, account), target.provider];
 			let models: readonly Model<Api>[] = [];
 			for (const id of ids) {
 				try {
@@ -84,10 +85,15 @@ export function chainModels(engine: PmaEngine, chain: ChainDefinition, depth = 0
 }
 
 /** One provider per chain, routing through a router of its own so failover rules stay in one place. */
-export function chainProvider(engine: PmaEngine, chain: ChainDefinition): Provider {
-	const router = new RouteRouter(engine);
-	const models = (): Model<Api>[] => chainModels(engine, chain);
-	const routeOf = (model: string): Route => ({ id: model, mode: "order", targets: chainTargets(engine, chain, model) });
+export function chainProvider(engine: PmaEngine, chain: ChainDefinition, onSpent?: (message: string, session: string | undefined) => void): Provider {
+	const router = new RouteRouter(engine, onSpent);
+	// Read on every use: PI WEB keeps the provider it was given at startup, while the chain is edited and its accounts renamed.
+	const now = (): ChainDefinition => {
+		engine.catchUp();
+		return engine.chains.get(chain.name) ?? { ...chain, targets: [] };
+	};
+	const models = (): Model<Api>[] => chainModels(engine, now());
+	const routeOf = (model: string): Route => ({ id: model, mode: "order", targets: chainTargets(engine, now(), model) });
 	return {
 		id: chain.name,
 		name: `Chain ${chain.name}`,

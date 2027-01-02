@@ -103,7 +103,7 @@ test("a key stored for the provider wins over the definition's own source", asyn
 	delete process.env.RELAY_KEY;
 });
 
-test("a definition becomes an available model, and one id keeps one provider object", async (t) => {
+test("a definition becomes an available model, and pi keeps one provider object through every edit", async (t) => {
 	t.after(() => delete process.env.RELAY_KEY);
 	const dir = agentDir();
 	await addProviderDef(dir, definition);
@@ -117,10 +117,10 @@ test("a definition becomes an available model, and one id keeps one provider obj
 	process.env.RELAY_KEY = "sk-test";
 	assert.deepEqual(await engine.models.checkAuth("relay"), { type: "api_key", source: "provider-def:relay" });
 	assert.ok((await engine.models.getAvailable()).some((m) => m.provider === "relay" && m.id === "gpt-x"));
-	// A publish reuses the object; a reload after a change swaps it and drops a removed one.
 	assert.equal(engine.models.getProvider("relay"), provider);
-	assert.equal(engine.models.getProvider("relay"), engine.definedProviders[0]);
-	// An edit swaps the object; an unchanged file keeps it.
+	const offered = engine.definedProviders[0]!;
+	const selected = offered.getModels()[0]!; // as a session holds it
+	// An edit swaps the engine's own object; an unchanged file keeps it.
 	await saveProviderDefs(dir, {
 		version: 1,
 		providers: [{ ...definition, baseUrl: "https://relay2.example/v1", models: [{ ...definition.models[0], id: "gpt-y" }] }],
@@ -130,12 +130,49 @@ test("a definition becomes an available model, and one id keeps one provider obj
 	assert.notEqual(swapped, provider);
 	assert.deepEqual(swapped?.getModels().map((m) => m.id), ["gpt-y"]);
 	assert.equal(swapped?.getModels()[0]?.baseUrl, "https://relay2.example/v1");
-	assert.equal(engine.models.getProvider("relay"), engine.definedProviders[0]);
+	// PI WEB ignores a second registration of an id it knew at startup.
+	assert.equal(engine.definedProviders[0], offered);
+	assert.deepEqual(offered.getModels().map((m) => [m.id, m.baseUrl]), [["gpt-y", "https://relay2.example/v1"]]);
 	engine.reloadDefinitions();
 	assert.equal(engine.models.getProvider("relay"), swapped);
 	await removeProviderDef(dir, "relay");
 	engine.reloadDefinitions();
 	assert.equal(engine.models.getProvider("relay"), undefined);
+	assert.deepEqual([engine.definedProviders, offered.getModels(), await offered.auth.apiKey?.check?.({} as never)], [[], [], undefined]);
+	assert.throws(() => offered.streamSimple(selected, { messages: [] } as never), /relay\/gpt-x is no longer defined/);
+});
+
+test("a session goes on at the address and with the key its provider has now", async () => {
+	const dir = agentDir();
+	const relay = (host: string) => ({ ...definition, api: "anthropic-messages", baseUrl: `https://${host}.example`, auth: { kind: "key", key: `sk-${host}` } });
+	await addProviderDef(dir, relay("first"));
+	const provider = new PmaEngine(dir).definedProviders[0]!; // what PI WEB holds from its start on
+	const model = provider.getModels()[0]!;
+	await removeProviderDef(dir, "relay");
+	await addProviderDef(dir, relay("second"));
+	const asked: string[] = [];
+	const fetchStub = (async (input: RequestInfo | URL) => {
+		asked.push(new URL(String(input)).host);
+		return new Response("event: message_stop\ndata: {}\n\n", { headers: { "content-type": "text/event-stream" } });
+	}) as typeof fetch;
+	const { auth } = (await provider.auth.apiKey!.resolve({} as never))!;
+	assert.equal(auth.apiKey, "sk-second");
+	for await (const _event of provider.streamSimple(model, { messages: [{ role: "user", content: "hi", timestamp: 0 }] } as never, { ...auth, fetch: fetchStub } as never)) break;
+	assert.deepEqual(asked, ["second.example"]);
+});
+
+test("pi's copy of a definition from before an edit is not taken for another extension's provider", async () => {
+	const dir = agentDir();
+	await addProviderDef(dir, { ...definition, auth: { kind: "key", key: "old" } });
+	const routes = new PmaEngine(dir); // the copy PI WEB loaded at startup
+	const registered = routes.definedProviders[0]!;
+	await removeProviderDef(dir, "relay");
+	routes.catchUp();
+	new PmaEngine(dir).importProvider(registered); // a session's, which finds it still registered in pi
+	assert.throws(() => routes.resolve({ provider: "relay", model: "gpt-x" }), /Unknown model/);
+	await addProviderDef(dir, { ...definition, baseUrl: "https://relay2.example/v1", auth: { kind: "key", key: "new" } });
+	routes.catchUp();
+	assert.equal(routes.resolve({ provider: "relay", model: "gpt-x" }).model.baseUrl, "https://relay2.example/v1");
 });
 
 test("a definition is served by the transport of its own model's shape", async () => {

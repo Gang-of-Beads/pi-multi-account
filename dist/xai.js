@@ -1,4 +1,4 @@
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/device-code.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/device-code.js
 var CANCEL_MESSAGE = "Login cancelled";
 var TIMEOUT_MESSAGE = "Device flow timed out";
 var SLOW_DOWN_TIMEOUT_MESSAGE = "Device flow timed out after one or more slow_down responses. This is often caused by clock drift in WSL or VM environments. Please sync or restart the VM clock and try again.";
@@ -56,7 +56,7 @@ async function pollOAuthDeviceCodeFlow(options) {
   throw new Error(slowDownResponses > 0 ? SLOW_DOWN_TIMEOUT_MESSAGE : TIMEOUT_MESSAGE);
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/xai.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/xai.js
 var XAI_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828";
 var XAI_SCOPE = "openid profile email offline_access grok-cli:access api:access";
 var XAI_DEVICE_CODE_URL = "https://auth.x.ai/oauth2/device/code";

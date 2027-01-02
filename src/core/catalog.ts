@@ -10,6 +10,8 @@ export const CODEX_FLOOR = "0.170.0";
 export const GROK_FLOOR = "1.0.13";
 const HOUR = 3_600_000;
 const FRESH_MS = 15 * 60_000;
+/** An Anthropic token does not say whose it is, so each new one has a list of its own here. The latest lists serve every account. */
+const KEPT_LISTS = 50;
 const published = new Map<string, string>();
 export const publishedVersion = (id: string): string | undefined => published.get(id);
 export function clientVersion(id: string): string {
@@ -287,10 +289,10 @@ export class ModelCatalog {
 				/* Only this disposable cache may be rebuilt after invalid JSON. */
 			}
 			const entries = { ...(old.entries ?? {}) };
-			for (const [key, entry] of Object.entries(fresh.entries)) if (!entries[key] || entries[key].at <= entry.at) entries[key] = entry;
+			for (const [key, entry] of Object.entries(fresh.entries)) if (!(entries[key]?.at > entry.at)) entries[key] = entry;
 			const value: CatalogFile = {
 				version: 1,
-				entries,
+				entries: Object.fromEntries(Object.entries(entries).filter(([, { at }]) => at > 0).sort(([, a], [, b]) => b.at - a.at).slice(0, KEPT_LISTS)),
 				published: { ...old.published, ...fresh.published },
 				metadata: (old.metadata?.at ?? 0) > (fresh.metadata?.at ?? 0) ? old.metadata : fresh.metadata,
 			};
@@ -299,14 +301,19 @@ export class ModelCatalog {
 	}
 }
 
-export function chatgptAccountId(access: string | undefined): string | undefined {
+/** What a JWT says about its holder; undefined for any other token. */
+export function tokenClaims(access: string | undefined): Record<string, unknown> | undefined {
 	try {
-		const p = JSON.parse(Buffer.from(access?.split(".")[1] ?? "", "base64url").toString());
-		const id = p?.["https://api.openai.com/auth"]?.chatgpt_account_id;
-		return typeof id === "string" ? id : undefined;
+		const claims: unknown = JSON.parse(Buffer.from(access?.split(".")[1] ?? "", "base64url").toString());
+		return record(claims) ? claims : undefined;
 	} catch {
 		return undefined;
 	}
+}
+export function chatgptAccountId(access: string | undefined): string | undefined {
+	const auth = tokenClaims(access)?.["https://api.openai.com/auth"];
+	const id = record(auth) ? auth["chatgpt_account_id"] : undefined;
+	return typeof id === "string" ? id : undefined;
 }
 
 /** Vendor availability is authoritative; models.dev enriches it, never invents account entitlements. */

@@ -13,6 +13,7 @@
  *   accounts-menu.ts        /accounts (login, re-login, switch, rename, remove)
  *   subscription-import.ts  /sub-accounts, /sub-import, first-run import
  *   session-state.ts        which account a session uses + footer status
+ *   pinned-sessions.ts      moves a pinned session when its account is renamed or removed
  *   billing.ts              Claude Code user-agent, billing header, request shaping
  *   anthropic-shape.ts      prompt de-fingerprinting + transcript reasoning strip
  *   codex-fast.ts           /codex-fast, the Codex `priority` service tier pi loses
@@ -50,13 +51,15 @@
  *     shows up in `/model` and stays selected as `anthropic-<name>/<model>`
  *     (disable with PI_MULTI_ACCOUNT_ALIASES=0).
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { LocklessReadAccountStore } from "./account-store.ts";
 import { registerAccountsCommandOverride } from "./accounts-menu.ts";
 import { anthropicAdapter, patchedProviders } from "./adapters.ts";
-import { ALIAS_PREFIX } from "./aliases.ts";
+import { accountProviderId } from "./core/account-ids.ts";
 import { isApiKeyCredential } from "./core/credentials.ts";
+import { currentName } from "./core/renames.ts";
 import { registerPiProviders, sharedEngine } from "./pi-adapter.ts";
+import { PinnedSessions } from "./pinned-sessions.ts";
 import { attachShaping, registerBillingLayer } from "./billing.ts";
 import { applyCodexFast, fastEnabled, registerCodexFast } from "./codex-fast.ts";
 import { registerCodexPersistent } from "./codex-persistent.ts";
@@ -73,22 +76,23 @@ import {
 	markRunFinished,
 	markRunStarted,
 } from "./refresh.ts";
-import { createPoolRuntime, drainPoolNotices, isPoolProvider, lastPoolAccount } from "./pool.ts";
+import { createPoolRuntime, drainPoolNotices, isPoolProvider, lastPoolAccount, noteSpentAccount, sessionClosed, sessionOpened } from "./pool.ts";
 import { activityLine, recordActivity, resolveAccount } from "./activity.ts";
 import { registerPoolCommands } from "./pool-commands.ts";
-import { activeAnthropicToken, isAnthropicProvider, stripRefusedBoundsInTools } from "./provider-schema.ts";import { readPools } from "./pools-store.ts";
+import { isAnthropicProvider, stripRefusedBoundsInTools } from "./provider-schema.ts";
+import { NATIVE_POOL_NAME, readPools } from "./pools-store.ts";
 import { drainForeignChanges, formatForeignChange, storeObserver, summarizeForeignChanges } from "./store-watch.ts";
 import {
 	clearTurnFailure,
+	handActiveKey,
 	healActiveAccount,
 	noteTurnFailure,
-	pruneStaleAliasDefaultProvider,
-	restoreAliasSelection,
-	reportPinnedAliasAccount,
+	followRenamedDefaultProvider,
 	sessionKeyOf,
 	showStaleFailure,
 	updateBillingStatus,
 	warnAboutStoredNativeOAuth,
+	withdrawRetry,
 } from "./session-state.ts";
 import {
 	importClaudeAccounts,
@@ -177,6 +181,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const session = ctx.sessionManager.getSessionId();
 		runsBySession.set(session, (runsBySession.get(session) ?? 0) + 1);
 		markRunStarted();
+		withdrawRetry(sessionKeyOf(ctx));
+		pinned.note(ctx);
 	});
 	const releaseRun = (ctx: { sessionManager: { getSessionId(): string } }): void => {
 		const session = ctx.sessionManager.getSessionId();
@@ -197,12 +203,21 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	 * reports an honest "needs re-login".
 	 */
 	pi.on("after_provider_response", (event, ctx) => {
+		// Failovers observed mid-stream (where no UI context exists) are shown
+		// here, on the first provider response of the session afterwards.
+		// The routine "trying … next" line is info and stays in the log; an
+		// exhausted pool or a spent account is a warning, and a 401 is a warning
+		// of its own below.
+		for (const notice of drainPoolNotices(ctx.sessionManager.getSessionId(), ctx.model?.provider)) {
+			if (notice.level === "info") continue;
+			ctx.ui.notify(notice.message, notice.level);
+		}
 		const providerId = ctx.model?.provider;
 		if (!providerId) return;
 		const isPool = isPoolProvider(providerId);
-		if (!isPool && providerId !== "anthropic" && !providerId.startsWith(ALIAS_PREFIX)) return;
+		const pin = core.pinnedAccount(providerId);
+		if (!isPool && providerId !== "anthropic" && pin?.provider !== "anthropic") return;
 		if (event.status < 400) {
-			clearTurnFailure(sessionKeyOf(ctx), ctx);
 			// Only the status is known when the headers arrive: a 2xx can still fail on the
 			// body, which is exactly how the gateway reports its client-fingerprint block.
 			// The stream outcome is logged where it happens, as `pool.failover` with a
@@ -213,10 +228,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				try {
 					const state = await store.readProviderAsync("anthropic");
 					const account = isPool
-						? lastPoolAccount(providerId)
-						: providerId.startsWith(ALIAS_PREFIX)
-							? providerId.slice(ALIAS_PREFIX.length)
-							: state.active;
+						? lastPoolAccount(providerId, ctx.sessionManager.getSessionId())
+						: pin === undefined
+							? state.active
+							: (currentName(core.agentDir, "anthropic", pin.account, state.accounts) ?? pin.account);
 					logError("response.rejected", {
 						provider: providerId,
 						status: event.status,
@@ -224,8 +239,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 						requestId: event.headers["request-id"] ?? event.headers["x-request-id"],
 						credential: account ? credentialSummary(state.accounts[account]) : undefined,
 					});
-					if (!account) return;
-				noteTurnFailure(sessionKeyOf(ctx), account);
+					// A pool marks the account that failed and announces it itself; by now it may be serving from another.
+					if (!account || isPool) return;
 					if (event.status === 401) {
 						markCredentialSuspect("anthropic", account, `provider answered 401 for ${providerId}`);
 						ctx.ui.notify(
@@ -241,56 +256,69 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				}
 			})();
 		}
-		// Failovers observed mid-stream (where no UI context exists) are shown
-		// here, on the first provider response of the session afterwards.
-		// Same rule for failovers: the routine "retrying with" line is info, an
-		// exhausted pool is a warning, and a 401 is a warning of its own below.
-		for (const notice of drainPoolNotices()) {
-			if (notice.level === "info") continue;
-			ctx.ui.notify(notice.message, notice.level);
-		}
 	});
 
-	// One line per answered turn, attributed to the account that served it, for the Accounts page's charts.
-	pi.on("message_end", (event, ctx) => {
+	// Which model a turn went to, and what the store said when its request went out: both the model and the account
+	// may be switched while the answer is still coming.
+	const askedWith = new Map<string, { model: ExtensionContext["model"]; stored?: ReturnType<typeof store.readAsync> }>();
+	pi.on("turn_start", (_event, ctx) => {
+		askedWith.set(ctx.sessionManager.getSessionId(), { model: ctx.model });
+	});
+	pi.on("before_provider_request", ({ payload }, ctx) => {
+		const asked = askedWith.get(ctx.sessionManager.getSessionId());
+		// Pi keeping a cache warm is no turn, and a pool asks once per account for the same one.
+		if (asked === undefined || asked.stored !== undefined) return;
+		// Another extension may have picked the model as the turn started.
+		if (ctx.model?.id !== asked.model?.id && ctx.model?.id === (payload as { model?: unknown } | undefined)?.model) asked.model = ctx.model;
+		asked.stored = store.readAsync();
+		asked.stored.catch(() => undefined); // said where it is used
+	});
+
+	// One line per answered turn, attributed to the account that served it, for the Accounts page's charts; and
+	// which account a turn failed on, which the headers alone do not tell: a plan can run out in the stream.
+	pi.on("message_end", async (event, ctx) => {
+		if ((event.message as { role?: string }).role !== "assistant") return;
+		const asked = askedWith.get(ctx.sessionManager.getSessionId());
+		askedWith.delete(ctx.sessionManager.getSessionId());
 		// The session's model names the alias or pool that was picked (`anthropic-work`); the message
 		// itself carries the canonical provider the alias delegated to, which loses the account.
-		const providerId = ctx.model?.provider ?? (event.message as { provider?: string }).provider;
-		if (!providerId || (event.message as { role?: string }).role !== "assistant") return;
+		const providerId = asked?.model?.provider ?? ctx.model?.provider ?? (event.message as { provider?: string }).provider;
+		if (!providerId) return;
 		// Read now, before any await: the pool's "last account" moves with the next request.
-		const servedBy = isPoolProvider(providerId) ? lastPoolAccount(providerId) : undefined;
-		void (async () => {
-			try {
-				const all = await store.readAsync();
-				const resolved = resolveAccount(providerId, {
-					accounts: (canonical) => {
-						const state = all.providers[canonical as keyof typeof all.providers];
-						return { names: Object.keys(state?.accounts ?? {}), active: state?.active };
-					},
-					poolAccount: () => servedBy,
-					isPool: (id) => isPoolProvider(id),
-				});
-				const line = activityLine(event.message, resolved);
-				if (line) await recordActivity(line);
-			} catch (error) {
-				logError("activity.record_failed", { detail: errorMessage(error) });
-			}
-		})();
+		const pool = isPoolProvider(providerId) ? { account: lastPoolAccount(providerId, ctx.sessionManager.getSessionId()) } : undefined;
+		const { stopReason, timestamp } = event.message as { stopReason?: string; timestamp: number };
+		try {
+			const all = await (asked?.stored ?? store.readAsync());
+			// A session that could not move yet still goes by the name its account had.
+			const pin = core.pinnedAccount(providerId);
+			const now = pin && currentName(core.agentDir, pin.provider, pin.account, all.providers[pin.provider as keyof typeof all.providers]?.accounts ?? {});
+			const served = resolveAccount(pin && now ? accountProviderId(pin.provider, now) : providerId, all.providers, pool);
+			if (stopReason === "error") {
+				if (pool === undefined && served.account !== undefined) noteTurnFailure(sessionKeyOf(ctx), served.provider, served.account, timestamp);
+			} else if (stopReason !== "aborted") clearTurnFailure(sessionKeyOf(ctx), ctx);
+			const line = activityLine(event.message, served);
+			if (line) void recordActivity(line);
+		} catch (error) {
+			logError("activity.record_failed", { detail: errorMessage(error) });
+		}
 	});
+	// The switch that leaves a failed turn behind may come while it is still failing, and a move in the session
+	// tree may leave the turn itself behind.
+	// A reader who has just pressed Stop is not asked to go on.
+	pi.on("agent_settled", (event, ctx) => (event.aborted ? undefined : showStaleFailure(pi, store, ctx)));
+	pi.on("session_tree", (_event, ctx) => showStaleFailure(pi, store, ctx));
 
 	pi.on("agent_end", (_event, ctx) => {
 		releaseRun(ctx);
+		// A pool may have moved to another account while it answered.
+		void updateBillingStatus(store, ctx);
 		// The run is over, so rotating now is safe and keeps a long idle stretch
 		// from starting with a stale token.
 		void refreshLoop.refreshNow();
 	});
 
-	// A persisted `anthropic-<account>` defaultProvider is the point of the
-	// aliases, so it is kept. Only prune it when the account behind it is gone,
-	// which would otherwise leave startup pointing at a provider that can never
-	// be registered again.
 	try {
-		await pruneStaleAliasDefaultProvider(store);
+		await followRenamedDefaultProvider(store);
 	} catch (error) {
 		console.warn("pi-multi-account: settings default-provider check failed:", errorMessage(error));
 	}
@@ -328,18 +356,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 	}
 
-	// Heal FIRST, before pi-accounts' own session_start handler runs: if the
-	// active account was deleted (pi-accounts clears `active` without a
-	// fallback), the runtime stops injecting any Anthropic credential and pi
-	// hides the provider from /model. Auto-activate the first account instead.
-	pi.on("session_start", async () => {
-		try {
-			await healActiveAccount(store);
-		} catch (error) {
-			console.warn("pi-multi-account: active-account heal failed:", errorMessage(error));
-		}
-	});
-
 	// pi-accounts' extension is deliberately NOT registered: its runtime
 	// credential injection for `anthropic` is silently dropped by pi-web's
 	// frozen global provider policy, its read-back check then fails closed,
@@ -355,16 +371,24 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 
 	// Account providers, live catalogs, route models and the optional HTTP listener all
 	// share the standalone service's core. Pool ownership of native Anthropic is preserved.
-	const core = sharedEngine(store);
-	const aliases = registerPiProviders(pi, core, { skipNativeAnthropic: () => readPools().some((pool) => pool.name === "anthropic") });
+	const core = await sharedEngine(store);
+	const aliases = registerPiProviders(pi, core, {
+		skipNativeAnthropic: () => readPools().some((pool) => pool.name === "anthropic"),
+		onSpent: noteSpentAccount,
+	});
 	await aliases.bootstrap();
-	// A switch, rename or removal in another session reaches every live session's footer at once,
-	// instead of waiting for that session's next turn (#16).
+	const pinned = new PinnedSessions(pi, core, store);
+	// A switch, rename or removal in another session reaches every live session at once: its pin, its
+	// footer, and the note on a turn that failed on the account it has now left (#14, #16).
 	aliases.onStoreChange?.((contexts) => {
-		for (const context of contexts)
-			void reportPinnedAliasAccount(store, context)
+		if (contexts[0] !== undefined) void poolSync.follow(contexts[0]).catch((error: unknown) => logError("pool.follow_failed", { detail: errorMessage(error) }));
+		for (const context of contexts) {
+			void handActiveKey(context).catch((error: unknown) => logError("session.key_refresh_failed", { detail: errorMessage(error) }));
+			void pinned.follow(context)
 				.then(() => updateBillingStatus(store, context))
+				.then(() => showStaleFailure(pi, store, context))
 				.catch((error: unknown) => logError("session.status_refresh_failed", { detail: errorMessage(error) }));
+		}
 	});
 	registerCodexFast(pi);
 	registerCodexPersistent(pi);
@@ -385,9 +409,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Subscription import commands (subscription-import.ts).
 	registerClaudeImportCommands(pi, store, aliases, refreshLoop);
 
+	/**
+	 * Claude models pi does not know yet, for the pool called `anthropic` and for pi's own login. The provider of the
+	 * stored accounts lists them itself, and a list registered under its id would put pi's own in its place: that one
+	 * takes the token it was last given, run out or not.
+	 */
+	const offerAnthropicModels = (ctx: ExtensionContext | undefined): boolean =>
+		ctx?.modelRegistry?.getRegisteredNativeProvider?.("anthropic") !== undefined ||
+		registerAnthropicModels(pi, [...(ctx?.modelRegistry?.getAll?.() ?? []), ...core.models.getModels("anthropic")]);
 	// Aggregate pool management (pool-commands.ts).
-	const poolSync = registerPoolCommands(pi, store, poolRuntime);
-
+	const poolSync = registerPoolCommands(pi, store, poolRuntime, offerAnthropicModels);
 
 	// Per-session startup: finish a deferred import, sync aliases, re-pin the
 	// session's account, then report it in the footer.
@@ -403,13 +434,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		if (poolsReregistered) return;
 		poolsReregistered = true;
 		try {
-			for (const definition of readPools()) poolRuntime.registerPool(definition);
+			// A pool of another name has no rival, and has its models since the session started.
+			for (const definition of readPools()) if (definition.name === NATIVE_POOL_NAME) poolRuntime.registerPool(definition);
 			// The picker's catalogue for `anthropic`: the registry's own models plus any
 			// the installed pi-ai data predates. Done here because a registration that
 			// sets `models` replaces the list, so it has to carry the whole thing.
 			try {
-				const registered = registerAnthropicModels(pi, [...(ctx?.modelRegistry?.getAll?.() ?? []), ...core.models.getModels("anthropic")]);
-				if (!registered) logInfo("models.catalogue_skipped", { reason: "registry listed no anthropic models" });
+				if (!offerAnthropicModels(ctx)) logInfo("models.catalogue_skipped", { reason: "registry listed no anthropic models" });
 			} catch (error) {
 				logError("models.catalogue_failed", { detail: errorMessage(error) });
 			}
@@ -418,7 +449,42 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 	});
 
-	pi.on("session_start", async (_event, ctx) => {
+	// A message sent while its session is still being put back on its model waits for that: pi would ask the
+	// model it fell back to. The terminal lets a reader type before the extensions have started.
+	const opening = new Map<string, Promise<void>>();
+	pi.on("input", async (_event, ctx) => {
+		withdrawRetry(sessionKeyOf(ctx)); // before pi counts as busy with this message
+		await opening.get(sessionKeyOf(ctx));
+	});
+
+	pi.on("session_start", async (event, ctx) => {
+		const opened = openSession(event.reason, ctx);
+		opening.set(sessionKeyOf(ctx), opened);
+		try {
+			await opened;
+		} finally {
+			opening.delete(sessionKeyOf(ctx));
+		}
+		await refreshLoop.refreshNow();
+		refreshLoop.start();
+		await warnAboutStoredNativeOAuth(store, ctx);
+		await updateBillingStatus(store, ctx);
+		reportForeignStoreChanges(ctx);
+		await showStaleFailure(pi, store, ctx);
+	});
+
+	/** Everything a turn needs, from this machine alone: what is offered, and the session back on its model. */
+	async function openSession(reason: string, ctx: ExtensionContext): Promise<void> {
+		// A reload leaves the model as it is, also one that a move in the session tree left behind.
+		if (reason === "reload") pinned.chosen(ctx);
+		sessionOpened(ctx.sessionManager.getSessionId());
+		// Heal first: with the active account deleted and none in its place, nothing below has a credential
+		// for `anthropic`, and pi hides the provider from /model. The first account becomes the active one.
+		try {
+			await healActiveAccount(store);
+		} catch (error) {
+			console.warn("pi-multi-account: active-account heal failed:", errorMessage(error));
+		}
 		try {
 			// Re-register last. `registerProvider` merges per key and later
 			// extensions win, and this extension is not the only one registering the
@@ -434,7 +500,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		try {
 			// Before any turn, so `/model` offers a model newer than the installed
 			// pi-ai data without waiting for one; the turn-start pass re-syncs it.
-			registerAnthropicModels(pi, [...(ctx?.modelRegistry?.getAll?.() ?? []), ...core.models.getModels("anthropic")]);
+			offerAnthropicModels(ctx);
 		} catch (error) {
 			logError("models.catalogue_failed", { detail: errorMessage(error) });
 		}
@@ -452,11 +518,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// lives or dies on this value being the OAuth token (sent as a bearer)
 			// rather than the placeholder that only exists to satisfy the
 			// configured-provider check.
-			const token = activeAnthropicToken();
-			const runtime = (ctx.modelRegistry as unknown as { runtime?: { setRuntimeApiKey?: (providerId: string, apiKey: string) => Promise<void> } }).runtime;
-			if (token !== undefined && runtime?.setRuntimeApiKey !== undefined) {
-				await runtime.setRuntimeApiKey("anthropic", token);
-			}
+			await handActiveKey(ctx, true);
 		} catch (error) {
 			logError("schema.bounds_strip_failed", { detail: errorMessage(error) });
 		}
@@ -574,8 +636,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				console.warn("pi-multi-account: interactive import failed:", errorMessage(error));
 			}
 		}
-		await refreshLoop.refreshNow();
-		refreshLoop.start();
 		try {
 			await aliases.sync(ctx);
 		} catch (error) {
@@ -591,13 +651,9 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			console.error(`pi-multi-account: aggregate pools were not loaded: ${errorMessage(error)}`);
 			ctx.ui.notify(`Aggregate pools were not loaded: ${errorMessage(error)}`, "warning");
 		}
-		await restoreAliasSelection(pi, store, ctx);
-		await reportPinnedAliasAccount(store, ctx);
-		await warnAboutStoredNativeOAuth(store, ctx);
-		await updateBillingStatus(store, ctx);
-		reportForeignStoreChanges(ctx);
-		await showStaleFailure(sessionKeyOf(ctx), store, ctx);
-	});
+		await pinned.restore(ctx);
+		await pinned.follow(ctx);
+	}
 
 	// Every turn re-reads the store, so this is where a session finds out that
 	// something outside it changed which account it is about to talk to.
@@ -661,10 +717,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			previous: event.previousModel ? `${event.previousModel.provider}/${event.previousModel.id}` : undefined,
 			source: event.source,
 		});
-		if (event.model.provider.startsWith(ALIAS_PREFIX)) {
-			await reportPinnedAliasAccount(store, ctx);
-		}
+		if (event.source !== "restore") pinned.chosen(ctx);
+		await pinned.follow(ctx);
 		await updateBillingStatus(store, ctx);
+		await showStaleFailure(pi, store, ctx);
 		reportForeignStoreChanges(ctx);
 	});
 
@@ -672,7 +728,11 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// A session torn down mid-run must not leave the sweep permanently
 		// convinced that a run is still in flight.
 		releaseRun(ctx);
+		withdrawRetry(sessionKeyOf(ctx));
+		askedWith.delete(ctx.sessionManager.getSessionId());
+		sessionClosed(ctx.sessionManager.getSessionId());
 		refreshLoop.stop();
+		pinned.stop(ctx);
 		await aliases.stop(ctx);
 	});
 }

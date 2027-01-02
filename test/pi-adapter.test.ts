@@ -91,6 +91,7 @@ console.log("ok: Pi adapter compatibility refresh commands report discovery erro
 		definedProviders: [],
 		importProvider: () => undefined,
 		canonicalProvider: (id: string) => (id.startsWith("anthropic-") ? "anthropic" : id),
+		pinnedAccount: (id: string) => ({ provider: "anthropic", account: id.replace("anthropic-", "") }),
 		reloadDefinitions: () => undefined,
 		syncAccounts: async () => {
 			syncs++;
@@ -132,9 +133,9 @@ console.log("ok: Pi adapter compatibility refresh commands report discovery erro
 	accountBinding.watchStore(accountCtx, { watch: false }); // the poll alone must carry it
 	await new Promise((resolve) => setTimeout(resolve, 1200));
 	assert.equal(live.has("anthropic-personal"), true, "an account stored before the watcher starts goes live on the first tick");
-	assert.equal(syncs, 1, "the first tick reconciles once");
+	assert.equal(syncs, 2, "the first tick reconciles once, before and after the catalogues");
 	await new Promise((resolve) => setTimeout(resolve, 1200));
-	assert.equal(syncs, 1, "an unchanged account set then schedules nothing");
+	assert.equal(syncs, 2, "an unchanged account set then schedules nothing");
 	// And a removal takes it away again.
 	accountEngine.accountProviders = [{ id: "anthropic-work" }];
 	writeStore(["work"]);
@@ -147,7 +148,11 @@ console.log("ok: Pi adapter compatibility refresh commands report discovery erro
 	writeFileSync(storeFile, body(["work", "personal"]));
 	await new Promise((resolve) => setTimeout(resolve, 1200));
 	assert.equal(live.has("anthropic-personal"), true, "an account added while running goes live");
-	assert.equal(syncs, before + 1, "one login costs exactly one reconcile");
+	assert.equal(syncs, before + 2, "one login costs exactly one pass: before and after the catalogues");
+	// A pass that read the store before the login ends after it, and must not take the alias out again.
+	accountEngine.accountProviders = [{ id: "anthropic-work" }];
+	await accountBinding.sync(accountCtx);
+	assert.equal(live.has("anthropic-personal"), true, "an account that is stored keeps its alias");
 	await accountBinding.stop(accountCtx);
 	rmSync(dir, { recursive: true, force: true });
 	console.log("ok: an account added or removed while running goes live without a restart");

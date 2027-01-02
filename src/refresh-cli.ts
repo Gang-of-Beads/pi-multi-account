@@ -32,7 +32,8 @@
  */
 import { LocklessReadAccountStore } from "./account-store.ts";
 import { anthropicAdapter } from "./adapters.ts";
-import { fingerprint, logInfo } from "./debug-log.ts";
+import { fingerprint } from "./core/storage.ts";
+import { logInfo } from "./debug-log.ts";
 import { conciseRefreshFailure } from "./errors.ts";
 import { refreshAccountCredential } from "./refresh.ts";
 

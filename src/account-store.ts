@@ -1,9 +1,14 @@
 import { constants } from "node:fs";
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { accountProviderId, activeProviderId } from "./core/account-ids.ts";
+import { currentName, forgetNames, readRenames, restoreRenames, type Renames } from "./core/renames.ts";
 import { readJson } from "./core/storage.ts";
+import { logError } from "./debug-log.ts";
+import { errorMessage } from "./errors.ts";
+import { changeDefaultProvider } from "./pi-settings.ts";
 import { ACCOUNTS_FILE, type AccountsData, AccountStore, parseAccountsData } from "@narumitw/pi-accounts/src/account-store.ts";
 import { SUPPORTED_PROVIDER_IDS } from "@narumitw/pi-accounts/src/oauth.ts";
 import { FileAccountStorageBackend, type AccountStorageBackend } from "@narumitw/pi-accounts/src/storage.ts";
@@ -55,14 +60,41 @@ export class LocklessReadAccountStore extends AccountStore {
 		mutator: (data: AccountsData) => Promise<AccountsData>,
 		signal?: AbortSignal,
 	): Promise<AccountsData> {
-		const run = (): Promise<AccountsData> =>
-			new FileAccountStorageBackend(this.filePath).withLockAsync(async (current) => {
-				const next = await mutator(this.parse(current));
-				return { result: next, next: `${JSON.stringify(next, null, 2)}\n` };
-			}, signal);
+		const dir = dirname(this.filePath);
+		const run = async (): Promise<AccountsData> => {
+			let names: { before: Renames; recorded: Renames } | undefined;
+			let before: AccountsData | undefined;
+			try {
+				const stored = await new FileAccountStorageBackend(this.filePath).withLockAsync(async (current) => {
+					const known = readRenames(dir);
+					before = this.parse(current);
+					const next = await mutator(before);
+					await this.forgetNames(before, next);
+					names = { before: known, recorded: readRenames(dir) };
+					return { result: next, next: `${JSON.stringify(next, null, 2)}\n` };
+				}, signal);
+				await leaveRemovedDefault(dir, before!, stored);
+				return stored;
+			} catch (error) {
+				// Nothing was stored, so the accounts go by the names they had.
+				if (names !== undefined) await restoreRenames(dir, names.before, names.recorded).catch((failure: unknown) => logError("account.restore_names_failed", { detail: errorMessage(failure) }));
+				throw error;
+			}
+		};
 		const pending = this.writeTail.then(run, run);
 		this.writeTail = pending.catch(() => undefined);
 		return pending;
+	}
+
+	/** A sign-in must not fail over this note, so a failure is only logged. */
+	private async forgetNames(before: AccountsData, next: AccountsData): Promise<void> {
+		const names = (data: AccountsData, provider: string): string[] => Object.keys(data.providers[provider]?.accounts ?? {});
+		for (const provider of new Set([...Object.keys(before.providers), ...Object.keys(next.providers)])) {
+			const had = names(before, provider);
+			const has = names(next, provider);
+			await forgetNames(dirname(this.filePath), provider, has.filter((name) => !had.includes(name)), had.filter((name) => !has.includes(name)))
+				.catch((error: unknown) => logError("account.forget_names_failed", { provider, detail: errorMessage(error) }));
+		}
 	}
 
 	/** One write at a time in this process, as pi-accounts' own queue does. */
@@ -99,6 +131,15 @@ export class LocklessReadAccountStore extends AccountStore {
 			throw new Error(`${detail}. If this host was started before the account file was last written, restart it so it loads the current schema.`);
 		}
 	}
+}
+
+/** Pi's default provider may be the alias of an account that is gone now, an id nobody will register again. */
+async function leaveRemovedDefault(dir: string, before: AccountsData, now: AccountsData): Promise<void> {
+	for (const [provider, { accounts }] of Object.entries(before.providers))
+		for (const name of Object.keys(accounts))
+			if (currentName(dir, provider, name, now.providers[provider]?.accounts ?? {}) === undefined)
+				await changeDefaultProvider(accountProviderId(provider, name), activeProviderId(provider), dir)
+					.catch((error: unknown) => logError("account.leave_default_failed", { provider, detail: errorMessage(error) }));
 }
 
 /** A known id used only to check one foreign provider's state on its own; a separate document, so no collision. */

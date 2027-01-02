@@ -1,6 +1,4 @@
-// web/chains-plugin.ts
-var words = (target) => target.chain !== void 0 ? { title: target.chain, detail: "chain" } : { title: target.provider ?? "?", detail: target.accounts === void 0 || target.accounts.length === 0 ? "active account" : target.accounts.join(", ") };
-var line = (target) => Object.values(words(target)).join(" \xB7 ");
+// web/rungs.ts
 function moved(list, from, to) {
   const next = [...list];
   next.splice(to, 0, ...next.splice(from, 1));
@@ -10,29 +8,109 @@ function dropIndex(boxes, from, by) {
   const held = boxes[from];
   return boxes.filter((box, index) => index !== from && (box.top + box.bottom) / 2 <= (index < from ? held.top : held.bottom) + by).length;
 }
-var STYLE = `
+var RUNGS_STYLE = `
+	.rungs { margin: 0; padding: 0; list-style: none; border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md, 8px); overflow: hidden; }
+	.rung { display: flex; align-items: center; min-height: 48px; background: var(--pi-surface); }
+	.rung + .rung { border-top: 1px solid var(--pi-border-muted); }
+	.rung.held { position: relative; z-index: 1; background: var(--pi-surface-hover); }
+	.name { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--pi-space-4, 8px); padding: var(--pi-space-4, 8px) 0; overflow-wrap: anywhere; }
+	.name > span:first-child { color: var(--pi-text); font-weight: var(--pi-weight-semibold, 600); }
+	.name > span + span { color: var(--pi-muted); }
+	.icon { flex: none; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--pi-muted); cursor: pointer; }
+	.icon:hover { color: var(--pi-text); }
+	.icon:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: -2px; }
+	.icon:disabled { visibility: hidden; }
+	.handle { cursor: grab; touch-action: none; }
+	.held .handle { cursor: grabbing; }
+	.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+`;
+function drag(event, from, list) {
+  const handle = event.currentTarget;
+  const held = handle.closest(".rung");
+  if (held?.parentElement == null || event.button !== 0) return;
+  const rungs = [...held.parentElement.children];
+  const boxes = rungs.map((rung) => rung.getBoundingClientRect());
+  const height = boxes[from].height;
+  let to = from;
+  handle.setPointerCapture(event.pointerId);
+  held.classList.add("held");
+  const over = (move) => {
+    if (move.pointerId !== event.pointerId) return;
+    const by = Math.min(Math.max(move.clientY - event.clientY, boxes[0].top - boxes[from].top), boxes.at(-1).bottom - boxes[from].bottom);
+    to = dropIndex(boxes, from, by);
+    rungs.forEach((rung, index) => {
+      const shift2 = index === from ? by : index > from && index <= to ? -height : index < from && index >= to ? height : 0;
+      rung.style.transform = shift2 === 0 ? "" : `translateY(${String(shift2)}px)`;
+    });
+  };
+  const end = (last) => {
+    if (last.pointerId !== event.pointerId) return;
+    handle.removeEventListener("pointermove", over);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("pointercancel", end);
+    held.classList.remove("held");
+    for (const rung of rungs) rung.style.transform = "";
+    if (last.type === "pointerup" && to !== from) list.move(from, to);
+  };
+  handle.addEventListener("pointermove", over);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+function shift(event, from, to, list) {
+  if (to < 0 || to >= list.rungs.length) return;
+  const pressed = event.currentTarget;
+  const rungs = pressed.closest(".rungs");
+  list.move(from, to);
+  const rung = rungs?.children[to];
+  rung?.querySelector(to > 0 && pressed.classList.contains("up") ? ".up" : ".handle")?.focus();
+  const said = rungs?.nextElementSibling;
+  if (said) said.textContent = `${list.rungs[from].title} is now ${String(to + 1)} of ${String(list.rungs.length)}`;
+}
+function nudge(event, from, list) {
+  const by = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+  if (by === 0) return;
+  event.preventDefault();
+  shift(event, from, from + by, list);
+}
+function renderRungs(html, svg, list) {
+  return html`<ol class="rungs">${list.rungs.map(({ title, detail }, index) => {
+    const name = detail === void 0 ? title : `${title} \xB7 ${detail}`;
+    return html`<li class="rung">
+			<button type="button" class="icon handle" title="Drag to reorder" aria-label=${`Move ${name}, ${String(index + 1)} of ${String(list.rungs.length)}; arrow keys move it`}
+				@pointerdown=${(event) => {
+      drag(event, index, list);
+    }}
+				@keydown=${(event) => {
+      nudge(event, index, list);
+    }}>${svg`<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" fill="currentColor"><circle cx="2" cy="3" r="1.3"/><circle cx="8" cy="3" r="1.3"/><circle cx="2" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="2" cy="13" r="1.3"/><circle cx="8" cy="13" r="1.3"/></svg>`}</button>
+			<span class="name"><span>${title}</span>${detail === void 0 ? "" : html`<span>${detail}</span>`}</span>
+			<button type="button" class="icon up" title="Move up" aria-label=${`Move ${name} up`} ?disabled=${index === 0}
+				@click=${(event) => {
+      shift(event, index, index - 1, list);
+    }}>${svg`<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`}</button>
+			${list.remove === void 0 ? "" : html`<button type="button" class="icon" title="Remove" aria-label=${`Remove ${name}`}
+				@click=${() => {
+      list.remove(index);
+    }}>${svg`<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`}</button>`}
+		</li>`;
+  })}</ol><span class="said" role="status"></span>`;
+}
+
+// web/chains-plugin.ts
+var words = (target) => target.chain !== void 0 ? { title: target.chain, detail: "chain" } : { title: target.provider ?? "?", detail: target.accounts === void 0 || target.accounts.length === 0 ? "active account" : target.accounts.join(", ") };
+var line = (target) => Object.values(words(target)).join(" \xB7 ");
+var STYLE = `${RUNGS_STYLE}
 	.edit { display: grid; gap: var(--pi-space-6, 16px); padding-top: var(--pi-space-2, 4px); }
 	.part { display: grid; gap: var(--pi-space-3, 6px); min-width: 0; }
 	.label { color: var(--pi-muted); font-size: var(--pi-text-xs, 12px); font-weight: var(--pi-weight-semibold, 600); }
 	.hint { color: var(--pi-muted); font-size: var(--pi-text-xs, 12px); }
 	.error { margin: 0; color: var(--pi-danger); }
-	.rungs { margin: 0; padding: 0; list-style: none; border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md, 8px); overflow: hidden; }
-	.rung { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; min-height: 48px; background: var(--pi-surface); }
-	.rung + .rung { border-top: 1px solid var(--pi-border-muted); }
-	.rung.held { position: relative; z-index: 1; background: var(--pi-surface-hover); }
-	.name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--pi-space-4, 8px); padding: var(--pi-space-4, 8px) 0; overflow-wrap: anywhere; }
-	.name > span:first-child { color: var(--pi-text); font-weight: var(--pi-weight-semibold, 600); }
-	.name > span:last-child { color: var(--pi-muted); }
-	.icon { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--pi-muted); cursor: pointer; }
-	.icon:hover { color: var(--pi-text); }
-	.handle { cursor: grab; touch-action: none; }
-	.held .handle { cursor: grabbing; }
 	.add, .field { box-sizing: border-box; width: 100%; min-height: 44px; padding: 0 var(--pi-space-5, 12px); border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md, 8px); background: var(--pi-surface); color: var(--pi-text); font: inherit; }
 	.add { appearance: none; border-style: dashed; background: transparent; color: var(--pi-muted); text-align: center; text-align-last: center; cursor: pointer; }
 	.add:hover { color: var(--pi-text); }
 	.add option, .add optgroup { background: var(--pi-surface); color: var(--pi-text); }
 	.field::placeholder { color: var(--pi-muted); }
-	.icon:focus-visible, .add:focus-visible, .field:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: -2px; }
+	.add:focus-visible, .field:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: -2px; }
 	.buttons { display: flex; flex-wrap: wrap; gap: var(--pi-space-4, 8px); }
 `;
 var plugin = {
@@ -121,69 +199,11 @@ var plugin = {
         state.open.add(name);
       });
     };
-    const drag = (event, chain, from) => {
-      const handle = event.currentTarget;
-      const held = handle.closest(".rung");
-      if (held?.parentElement == null || event.button !== 0) return;
-      const rungs = [...held.parentElement.children];
-      const boxes = rungs.map((rung2) => rung2.getBoundingClientRect());
-      const height = boxes[from].height;
-      let to = from;
-      handle.setPointerCapture(event.pointerId);
-      held.classList.add("held");
-      const over = (move) => {
-        if (move.pointerId !== event.pointerId) return;
-        const by = Math.min(Math.max(move.clientY - event.clientY, boxes[0].top - boxes[from].top), boxes.at(-1).bottom - boxes[from].bottom);
-        to = dropIndex(boxes, from, by);
-        rungs.forEach((rung2, index) => {
-          const shift = index === from ? by : index > from && index <= to ? -height : index < from && index >= to ? height : 0;
-          rung2.style.transform = shift === 0 ? "" : `translateY(${String(shift)}px)`;
-        });
-      };
-      const end = (last) => {
-        if (last.pointerId !== event.pointerId) return;
-        handle.removeEventListener("pointermove", over);
-        handle.removeEventListener("pointerup", end);
-        handle.removeEventListener("pointercancel", end);
-        held.classList.remove("held");
-        for (const rung2 of rungs) rung2.style.transform = "";
-        if (last.type === "pointerup" && to !== from) save({ ...chain, targets: moved(chain.targets, from, to) });
-      };
-      handle.addEventListener("pointermove", over);
-      handle.addEventListener("pointerup", end);
-      handle.addEventListener("pointercancel", end);
-    };
-    const nudge = (event, chain, from) => {
-      const to = from + (event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0);
-      if (to === from) return;
-      event.preventDefault();
-      if (to < 0 || to >= chain.targets.length) return;
-      const rungs = event.currentTarget.closest(".rungs");
-      save({ ...chain, targets: moved(chain.targets, from, to) });
-      rungs?.querySelectorAll(".handle")[to]?.focus();
-    };
     const add = (event, chain) => {
       const select = event.target;
       const target = JSON.parse(select.value);
       select.value = "";
       save({ ...chain, targets: [...chain.targets, target] });
-    };
-    const rung = (chain, target, index) => {
-      const { title, detail } = words(target);
-      return html`<li class="rung">
-				<button type="button" class="icon handle" title="Drag to reorder" aria-label=${`Move ${line(target)}, ${String(index + 1)} of ${String(chain.targets.length)}; arrow keys move it`}
-					@pointerdown=${(event) => {
-        drag(event, chain, index);
-      }}
-					@keydown=${(event) => {
-        nudge(event, chain, index);
-      }}>${svg`<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" fill="currentColor"><circle cx="2" cy="3" r="1.3"/><circle cx="8" cy="3" r="1.3"/><circle cx="2" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="2" cy="13" r="1.3"/><circle cx="8" cy="13" r="1.3"/></svg>`}</button>
-				<span class="name"><span>${title}</span><span>${detail}</span></span>
-				<button type="button" class="icon" title="Remove" aria-label=${`Remove ${line(target)}`}
-					@click=${() => {
-        save({ ...chain, targets: chain.targets.filter((_, at) => at !== index) });
-      }}>${svg`<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`}</button>
-			</li>`;
     };
     const picker = (chain) => {
       const option = (target, text) => html`<option value=${JSON.stringify(target)}>${text}</option>`;
@@ -208,7 +228,15 @@ var plugin = {
 				${error === void 0 ? "" : html`<p class="error" role="alert">Not saved: ${error}</p>`}
 				<div class="part">
 					<span class="label">Tried in this order</span>
-					${chain.targets.length === 0 ? "" : html`<ol class="rungs">${chain.targets.map((target, index) => rung(chain, target, index))}</ol>`}
+					${chain.targets.length === 0 ? "" : renderRungs(html, svg, {
+        rungs: chain.targets.map(words),
+        move: (from, to) => {
+          save({ ...chain, targets: moved(chain.targets, from, to) });
+        },
+        remove: (index) => {
+          save({ ...chain, targets: chain.targets.filter((_, at) => at !== index) });
+        }
+      })}
 					${picker(chain)}
 				</div>
 				<label class="part">
@@ -318,7 +346,5 @@ var plugin = {
 var chains_plugin_default = plugin;
 export {
   chains_plugin_default as default,
-  dropIndex,
-  moved,
   words
 };

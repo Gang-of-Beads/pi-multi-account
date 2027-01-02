@@ -10,19 +10,22 @@ See the [gateway and v1 architecture guide](docs/gateway.md) for standalone oper
 - Import existing Claude Code sign-ins and expose pinned `anthropic-<name>` providers in `/model`.
 - Send Claude Code-style billing metadata for Anthropic OAuth (`sk-ant-oat...`) requests.
 - Shape the request body so Anthropic's payload classifier stops answering with `You're out of extra usage` or the `reasoning_extraction` refusal. See [Request shaping](#request-shaping).
-- Create aggregate pools that fail over to another Anthropic account on 401/403/408/429/5xx errors before output starts.
+- Create aggregate pools that fail over to another Anthropic account on 401/402/403/408/429/5xx errors, or on a plan or balance that is used up, before output starts.
 
 ## Accounts page in PI WEB
 
 `/accounts` works in a terminal, and the same store is a **Go to** page in PI WEB while this package is installed there. From top to bottom:
 
-- **Overview** — one line with the last 24 hours' tokens, turns and cost. Opened, it charts tokens per hour (or per day over 7 days) and breaks them down by account, model or provider. Turns are counted from 1.8.0 on: every answered turn in a pi session is logged with the account that actually served it (`pi-multi-account-activity.jsonl`), and gateway requests come from the gateway's own log.
-- **How requests are served** — each aggregate (an Anthropic pool) with its fallback order and which members can answer right now (`personal → work (limit reached)`, "1 of 2 usable"), each provider that only uses its active account, and each saved `pma/<route>`.
-- **Accounts per provider** — every stored account with its remaining allowance (read for all subscription accounts when the page opens, and on **Refresh usage**), its place in the fallback, and its health; an account on a spent window says whether overage still serves it. Opening a row shows a bar per quota window, the remaining share over the last 7 days, its own hourly use, and **Sign in again** / **Remove** (removal asks first); a pool row opens its order, moved one rung at a time. pi's own login appears where it is a real way back; providers with nothing set up are named in one line.
+- **The first line** says whether the next request can be answered, and whether it costs extra: an account on paid extra usage, or an API key that stands behind a subscription in the pool's order. With nothing wrong it says that.
+- **How requests are served** — one row per [pool](#pools-and-failover) and route, with the accounts in the order the next request tries them and their state (`work (extra) → personal (low)`). A pool goes on with the account that answered last, also when one before it can answer again; its opened row says so, and **Start with …** sends it back to its first one. Opened, a pool's order can be changed: drag an account, move it with the arrow keys, or press **Move up**. A pool that holds every account follows the active one, and offers **Try first** instead. Fallback chains have a page of their own.
+- **Spend** — the last 24 hours' tokens, turns and cost. Opened, it charts them per hour (or per day over 7 days) by account, model or provider. Every answered turn in a pi session is logged with the account that served it (`pi-multi-account-activity.jsonl`); gateway requests come from the gateway's own log.
+- **Accounts per provider** — each stored account with its place in the order, its remaining allowance and its state; an account on a spent window says whether paid extra usage still serves it. Opening a row shows a bar per quota window, the remaining share over the last 7 days, its own hourly use, and **Sign in again** / **Remove** (removal asks first). Providers with nothing set up are named in one line.
+
+OpenAI has no allowance this package may read for an OpenAI account ([openai/codex#54219](https://github.com/openai/codex/issues/54219)), so its row shows the account's own use and links to OpenAI's usage page.
 
 The allowance is sampled every 15 minutes while PI WEB runs (`pi-multi-account-quota.jsonl`), so the 7-day line has points with the page closed. Reading it renews a lapsed token first, so an idle machine shows its allowance rather than a false "needs sign-in"; a renewal that fails is reported as such. Changes made elsewhere — `/accounts`, another device — appear on an open page within a couple of seconds; nothing here needs a restart.
 
-Sign-in and re-sign-in stay in a session's `/accounts` (that is where the browser flow lives); the page lists, switches, removes and reports.
+**Add account** and **Sign in again** run on the page for the providers that allow it; the others are named there with a pointer to `/accounts` in a session.
 
 ## Compatibility
 
@@ -81,7 +84,7 @@ Create a pool with an ordered account list:
 /pool-create team personal work
 ```
 
-Then select `team/<model>` in `/model`. The pool tries one account at a time and retries the same request with the next account only before any content has streamed. An attempt is worth another account when it never answered (a timeout, a stream that threw), when it answered with a retryable status (401/403/408/429, 5xx), or when it answered `200` and the stream then failed — the shape the Anthropic gateway uses for its client-fingerprint block. It has no cooldown or retry-after scheduler; a failed account is simply no longer the next starting point.
+Then select `team/<model>` in `/model`. The pool tries one account at a time and retries the same request with the next account only before any content has streamed. An attempt is worth another account when it never answered (a timeout, a stream that threw), when it answered with a retryable status (401/402/403/408/429, 5xx), when the answer says the plan or the balance is used up whatever its status, or when it answered `200` and the stream then failed — the shape the Anthropic gateway uses for its client-fingerprint block. It has no cooldown or retry-after scheduler; a failed account is simply no longer the next starting point.
 
 The one pace control is for the case where nothing works anywhere: after three consecutive requests in which every account failed, the next request waits before its first attempt, doubling from 1 s to a 30 s ceiling. A request that streams anything clears the streak, and a request more than a minute after the last failure does not count as part of one — coming back to a session later never makes you wait. The pool's error says so when it fires, and logs `pool.stall_pause`.
 
@@ -89,7 +92,9 @@ The one pace control is for the case where nothing works anywhere: after three c
 PI_MULTI_ACCOUNT_LOG=debug; tail -f ~/.pi/agent/pi-multi-account.log | grep stall
 ```
 
-A pool named `anthropic` deliberately replaces the native Anthropic provider, so `anthropic/<model>` also fails over. All pools are stored in `~/.pi/agent/pi-multi-account-pools.json` and are restored at session start.
+A pool named `anthropic` deliberately replaces the native Anthropic provider, so `anthropic/<model>` also fails over. All pools are stored in `~/.pi/agent/pi-multi-account-pools.json` and are restored at session start. A session on a pool that is deleted goes on with the first account the pool named, and says so.
+
+When a turn fails on an account and you switch to another one, the session asks whether to try that turn again there.
 
 ## Commands
 
@@ -206,7 +211,7 @@ A successful `/compact` therefore no longer carries the assistant's reasoning in
 
 Select your existing OpenAI Responses or Codex Responses model and run `/codex-persistent on` while idle. No separate Codex login or credential migration is required. PMA keeps the mode **off** during two short synthetic requests: the model must call the local `pma_current_time` function, then continue with the returned timestamp. Both requests use Persistent wire settings and the selected connection's model registry. No project files or conversation are sent in the check. It can consume tokens; the 60-second client timeout is not a server-side generation or cost limit (ChatGPT connections may omit the requested output-token limit).
 
-Use `/codex-persistent status` to see the latest state, `/codex-persistent on` to retry a failed check, and `/codex-persistent off` to cancel validation or stop applying the mode to subsequent requests. A bare command toggles it. Stop an in-flight task with the normal Stop control. Model/connection changes, including credential replacement or rotation, require another check; a check cancelled by a new turn cannot enable the mode afterward. Overrides live in memory for the current session only: fork, reload and new sessions start off.
+Use `/codex-persistent status` to see the latest state, `/codex-persistent on` to retry a failed check, and `/codex-persistent off` to cancel validation or stop applying the mode to subsequent requests. A bare command toggles it. Stop an in-flight task with the normal Stop control. Another model, account or address needs another check; a token the login renews by itself does not. A check cancelled by a new turn cannot enable the mode afterward. Overrides live in memory for the current session only: fork, reload and new sessions start off.
 
 This is experimental, not a new `/thinking` level or a promise that every OpenAI account supports Persistent. Like the [Codex client](https://github.com/openai/codex/blob/rust-v0.178.0/codex-rs/protocol/src/openai_models/reasoning_effort.rs), PMA uses `disabled` instead of fixed effort on the wire and supplies time and task guidance. Your normal thinking selection is unchanged. The clock is an ordinary Pi-executed function, not a server-hosted `clock` tool. Failed validation stays off with a retry action; a later backend rejection disables the mode without replaying the task. A successful check establishes the short tool loop on that connection, not entitlement or sustained execution.
 
@@ -223,7 +228,6 @@ The extension has to do this because pi loses the field on the way: pi-ai's `ope
 ## Troubleshooting
 
 - **`anthropic` is absent from `/model`:** add or select an account in `/accounts`, then `/reload`.
-- **Deleted aliases remain:** run `/reload`; session startup removes stale `anthropic-<name>` providers.
 - **`/sub-accounts` finds nothing:** confirm Claude Code is logged in and that Keychain or `~/.claude/.credentials.json` contains credentials.
 - **`400 … all content must be type text if is_error is true`:** a failing tool returned an image; see [Request shaping](#request-shaping). This extension normalizes it on OAuth requests only — with a plain API key it is upstream pi-ai and unfixed.
 - **Another installation rotates shared tokens:** set `PI_MULTI_ACCOUNT_BACKGROUND_REFRESH=0` on the passive installation.

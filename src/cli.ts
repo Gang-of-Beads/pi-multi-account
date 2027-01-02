@@ -2,12 +2,11 @@ import { readFileSync } from "node:fs";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { parseArgs } from "node:util";
 import { PmaEngine } from "./core/engine.ts";
-import { fingerprint } from "./debug-log.ts";
 import { LocklessReadAccountStore } from "./account-store.ts";
-import { isApiKeyCredential, normalizeApiKeyInput } from "./core/credentials.ts";
+import { isApiKeyCredential, normalizeApiKeyInput, withoutAccount } from "./core/credentials.ts";
 import { type AccountStore, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
 import { SUPPORTED_PROVIDER_IDS, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
-import { defineOwn, defineOwnMap, getOwnCredential } from "@narumitw/pi-accounts/src/account-store.ts";
+import { defineOwn, getOwnCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { isDefaultPiLoginName } from "./names.ts";
 import { readRoutes, saveRoute, parseTarget } from "./core/routes.ts";
 import { prioritizeAccount } from "./pools-store.ts";
@@ -15,7 +14,7 @@ import { addProviderDef, readProviderDefs, removeProviderDef } from "./core/prov
 import { readAccountUsage, recordQuotaSamples, USAGE_PROVIDERS, usageLines } from "./core/usage.ts";
 import { patchedProviders } from "./adapters.ts";
 import { backgroundRefreshEnabled, refreshAccountCredential, refreshBlockedUntil, refreshFailurePermanent } from "./refresh.ts";
-import { readJson } from "./core/storage.ts";
+import { fingerprint, readJson } from "./core/storage.ts";
 import { createCallerKey, revokeCallerKey, keysPath } from "./gateway/access.ts";
 import { startGateway } from "./gateway/server.ts";
 
@@ -42,7 +41,9 @@ const HELP = `pi-multi-account
   key list                                 List key metadata, never secrets
   key revoke <id>                           Revoke a key
   account add-key <name> [provider] [key]    Store a named API key profile (key: argument, or stdin)
-  account activate <provider> <name>         Make one account active, or "default" for pi's own login
+  account activate <provider> <name> [--keep-pools]
+                                             Make one account active, or "default" for pi's own login; it also
+                                             leads the pools that name it, unless told to keep their order
   account list [provider]                    List accounts; key profiles are marked
   account remove <provider> <name>           Forget one account
   usage [provider] [account] [--json] [--no-renew]  Remaining allowance of subscription accounts
@@ -113,6 +114,7 @@ export async function main(argv: string[]): Promise<void> {
 			admin: { type: "boolean" },
 			json: { type: "boolean" },
 			"no-renew": { type: "boolean" },
+			"keep-pools": { type: "boolean" },
 			help: { type: "boolean" },
 		},
 	});
@@ -215,9 +217,7 @@ export async function main(argv: string[]): Promise<void> {
 			await store.updateProvider(id, (current) => {
 				if (!getOwnCredential(current.accounts, name)) return current;
 				removed = true;
-				const accounts = defineOwnMap(current.accounts);
-				delete accounts[name];
-				return { active: current.active === name ? undefined : current.active, accounts };
+				return withoutAccount(id, current, name);
 			});
 			if (!removed) throw new Error(`no ${id} account "${name}"`);
 			process.stdout.write(`removed ${id} ${name}\n`);
@@ -239,7 +239,7 @@ export async function main(argv: string[]): Promise<void> {
 			});
 			if (!done) throw new Error(`no ${id} account "${name}"`);
 			// Precedence, not exclusivity: the account that is tried first also leads its pools.
-			if (id === "anthropic") prioritizeAccount(name);
+			if (id === "anthropic" && values["keep-pools"] !== true) prioritizeAccount(name);
 			process.stdout.write(`active ${id} ${name}\n`);
 		} else if (action === "add-key") {
 			const [nameArg, providerArg, keyArg] = rest;

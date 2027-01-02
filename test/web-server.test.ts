@@ -3,7 +3,9 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { SUPPORTED_PROVIDER_IDS } from "@narumitw/pi-accounts/src/oauth.ts";
-import plugin, { agentDirOf, operationsFor, PROVIDERS, resetUsageCacheForTesting, routingOf, type CliRunner } from "../web/server-plugin.ts";
+import { forgetPoolStarts, poolMover } from "../src/core/pool-start.ts";
+import { fingerprint } from "../src/core/storage.ts";
+import plugin, { agentDirOf, operationsFor, resetUsageCacheForTesting, routingOf, type CliRunner } from "../web/server-plugin.ts";
 
 /** A CLI stand-in: it records argv and answers the shape the real CLI prints. */
 function cli(answers: Record<string, { stdout?: string; stderr?: string; code?: number }>): { run: CliRunner; calls: string[][] } {
@@ -25,84 +27,55 @@ const agentDir = (): string => {
 };
 const ops = (run: CliRunner) => { resetUsageCacheForTesting(); return operationsFor(run, agentDir()); };
 
-// The list is per provider, marks the active account, and never repeats a key.
+// The list is read from the store itself: every provider, the active account marked, and never a key.
 {
-	const { run, calls } = cli({
-		"account list anthropic": {
-			stdout: JSON.stringify({
-				provider: "anthropic",
-				active: "work",
-				accounts: [
-					{ name: "work", kind: "oauth", expires: Date.now() + 60 * 60_000 },
-					{ name: "work-api", kind: "api_key", key: "5df0b499" },
-				],
-			}),
-		},
-		"account list xai": { stdout: JSON.stringify({ provider: "xai", accounts: [] }) },
-		"account list radius": { stdout: JSON.stringify({ provider: "radius", accounts: [] }) },
-		"account list openai-codex": { stdout: JSON.stringify({ provider: "openai-codex", accounts: [] }) },
-		"account list github-copilot": { stdout: JSON.stringify({ provider: "github-copilot", accounts: [] }) },
-	});
-	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as {
-		families: { provider: string; error?: string; active: string | null; accounts: { name: string; active: boolean; state: string; key?: string; signedIn?: boolean }[] }[];
+	const dir = agentDir();
+	const now = Date.now();
+	const { run, calls } = cli({});
+	writeFileSync(join(dir, "pi-accounts.json"), JSON.stringify({ version: 1, providers: {
+		anthropic: { active: "work", accounts: {
+			work: { type: "oauth", access: "secret-access", refresh: "secret-refresh", expires: now + 60 * 60_000 },
+			soon: { type: "oauth", access: "a", refresh: "r", expires: now + 60_000 },
+			gone: { type: "oauth", access: "a", refresh: "r", expires: now - 1000 },
+			"work-api": { type: "api_key", key: "secret-key" },
+		} },
+	} }));
+	const answer = (await operationsFor(run, dir)["accounts.list"]!({}, { signal })) as {
+		families: { provider: string; active: string | null; accounts: { name: string; kind: string; active: boolean; state: string; key?: string; signedIn?: boolean }[] }[];
 	};
-	assert.ok(calls.every((args) => args[0] === "account" && args[1] === "list"), "only the list is read");
+	assert.equal(calls.length, 0, "no process is started for it");
+	assert.doesNotMatch(JSON.stringify(answer), /secret/);
+	assert.deepEqual(answer.families.map((family) => family.provider).sort(), [...SUPPORTED_PROVIDER_IDS, "google-antigravity"].sort(), "every provider the CLI knows is listed");
 	const anthropic = answer.families.find((family) => family.provider === "anthropic")!;
 	assert.equal(anthropic.active, "work");
-	assert.deepEqual(anthropic.accounts.map((account) => account.name), ["default", "work", "work-api"], "pi's own login leads the rows");
-	assert.equal(anthropic.accounts[0]?.kind, "builtin", "the default row is pi's own login, never a stored account");
-	assert.equal(anthropic.accounts[0]?.signedIn, true, "pi holds a login for this provider");
-	assert.equal(anthropic.accounts[0]?.active, false, "not active while an account is");
-	assert.equal(anthropic.accounts[1]?.active, true, "the active account is marked");
-	assert.equal(anthropic.accounts[1]?.state, "ok");
-	assert.equal(anthropic.accounts[2]?.state, "key");
-	assert.equal(anthropic.accounts[2]?.key, "5df0b499", "the fingerprint rides along, never the key");
-	assert.equal(anthropic.accounts[2]?.expiresAt, undefined);
+	assert.deepEqual(anthropic.accounts.map((account) => [account.name, account.kind, account.active, account.state]), [
+		["default", "builtin", false, "builtin"],
+		["work", "oauth", true, "ok"],
+		["soon", "oauth", false, "ok"],
+		["gone", "oauth", false, "expired"],
+		["work-api", "api_key", false, "key"],
+	], "pi's own login leads the rows; a token is renewed before it lapses, so only a lapsed one is worth a word");
+	assert.equal(anthropic.accounts[0]!.signedIn, true, "pi holds a login for this provider");
+	assert.match(anthropic.accounts[4]!.key!, /^[0-9a-f]{8}$/, "a fingerprint stands for the key");
 	// A provider with nothing stored still shows the login row, which says pi is not signed in to it.
-	const empty = answer.families.find((family) => family.provider === "radius")!;
-	assert.equal(empty.error, undefined, "an empty store is not a refused provider");
-	assert.deepEqual(empty.accounts.map((account) => [account.name, account.kind, account.active, account.signedIn]), [["default", "builtin", true, false]], "the only row is the login, and it is what answers");
-	console.log("ok: the list is read per provider, with the active account and the token state");
-}
-
-// A short-lived token reads as expiring, an elapsed one as expired.
-{
-	const now = Date.now();
-	const { run } = cli({
-		"account list anthropic": {
-			stdout: JSON.stringify({ accounts: [{ name: "soon", kind: "oauth", expires: now + 5 * 60_000 }, { name: "gone", kind: "oauth", expires: now - 1000 }] }),
-		},
-		"account list openai-codex": { stdout: "{}" },
-		"account list xai": { stdout: "{}" },
-		"account list github-copilot": { stdout: "{}" },
-	});
-	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as { families: { accounts: { state: string }[] }[] };
-	const states = answer.families[0]!.accounts.map((account) => account.state);
-	assert.deepEqual(states, ["builtin", "expiring", "expired"]);
-	console.log("ok: an almost expired token is flagged before it lapses");
-}
-
-// A provider the CLI refuses becomes an error line, not a failed page.
-{
-	const { run } = cli({
-		"account list anthropic": { code: 1, stderr: "store unreadable" },
-		"account list openai-codex": { stdout: "{}" },
-		"account list xai": { stdout: "{}" },
-		"account list github-copilot": { stdout: "{}" },
-	});
-	const answer = (await ops(run)["accounts.list"]!({}, { signal })) as { families: { provider: string; error?: string; accounts: unknown[] }[] };
-	const anthropic = answer.families.find((family) => family.provider === "anthropic")!;
-	assert.equal(anthropic.error, "store unreadable");
-	assert.deepEqual(anthropic.accounts, []);
-	console.log("ok: a refused provider is one error line, the other groups still answer");
+	assert.deepEqual(answer.families.find((family) => family.provider === "radius")!.accounts.map((account) => [account.name, account.kind, account.active, account.signedIn]), [["default", "builtin", true, false]], "the only row is the login, and it is what answers");
+	// A lapsed token is renewed on use, unless the vendor has refused to renew this very one.
+	const stateOfGone = async () => ((await operationsFor(run, dir)["accounts.list"]!({}, { signal })) as typeof answer).families.find((family) => family.provider === "anthropic")!.accounts[3]!.state;
+	for (const [access, permanent, state] of [["a", true, "refused"], ["a", false, "expired"], ["an earlier one", true, "expired"]] as const) {
+		writeFileSync(join(dir, "pi-multi-account-refresh-failures.json"), JSON.stringify({ "anthropic:gone": { permanent, credential: fingerprint(access) } }));
+		assert.equal(await stateOfGone(), state);
+	}
+	writeFileSync(join(dir, "pi-accounts.json"), "{ torn");
+	await assert.rejects(operationsFor(run, dir)["accounts.list"]!({}, { signal }), /Invalid JSON/, "a store that cannot be read is a failed read, not an empty one");
+	console.log("ok: the list is the store's, with the active account and the token state");
 }
 
 // The writes go to the account commands and report the CLI's own words.
 {
-	const { run, calls } = cli({ "account activate anthropic work": { stdout: "active anthropic work\n" }, "account remove anthropic work": { stdout: "removed anthropic work\n" } });
+	const { run, calls } = cli({ "account activate anthropic work --keep-pools": { stdout: "active anthropic work\n" }, "account remove anthropic work": { stdout: "removed anthropic work\n" } });
 	const api = ops(run);
 	assert.deepEqual(await api["accounts.activate"]!({ provider: "anthropic", name: "work" }, { signal }), { ok: true, message: "active anthropic work" });
-	assert.deepEqual(calls.at(-1), ["account", "activate", "anthropic", "work"]);
+	assert.deepEqual(calls.at(-1), ["account", "activate", "anthropic", "work", "--keep-pools"]);
 	assert.deepEqual(await api["accounts.remove"]!({ provider: "anthropic", name: "work" }, { signal }), { ok: true, message: "removed anthropic work" });
 	assert.deepEqual(calls.at(-1), ["account", "remove", "anthropic", "work"]);
 	console.log("ok: activating and removing call the account commands");
@@ -115,9 +88,9 @@ const ops = (run: CliRunner) => { resetUsageCacheForTesting(); return operations
 	await assert.rejects(api["accounts.activate"]!({ provider: "nope", name: "work" }, { signal }), /unknown provider/);
 	await assert.rejects(api["accounts.activate"]!({ provider: "anthropic", name: "--active" }, { signal }), /account name/);
 	// The store allows a leading dot; only a leading dash collides with the CLI's own options.
-	const dotted = cli({ "account activate anthropic .spare": { stdout: "active anthropic .spare\n" } });
+	const dotted = cli({ "account activate anthropic .spare --keep-pools": { stdout: "active anthropic .spare\n" } });
 	await operationsFor(dotted.run)["accounts.activate"]!({ provider: "anthropic", name: ".spare" }, { signal });
-	assert.deepEqual(dotted.calls[0], ["account", "activate", "anthropic", ".spare"], "a dotted name reaches the CLI");
+	assert.deepEqual(dotted.calls[0], ["account", "activate", "anthropic", ".spare", "--keep-pools"], "a dotted name reaches the CLI");
 	assert.equal(calls.length, 0, "nothing ran");
 	console.log("ok: an unknown provider or a bad name is refused before the CLI runs");
 }
@@ -168,37 +141,20 @@ const ops = (run: CliRunner) => { resetUsageCacheForTesting(); return operations
 	console.log("ok: the agent dir follows the daemon profile");
 }
 
-// Every provider this build can hold accounts for is asked about, not four of them.
-{
-	const asked: string[] = [];
-	const run: CliRunner = async (args) => {
-		if (args[1] === "list") asked.push(args[2]!);
-		return { stdout: "{}", stderr: "", code: 0 };
-	};
-	await ops(run)["accounts.list"]!({}, { signal });
-	assert.deepEqual([...PROVIDERS].sort(), [...SUPPORTED_PROVIDER_IDS, "google-antigravity"].sort(), "every provider the CLI knows is listed");
-	for (const provider of PROVIDERS) assert.ok(asked.includes(provider), `${provider} is asked`);
-	console.log("ok: every supported provider is listed");
-}
-
-// The page polls this fingerprint and re-reads only when it moves; both files it reflects count.
+// The page polls this fingerprint and re-reads only when it moves; every file the list is made of counts.
 {
 	const dir = mkdtempSync(join(tmpdir(), "pma-rev-"));
 	const ops = operationsFor(cli({}).run, dir);
-	assert.deepEqual(await ops["accounts.revision"]!({}, { signal }), { at: "none|none" }, "nothing stored");
-	const store = join(dir, "pi-accounts.json");
-	writeFileSync(store, "{}");
-	const first = (await ops["accounts.revision"]!({}, { signal })) as { at: string };
-	assert.match(first.at, /^\d+(\.\d+)?:\d+\|none$/, "the store is fingerprinted");
-	writeFileSync(store, "{ }");
-	const second = (await ops["accounts.revision"]!({}, { signal })) as { at: string };
-	assert.notEqual(second.at, first.at, "a write moves the fingerprint");
-	// pi's own logins change the login row's status, so that file moves it too.
-	writeFileSync(join(dir, "auth.json"), "{}");
-	const third = (await ops["accounts.revision"]!({}, { signal })) as { at: string };
-	assert.notEqual(third.at, second.at, "a sign-in moves it as well");
-	assert.match(third.at, /\|\d+(\.\d+)?:\d+$/, "the auth file is part of it");
-	console.log("ok: the revision fingerprint answers and moves with either file");
+	const revision = async (): Promise<string> => ((await ops["accounts.revision"]!({}, { signal })) as { at: string }).at;
+	const seen = new Set([await revision()]);
+	// The store, pi's own logins for the login row's status, and what the pools and routes say.
+	for (const file of ["pi-accounts.json", "auth.json", "pi-multi-account-pools.json", "pi-multi-account-routes.json"]) {
+		writeFileSync(join(dir, file), "{}");
+		seen.add(await revision());
+	}
+	assert.equal(seen.size, 5, "a write to any of them moves it");
+	assert.equal(await revision(), await revision(), "and nothing else does");
+	console.log("ok: the revision fingerprint answers and moves with every file behind the list");
 }
 
 // Usage for every account, one provider, or nothing to ask (an empty answer, not a failure).
@@ -206,7 +162,6 @@ const ops = (run: CliRunner) => { resetUsageCacheForTesting(); return operations
 	const { run, calls } = cli({
 		"usage --json": { stdout: "[]" },
 		"usage xai --json": { stdout: "[]" },
-		"usage openrouter --json": { code: 1, stderr: "pi-multi-account: no OAuth account to ask for openrouter" },
 		"usage anthropic --json": { code: 1, stderr: "pi-multi-account: socket hang up" },
 	});
 	const api = ops(run);
@@ -214,7 +169,8 @@ const ops = (run: CliRunner) => { resetUsageCacheForTesting(); return operations
 	assert.deepEqual(calls.at(-1), ["usage", "--json"], "no provider: every subscription in one call");
 	await api["accounts.usage"]!({ provider: "xai" }, { signal });
 	assert.deepEqual(calls.at(-1), ["usage", "xai", "--json"]);
-	assert.deepEqual(await api["accounts.usage"]!({ provider: "openrouter" }, { signal }), [], "a provider with only keys has nothing to read");
+	assert.deepEqual(await api["accounts.usage"]!({ provider: "openai", name: "personal" }, { signal }), [], "a vendor that tells nobody is not asked");
+	assert.deepEqual(calls.at(-1), ["usage", "xai", "--json"]);
 	await assert.rejects(api["accounts.usage"]!({ provider: "anthropic" }, { signal }), /socket hang up/, "a real failure still says so");
 	await assert.rejects(api["accounts.usage"]!({ provider: "nope" }, { signal }), /unknown provider/);
 	console.log("ok: usage is read for all, one provider, or answers empty when nothing can be asked");
@@ -225,15 +181,25 @@ const ops = (run: CliRunner) => { resetUsageCacheForTesting(); return operations
 	const dir = mkdtempSync(join(tmpdir(), "pma-routing-"));
 	writeFileSync(join(dir, "pi-multi-account-pools.json"), JSON.stringify({ version: 1, pools: [{ name: "anthropic", accounts: "all" }, { name: "chain", accounts: ["gone", "work", "personal"] }, { name: 7 }] }));
 	writeFileSync(join(dir, "pi-multi-account-routes.json"), JSON.stringify({ version: 1, routes: [{ id: "daily", mode: "rotate", targets: [{ provider: "anthropic", account: "work", model: "m1" }, { provider: "xai", model: "m2" }, { bad: true }] }] }));
-	const accounts = [{ name: "work", kind: "oauth" as const }, { name: "personal", kind: "oauth" as const }, { name: "key", kind: "api_key" as const }];
-	assert.deepEqual(routingOf(dir, { active: "personal", accounts }), {
-		pools: [{ name: "anthropic", provider: "anthropic", order: ["personal", "work", "key"] }, { name: "chain", provider: "anthropic", order: ["work", "personal"] }],
+	const accounts = ["work", "personal", "key"];
+	assert.deepEqual(routingOf(dir, "personal", accounts), {
+		pools: [{ name: "anthropic", provider: "anthropic", order: ["personal", "work", "key"], all: true }, { name: "chain", provider: "anthropic", order: ["work", "personal"] }],
 		routes: [{ id: "daily", mode: "rotate", targets: ["anthropic@work/m1", "xai/m2"] }],
 	}, "`all` puts the active account first; a listed pool keeps its order without names no longer stored");
-	assert.deepEqual(routingOf(dir, { accounts }).pools[0]!.order, ["work", "personal", "key"], "with no active account, the stored order");
-	assert.deepEqual(routingOf(mkdtempSync(join(tmpdir(), "pma-none-")), undefined), { pools: [], routes: [] }, "no files, no routing");
+	assert.deepEqual(routingOf(dir, undefined, accounts).pools[0]!.order, ["work", "personal", "key"], "with no active account, the stored order");
+	assert.deepEqual(routingOf(mkdtempSync(join(tmpdir(), "pma-none-")), undefined, []), { pools: [], routes: [] }, "no files, no routing");
+	// A pool starts with the account that answered last, as the pools in this process say, until its members change.
+	const revision = async () => ((await operationsFor(cli({}).run, dir)["accounts.revision"]!({}, { signal })) as { at: string }).at;
+	const before = await revision();
+	poolMover("chain", ["work", "personal"])("personal");
+	poolMover("anthropic", ["work", "key"])("key");
+	assert.deepEqual(routingOf(dir, "personal", accounts).pools.map(({ tried }) => tried), [undefined, ["personal", "work"]]);
+	assert.notEqual(await revision(), before, "an open page hears of it");
+	await operationsFor(cli({}).run, dir)["accounts.restart"]!({ provider: "chain" }, { signal });
+	assert.equal(routingOf(dir, "personal", accounts).pools[1]!.tried, undefined, "sent back to its first account");
+	forgetPoolStarts();
 	writeFileSync(join(dir, "pi-multi-account-pools.json"), "{ torn");
-	assert.deepEqual(routingOf(dir, { accounts }).pools, [], "a file mid-write shows nothing rather than failing");
+	assert.deepEqual(routingOf(dir, undefined, accounts).pools, [], "a file mid-write shows nothing rather than failing");
 	console.log("ok: routing comes from the pools and routes files");
 }
 

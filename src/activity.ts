@@ -3,16 +3,13 @@
  * and what it cost. The Accounts page charts these per hour; nothing else reads them.
  *
  * The account is resolved the way the request was routed: a pool names the account that last answered,
- * a per-account provider (`anthropic-work`, `codex-work`) names its own, and a native provider id means
- * its active account. A provider this package does not manage is recorded without an account.
+ * a per-account provider (`anthropic-work`, `codex-work`) names its own, and a provider's own id means
+ * its active account. A provider without stored accounts is recorded without one.
  */
 import { appendFile, open, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
-
-/** Canonical provider for each id this package registers per account (`codex-work` → openai-codex). */
-const PREFIXES: Record<string, string> = { anthropic: "anthropic", codex: "openai-codex", xai: "xai", copilot: "github-copilot" };
-const NATIVE: Record<string, string> = { anthropic: "anthropic", "openai-codex": "openai-codex", codex: "openai-codex", xai: "xai", "github-copilot": "github-copilot", copilot: "github-copilot" };
+import { accountOf, type StoredProviders } from "./core/account-ids.ts";
 
 /** Rotate past this, keeping one older file: a few months of turns at most. */
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -31,25 +28,10 @@ export interface ActivityLine {
 	readonly cost: number;
 }
 
-export interface AccountLookup {
-	/** Stored account names per canonical provider, and its active one. */
-	readonly accounts: (canonical: string) => { names: readonly string[]; active?: string };
-	/** The account a pool provider last served with. */
-	readonly poolAccount: (providerId: string) => string | undefined;
-	readonly isPool: (providerId: string) => boolean;
-}
-
-/** Which account served a turn on this provider id, as far as the store and the pools can tell. */
-export function resolveAccount(providerId: string, lookup: AccountLookup): { provider: string; account?: string } {
-	if (lookup.isPool(providerId)) return { provider: "anthropic", account: lookup.poolAccount(providerId) ?? lookup.accounts("anthropic").active };
-	const native = NATIVE[providerId];
-	if (native !== undefined) return { provider: native, account: lookup.accounts(native).active };
-	for (const [prefix, canonical] of Object.entries(PREFIXES)) {
-		if (!providerId.startsWith(`${prefix}-`)) continue;
-		const name = providerId.slice(prefix.length + 1);
-		if (lookup.accounts(canonical).names.includes(name)) return { provider: canonical, account: name };
-	}
-	return { provider: providerId };
+/** Which account served a turn on this provider id, as far as the store tells; `pool` holds what a pool, which is Anthropic's, last served with. */
+export function resolveAccount(providerId: string, stored: StoredProviders, pool?: { readonly account?: string }): { provider: string; account?: string } {
+	if (pool !== undefined) return { provider: "anthropic", account: pool.account ?? stored["anthropic"]?.active };
+	return accountOf(providerId, stored) ?? { provider: providerId };
 }
 
 /** The line for an assistant message, or undefined when it carries no usage to count. */

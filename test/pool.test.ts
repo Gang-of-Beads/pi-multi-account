@@ -27,13 +27,13 @@ import {
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
+import { sendPoolBack } from "../src/core/pool-start.ts";
 import { isCredentialSuspect, markCredentialSuspect as markSuspect, refreshAccountCredential, refreshBlockedUntil, resetRefreshFailuresForTesting, resetSuspectCredentialsForTesting } from "../src/refresh.ts";
 import {
 	createPoolRuntime,
 	drainPoolNotices,
 	failoverReason,
 	isFailoverEligible,
-	isOutOfCredit,
 	isPoolProvider,
 	lastPoolAccount,
 	planAccountOrder,
@@ -42,6 +42,7 @@ import {
 	poolStallCount,
 	poolStallPauseMs,
 	resetPoolStateForTesting,
+	sessionOpened,
 	useAccountForSession,
 	validationHint,
 	type BaseStreamHost,
@@ -168,6 +169,7 @@ assert.deepEqual(planAccountOrder([], "a"), [], "an empty pool stays empty");
 // Status classification.
 assert.equal(failoverReason(undefined), "no-status");
 assert.equal(failoverReason(429), "transient-status");
+assert.equal(failoverReason(522), "transient-status", "every 5xx, a proxy's own ones included");
 assert.equal(
 	failoverReason(200),
 	"stream-error",
@@ -181,7 +183,9 @@ assert.equal(failoverReason(400, OUT_OF_CREDIT_BODY), "out-of-credit", "an empty
 assert.equal(failoverReason(400, "messages: field required"), undefined, "another 400 stays a request problem");
 assert.equal(isFailoverEligible(400, OUT_OF_CREDIT_BODY), true);
 assert.equal(failoverReason(402, "payment required"), "transient-status", "a bare payment-required answer is account-level on its own");
-assert.equal(isOutOfCredit(402, "insufficient_quota"), true, "the OpenAI wording counts too");
+assert.equal(failoverReason(402, "insufficient_quota"), "out-of-credit", "the OpenAI wording counts too");
+assert.equal(failoverReason(400, "You're out of extra usage. Add more at claude.ai/settings/usage"), "out-of-quota", "a spent plan is the account's, whatever status says so (#16)");
+assert.equal(failoverReason(400, "unknown preset in request"), undefined, "a word that only contains \"reset in\" is not a spent window");
 assert.equal(failoverReason(301), "stream-error", "a resolved 3xx that then failed is still a stream error");
 assert.equal(failoverReason(0), "no-status", "a literal 0 means the request never answered");
 assert.equal(isFailoverEligible(429), true);
@@ -431,7 +435,8 @@ resetPoolsFileForTesting();
 	assert.equal(typeof registered.streamSimple, "function", "with a streamSimple override (string-form registration)");
 	assert.equal(isPoolProvider("team"), true, "the pool provider id is discoverable");
 
-	const { events, result } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	sessionOpened("s1");
+	const { events, result } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" }));
 	const done = events.at(-1) as { type: string; message?: { content: Array<{ text?: string }> } };
 	assert.equal(done.type, "done");
 	assert.equal(done.message?.content[0]?.text, "hello from work");
@@ -445,9 +450,10 @@ resetPoolsFileForTesting();
 	assert.equal(lastPoolAccount("team"), "work", "…and reports it per pool, so two pools cannot cross-report");
 	assert.equal(lastPoolAccount("other-pool"), undefined, "a pool that never ran reports nothing");
 
-	const notices = drainPoolNotices();
+	assert.deepEqual(drainPoolNotices("s2", "team"), [], "another session is not told");
+	const notices = drainPoolNotices("s1", "team");
 	assert.equal(notices.length, 1);
-	assert.match(notices[0]!.message, /Pool "team": account "personal" failed \(429\); retrying with "work"/);
+	assert.match(notices[0]!.message, /Pool "team": account "personal" failed \(429\); trying "work" next/);
 	// Routine failover: the notice is queued as info so the session can keep quiet
 	// about it, while running out of accounts stays a warning.
 	assert.equal(notices[0]!.level, "info");
@@ -717,6 +723,10 @@ resetPoolsFileForTesting();
 	const error = events.at(-1) as { type: string; error: { errorMessage: string } };
 	assert.equal(error.type, "error");
 	assert.match(error.error.errorMessage, /^429 /, "the last provider error is forwarded");
+	// Nobody has this request's session open, as with a title or a compaction: a session on the same pool is told, once.
+	assert.deepEqual(drainPoolNotices("s1", "other"), []);
+	assert.deepEqual(drainPoolNotices("s1", "team").map((notice) => notice.level), ["info", "warning"]);
+	assert.deepEqual(drainPoolNotices("s1", "team"), []);
 
 	assert.equal(isCredentialSuspect("anthropic", "personal"), true, "a 401 marks the credential for refresh");
 
@@ -798,6 +808,24 @@ resetPoolStateForTesting();
 resetPoolsFileForTesting();
 
 {
+	// An edited order takes effect with the next request, not once the account in use fails.
+	const store = await makeStore("personal", ["personal", "work"]);
+	const fake = makeFakeProvider([{ status: 200, text: "one" }, { status: 200, text: "two" }]);
+	const { pi, providers } = stubPi();
+	const runtime = createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: testAdapter });
+	upsertPool({ name: "team", accounts: ["personal", "work"] });
+	runtime.registerPool({ name: "team", accounts: ["personal", "work"] });
+	const ask = () => collect((providers["team"]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	await ask();
+	upsertPool({ name: "team", accounts: ["work", "personal"] });
+	assert.equal(poolFirstPick("team", await store.readProviderAsync("anthropic")), "work");
+	await ask();
+	assert.deepEqual(fake.requests.map((request) => request.apiKey), ["access-personal", "access-work"]);
+}
+resetPoolStateForTesting();
+resetPoolsFileForTesting();
+
+{
 	// A 2xx whose stream fails before any event is how the Anthropic gateway
 	// reports its client-fingerprint block: `event: error` inside a 200 response,
 	// so no status in FAILOVER_STATUSES ever matches. The pool used to stay on the
@@ -813,7 +841,7 @@ resetPoolsFileForTesting();
 	runtime.registerPool({ name: "team", accounts: ["personal", "work"] });
 	const registered = providers["team"]!;
 
-	const { events, result } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	const { events, result } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" }));
 	// The blocked attempt's `start` is held back, so the caller sees one answer
 	// rather than a start followed by a second start after the retry.
 	assert.deepEqual(
@@ -834,7 +862,7 @@ resetPoolsFileForTesting();
 	assert.equal(notices.length, 1);
 	assert.match(
 		notices[0]!.message,
-		/account "personal" answered 200 then failed on the stream; retrying with "work"/,
+		/account "personal" answered 200 then failed on the stream; trying "work" next/,
 		"the notice does not read as a 200 failure",
 	);
 	assert.equal(notices[0]!.level, "info");
@@ -853,11 +881,11 @@ resetPoolsFileForTesting();
 	runtime.registerPool({ name: "team", accounts: ["personal", "work"] });
 	const registered = providers["team"]!;
 
-	const { result } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	const { result } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch, sessionId: "s1" }));
 	assert.equal((result as { content: Array<{ text?: string }> }).content[0]?.text, "hello from work");
 	const notices = drainPoolNotices();
 	assert.equal(notices.length, 1);
-	assert.match(notices[0]!.message, /account "personal" failed before answering; retrying with "work"/);
+	assert.match(notices[0]!.message, /account "personal" failed before answering; trying "work" next/);
 }
 resetSuspectCredentialsForTesting();
 resetPoolStateForTesting();
@@ -874,6 +902,52 @@ resetPoolsFileForTesting();
 	const { events } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
 	assert.equal(fake.requests.length, 1, "a bad request is not retried on another account");
 	assert.equal((events.at(-1) as { type: string }).type, "error");
+}
+resetPoolStateForTesting();
+resetPoolsFileForTesting();
+
+{
+	const store = await makeStore("personal", ["personal", "work"]);
+	const fake = makeFakeProvider([429, 200, 200, 200, 200, 429, 200, 200].map((status) => ({ status, text: "answer" })));
+	const { pi, providers } = stubPi();
+	createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: testAdapter }).registerPool({ name: "team", accounts: ["personal", "work"] });
+	upsertPool({ name: "team", accounts: ["personal", "work"] });
+	/** The accounts asked, in order; `meanwhile` happens while the first of them answers. */
+	const ask = async (meanwhile = async (): Promise<unknown> => undefined): Promise<string> => {
+		const before = fake.requests.length;
+		const slow = async (...args: Parameters<typeof fetch>): Promise<Response> => {
+			const answer = await (fake as unknown as { fetch: typeof fetch }).fetch(...args);
+			await meanwhile();
+			return answer;
+		};
+		await collect((providers["team"]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: slow as typeof fetch }));
+		return fake.requests.slice(before).map(({ apiKey }) => String(apiKey).replace("access-", "")).join();
+	};
+	assert.equal(await ask(), "personal,work");
+	assert.equal(await ask(async () => sendPoolBack("team")), "work");
+	assert.equal(await ask(), "personal", "a pool that was sent back is not moved by a reply to an earlier request");
+	assert.equal(await ask(() => ask()), "personal,personal,work", "another request moves the pool on meanwhile");
+	assert.equal(await ask(), "personal", "the account that answered last is where it goes on");
+}
+resetPoolStateForTesting();
+resetPoolsFileForTesting();
+
+{
+	// PI WEB keeps the provider of a deleted pool. Under the vendor's own id it stands for the active account again.
+	const store = await makeStore("personal", ["personal", "work"]);
+	const fake = makeFakeProvider([{ status: 200, text: "pooled" }, { status: 200, text: "alone" }]);
+	const { pi, providers } = stubPi();
+	const runtime = createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: testAdapter });
+	for (const name of ["anthropic", "team"]) {
+		upsertPool({ name, accounts: ["work"] });
+		runtime.registerPool({ name, accounts: ["work"] });
+	}
+	const ask = (name: string) => collect((providers[name]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	await ask("anthropic");
+	for (const name of ["anthropic", "team"]) deletePool(name);
+	await ask("anthropic");
+	assert.match((((await ask("team")).events.at(-1)) as { error: { errorMessage: string } }).error.errorMessage, /no usable accounts/);
+	assert.deepEqual(fake.requests.map(({ apiKey }) => apiKey), ["access-work", "access-personal"]);
 }
 resetPoolStateForTesting();
 resetPoolsFileForTesting();

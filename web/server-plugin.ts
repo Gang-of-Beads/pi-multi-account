@@ -1,18 +1,21 @@
 import type { JsonValue, PiWebServerPlugin, ServerPluginActivationContext } from "@gang-of-beads/pi-web-plugin-api/server-plugin-api";
 import { readFileSync, statSync } from "node:fs";
-import { open } from "node:fs/promises";
-import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { historyOf } from "./history.js";
+import { USAGE_PROVIDERS } from "./accountsList.js";
+import { activityTurn, gatewayTurn, HISTORY_MS, historyOf, quotaSample } from "./history.js";
+import { LogTail } from "./logTail.js";
 import { agentDirFrom, pricesFromModels } from "../src/model-costs.ts";
-import { readJson, updateJson } from "../src/core/storage.ts";
+import { poolStart, poolStartsStamp, sendPoolBack } from "../src/core/pool-start.ts";
+import { currentName, readRenames } from "../src/core/renames.ts";
+import { fingerprint, readJson, updateJson } from "../src/core/storage.ts";
 import { chainsPathFrom, checkChain, deleteChainAt, readChainsAt, saveChainAt, type ChainDefinition } from "../src/core/chains-file.ts";
 import { join } from "node:path";
 
 /**
- * The Accounts page's server half: it reads and changes pi-multi-account's own store through that
- * package's CLI, which is the surface its author already maintains (a JSON print, an exit code, no
- * private import). Accounts are machine-wide, so nothing here needs a session.
+ * The Accounts page's server half. It changes pi-multi-account's own store and reads the vendors through
+ * that package's CLI, which is the surface its author already maintains (a JSON print, an exit code, no
+ * private import). What is only on disk it reads there: a process per provider took half a second for a
+ * file of a few kilobytes. Accounts are machine-wide, so nothing here needs a session.
  */
 
 /**
@@ -40,14 +43,9 @@ const LABELS: Record<string, string> = {
  */
 const NAME = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
 
-interface Account {
-	readonly name: string;
-	readonly kind: "oauth" | "api_key" | "builtin";
-	readonly expires?: number;
-	readonly key?: string;
-	/** Only on the login row: whether pi itself holds a credential, so the row cannot lie. */
-	readonly signedIn?: boolean;
-}
+/** The account store, as far as the page reads it. */
+type Stored = Record<string, { active?: string; accounts?: Record<string, { type?: string; key?: string; access?: string; expires?: number }> }>;
+const storedIn = (agentDir: string): Stored => readJson<{ providers?: Stored }>(join(agentDir, "pi-accounts.json"), {}).providers ?? {};
 
 /** The providers pi itself is signed in to: its own login is what answers where no account is set. */
 function piLogins(agentDir: string): Set<string> {
@@ -71,6 +69,13 @@ function providerOf(input: unknown): string {
 	return provider;
 }
 
+/** A pool is called whatever the reader called it, which need not be a provider id. */
+function poolOf(input: unknown): string {
+	const name = stringField(input, "provider") ?? "";
+	if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) throw new Error("a pool name is needed");
+	return name;
+}
+
 function nameOf(input: unknown): string {
 	const name = stringField(input, "name") ?? "";
 	if (!NAME.test(name)) throw new Error("an account name is needed");
@@ -84,21 +89,32 @@ export interface CliRunner {
 /** A usage read may renew tokens (up to 30 s each, in parallel) before asking the vendors. */
 export const USAGE_TIMEOUT_MS = 75_000;
 
-/** The CLI's answer for one provider, or its complaint. */
-async function accountsOf(run: CliRunner, provider: string, signal: AbortSignal): Promise<{ active?: string; accounts: Account[] }> {
-	const { stdout, code, stderr } = await run(["account", "list", provider], signal);
-	if (code !== 0) throw new Error(stderr.trim() || `account list ${provider} failed`);
-	const answer = JSON.parse(stdout) as { active?: unknown; accounts?: unknown };
-	const accounts = Array.isArray(answer.accounts) ? (answer.accounts as Account[]) : [];
-	return { ...(typeof answer.active === "string" ? { active: answer.active } : {}), accounts };
-}
+const ROUTES_FILE = "pi-multi-account-routes.json";
+/** What the runtime notes of tokens that could not be renewed (src/refresh.ts). */
+const REFUSALS_FILE = "pi-multi-account-refresh-failures.json";
+const poolsPath = (agentDir: string): string => process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join(agentDir, "pi-multi-account-pools.json");
 
 function readJsonFile(path: string): unknown {
 	try {
 		return JSON.parse(readFileSync(path, "utf8")) as unknown;
 	} catch {
-		return undefined; // missing, or mid-write: no routing to show this time
+		return undefined; // missing, or mid-write: nothing to show of it this time
 	}
+}
+
+/** An order as the next request tries it, where that is another one; `planAccountOrder` in src/pool.ts. */
+function triedOrder(pool: string, order: readonly string[]): string[] | undefined {
+	const start = order.indexOf(poolStart(pool, order) ?? "");
+	return start > 0 ? [...order.slice(start), ...order.slice(0, start)] : undefined;
+}
+
+/** Whether renewing this very token was refused for good: only a sign-in helps. */
+function refusedIn(agentDir: string): (provider: string, name: string, access: string | undefined) => boolean {
+	const noted = (readJsonFile(join(agentDir, REFUSALS_FILE)) ?? {}) as Record<string, { permanent?: boolean; credential?: string } | undefined>;
+	return (provider, name, access) => {
+		const refusal = noted[`${provider}:${name}`];
+		return refusal?.permanent === true && refusal.credential === fingerprint(access);
+	};
 }
 
 /**
@@ -106,23 +122,22 @@ function readJsonFile(path: string): unknown {
  * every stored account with the active one first, a list is its own order minus names no longer
  * stored (the runtime's `expandPoolAccounts`). Routes are `pma/<id>` and their targets in order.
  */
-export function routingOf(agentDir: string, anthropic: { active?: string; accounts: readonly Account[] } | undefined): { pools: { name: string; provider: string; order: string[] }[]; routes: { id: string; mode: string; targets: string[] }[] } {
-	const stored = (anthropic?.accounts ?? []).map((account) => account.name);
-	const pools: { name: string; provider: string; order: string[] }[] = [];
-	const poolsFile = readJsonFile(process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join(agentDir, "pi-multi-account-pools.json"));
+export function routingOf(agentDir: string, active: string | undefined, stored: readonly string[]): { pools: { name: string; provider: string; order: string[]; tried?: string[]; all?: true }[]; routes: { id: string; mode: string; targets: string[] }[] } {
+	const pools: { name: string; provider: string; order: string[]; tried?: string[]; all?: true }[] = [];
+	const poolsFile = readJsonFile(poolsPath(agentDir));
 	const poolList: unknown = typeof poolsFile === "object" && poolsFile !== null ? Reflect.get(poolsFile, "pools") : undefined;
 	if (Array.isArray(poolList))
 		for (const pool of poolList as unknown[]) {
 			const name = stringField(pool, "name");
 			const accounts: unknown = typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : undefined;
 			if (name === undefined) continue;
-			const active = anthropic?.active;
 			const order = accounts === "all"
 				? active !== undefined && stored.includes(active) ? [active, ...stored.filter((n) => n !== active)] : [...stored]
 				: Array.isArray(accounts) ? accounts.filter((n): n is string => typeof n === "string" && stored.includes(n)) : [];
-			pools.push({ name, provider: "anthropic", order });
+			const tried = triedOrder(name, order);
+			pools.push({ name, provider: "anthropic", order, ...(tried === undefined ? {} : { tried }), ...(accounts === "all" ? { all: true } : {}) });
 		}
-	const routesFile = readJsonFile(join(agentDir, "pi-multi-account-routes.json"));
+	const routesFile = readJsonFile(join(agentDir, ROUTES_FILE));
 	const routeList: unknown = typeof routesFile === "object" && routesFile !== null ? Reflect.get(routesFile, "routes") : undefined;
 	const routes = Array.isArray(routeList)
 		? (routeList as unknown[]).flatMap((route) => {
@@ -144,41 +159,46 @@ export function routingOf(agentDir: string, anthropic: { active?: string; accoun
 	return { pools, routes };
 }
 
+/** Moves with everything the list is made of, so that an open page knows when to read it again. */
+function revisionOf(agentDir: string): string {
+	const stamp = (file: string): string => {
+		const stat = statSync(file, { throwIfNoEntry: false });
+		return stat === undefined ? "none" : `${String(stat.mtimeMs)}:${String(stat.size)}`;
+	};
+	const files = [...["pi-accounts.json", "auth.json", ROUTES_FILE, REFUSALS_FILE].map((name) => join(agentDir, name)), poolsPath(agentDir)];
+	return [...files.map(stamp), poolStartsStamp()].join("|");
+}
+
 /** What the page draws, one entry per provider: the accounts, never the key itself, only its fingerprint. */
-async function list(run: CliRunner, agentDir: string, signal: AbortSignal): Promise<{ families: Record<string, unknown>[]; routing: ReturnType<typeof routingOf>; at: number }> {
+function list(agentDir: string): JsonValue {
 	const now = Date.now();
+	const revision = revisionOf(agentDir); // before the files are read, so that a later change is another one
 	const signedIn = piLogins(agentDir);
-	const states = new Map<string, { active?: string; accounts: Account[] }>();
-	const families = await Promise.all(
-		PROVIDERS.map(async (provider) => {
-			try {
-				const state = await accountsOf(run, provider, signal);
-				states.set(provider, state);
-				return {
-					provider,
-					label: LABELS[provider] ?? provider,
-					active: state.active ?? null,
-					// pi's own login is "no active account" in the store: it is the row that leads back from an
-					// account. It says whether pi is signed in at all, so it is never a claim without a credential.
-					accounts: [
-						{ name: "default", kind: "builtin", active: state.active === undefined, state: "builtin", signedIn: signedIn.has(provider) },
-						...state.accounts.map((account) => ({
-						name: account.name,
-						kind: account.kind,
-						active: account.name === state.active,
-						// Health is what the page colours by: an API key does not expire, an OAuth token does.
-						state: account.kind === "api_key" ? "key" : account.expires === undefined ? "unknown" : account.expires <= now ? "expired" : account.expires <= now + 15 * 60_000 ? "expiring" : "ok",
-						...(account.expires === undefined ? {} : { expiresAt: account.expires }),
-						...(account.key === undefined ? {} : { key: account.key }),
-					})),
-					],
-				};
-			} catch (error) {
-				return { provider, label: LABELS[provider] ?? provider, active: null, accounts: [], error: error instanceof Error ? error.message : String(error) };
-			}
-		}),
-	);
-	return { families: families as unknown as Record<string, unknown>[], routing: routingOf(agentDir, states.get("anthropic")), at: now };
+	const stored = storedIn(agentDir);
+	const refused = refusedIn(agentDir);
+	const families = PROVIDERS.map((provider) => {
+		const { active, accounts = {} } = stored[provider] ?? {};
+		return {
+			provider,
+			label: LABELS[provider] ?? provider,
+			active: active ?? null,
+			// pi's own login is "no active account" in the store: it is the row that leads back from an
+			// account. It says whether pi is signed in at all, so it is never a claim without a credential.
+			accounts: [
+				{ name: "default", kind: "builtin", active: active === undefined, state: "builtin", signedIn: signedIn.has(provider) },
+				...Object.entries(accounts).map(([name, { type, key, access, expires }]) => ({
+					name,
+					active: name === active,
+					...(type === "api_key"
+						? { kind: "api_key", state: "key", key: fingerprint(key) ?? "" }
+						// A token about to lapse is fine: it is renewed a few minutes before it does, on some vendors every hour.
+						: { kind: "oauth", state: expires === undefined ? "unknown" : expires > now ? "ok" : refused(provider, name, access) ? "refused" : "expired", ...(expires === undefined ? {} : { expiresAt: expires }) }),
+				})),
+			],
+		};
+	});
+	const anthropic = stored["anthropic"];
+	return { families, routing: routingOf(agentDir, anthropic?.active, Object.keys(anthropic?.accounts ?? {})), revision, at: now };
 }
 
 /**
@@ -237,49 +257,24 @@ export function operationsFor(
 		if (code !== 0) throw new Error(stderr.trim() || "the change was refused");
 		return { ok: true, message: stdout.trim() };
 	};
+	const turns = new LogTail(activityTurn);
+	const requests = new LogTail(gatewayTurn);
+	const samples = new LogTail(quotaSample);
 	return {
-		"accounts.list": async (_input, { signal }): Promise<JsonValue> => (await list(run, agentDir, signal)) as unknown as JsonValue,
-		// A cheap fingerprint: the page polls this and only reads the full list when it moved. The
-		// store alone is not enough, since the login row's status is read from pi's own auth file.
-		"accounts.revision": async (): Promise<JsonValue> => {
-			const stamp = (file: string): string => {
-				try {
-					const stat = statSync(join(agentDir, file));
-					return `${String(stat.mtimeMs)}:${String(stat.size)}`;
-				} catch {
-					return "none";
-				}
-			};
-			return { at: `${stamp("pi-accounts.json")}|${stamp("auth.json")}` };
-		},
+		"accounts.list": async (): Promise<JsonValue> => list(agentDir),
+		// Cheap: the page polls this and only reads the list when it moved.
+		"accounts.revision": async (): Promise<JsonValue> => ({ at: revisionOf(agentDir) }),
 		// The charts: hourly and daily spend per account, and the allowance over the last week.
 		"accounts.history": async (): Promise<JsonValue> => {
-			// Only the last 8 MB of each log: the charts look back 7 days, and the gateway's ledger is
-			// never rotated. The activity and quota logs rotate to `.1`, read first so a rotation inside
-			// the window does not empty the chart.
-			const tail = async (path: string): Promise<string> => {
-				try {
-					const handle = await open(path, "r");
-					try {
-						const { size } = await handle.stat();
-						const length = Math.min(size, 8 * 1024 * 1024);
-						const buffer = Buffer.alloc(length);
-						await handle.read(buffer, 0, length, size - length);
-						const text = buffer.toString("utf8");
-						// A cut in the middle of a line would parse as junk; drop up to the first newline.
-						return length < size ? text.slice(text.indexOf("\n") + 1) : text;
-					} finally {
-						await handle.close();
-					}
-				} catch {
-					return "";
-				}
-			};
-			const both = async (file: string): Promise<string> => `${await tail(join(agentDir, `${file}.1`))}\n${await tail(join(agentDir, file))}`;
-			return historyOf(
-				{ activity: await both("pi-multi-account-activity.jsonl"), gateway: await tail(join(agentDir, "pi-multi-account-usage.jsonl")), quota: await both("pi-multi-account-quota.jsonl") },
-				Date.now(),
-			) as unknown as JsonValue;
+			const now = Date.now();
+			// The activity and quota logs rotate to `.1`, which still holds a part of the week.
+			const both = (file: string): string[] => [join(agentDir, `${file}.1`), join(agentDir, file)];
+			const [answered, requested, sampled] = await Promise.all([
+				turns.read(both("pi-multi-account-activity.jsonl"), now - HISTORY_MS),
+				requests.read([join(agentDir, "pi-multi-account-usage.jsonl")], now - HISTORY_MS),
+				samples.read(both("pi-multi-account-quota.jsonl"), now - HISTORY_MS),
+			]);
+			return historyOf({ turns: [...answered, ...requested], samples: sampled }, now, { stored: storedIn(agentDir), renames: readRenames(agentDir), rates: pricesFromModels(agentDir) }) as unknown as JsonValue;
 		},
 		// Sign-in runs in the daemon; the page starts it, reads where it stands, answers, or cancels.
 		"accounts.login.start": async (input): Promise<JsonValue> => {
@@ -309,7 +304,8 @@ export function operationsFor(
 		},
 		// Declared prices come from pi's own models.json, so the page only reads them.
 		"accounts.rates.read": async (): Promise<JsonValue> => pricesFromModels(agentDir) as unknown as JsonValue,
-		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
+		// The page shows every pool's order on a row of its own, so choosing an account here changes no other row.
+		"accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input), "--keep-pools"]),
 		"chains.list": async (): Promise<JsonValue> => readChainsAt(chainsPathFrom(agentDir)) as unknown as JsonValue,
 		/** The whole chain, as the page holds it; the store validates and refuses a loop. */
 		"chains.save": async (input): Promise<JsonValue> => {
@@ -344,27 +340,36 @@ export function operationsFor(
 			if (!(await deleteChainAt(chainsPathFrom(agentDir), name))) throw new Error(`no chain "${name}"`);
 			return readChainsAt(chainsPathFrom(agentDir)) as unknown as JsonValue;
 		},
-		/** A pool's order, written whole so a dropped or reordered member cannot race a partial edit. */
+		/** A pool's order, as the page shows it. A member the page has not heard of yet keeps its place behind the others. */
 		"accounts.reorder": async (input): Promise<JsonValue> => {
-			// A pool name is not a provider id: it is whatever the reader called the chain.
-			const provider = typeof (input as { provider?: unknown })?.provider === "string" ? (input as { provider: string }).provider : "";
-			if (!/^[A-Za-z0-9._-]{1,64}$/.test(provider)) throw new Error("a pool name is needed");
-			const order = Array.isArray((input as { order?: unknown })?.order) ? ((input as { order: unknown[] }).order).filter((name): name is string => typeof name === "string") : [];
-			const file = process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join(agentDir, "pi-multi-account-pools.json");
-			const kept = await updateJson(file, { version: 1, pools: [] as unknown[] }, async (data) => {
+			const provider = poolOf(input);
+			const asked = Array.isArray((input as { order?: unknown })?.order) ? ((input as { order: unknown[] }).order).filter((name): name is string => typeof name === "string") : [];
+			// The page may still show the name an account had before it was renamed.
+			const known = storedIn(agentDir)["anthropic"]?.accounts ?? {};
+			const order = [...new Set(asked.map((name) => currentName(agentDir, "anthropic", name, known) ?? name))];
+			const kept = await updateJson(poolsPath(agentDir), { version: 1, pools: [] as unknown[] }, async (data) => {
 				const pools = Array.isArray((data as { pools?: unknown }).pools) ? ((data as { pools: unknown[] }).pools) : [];
 				const pool = pools.find((entry) => typeof entry === "object" && entry !== null && Reflect.get(entry, "name") === provider);
 				const accounts: unknown = pool !== undefined && typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : undefined;
 				if (pool === undefined) throw new Error(`"${provider}" has no pool`);
-				if (!Array.isArray(accounts)) return { value: data as never, result: false };
+				if (!Array.isArray(accounts)) return { value: data as never, result: undefined };
 				const members = accounts as unknown[];
-				Reflect.set(pool as object, "accounts", order.filter((name) => members.includes(name)).map((name) => members[members.indexOf(name)]));
-				return { value: data as never, result: true };
+				const ordered = [...new Set([...order.filter((name) => members.includes(name)), ...members])] as string[];
+				Reflect.set(pool as object, "accounts", ordered);
+				return { value: data as never, result: ordered };
 			});
 			if (!kept) throw new Error(`"${provider}" has no ordered pool`);
-			// The first member is also the provider's default, so the next request starts where the list says.
-			if (order[0] !== undefined) await write((value) => ["account", "activate", provider, order[0]!])({ provider, name: order[0] }, { signal: AbortSignal.timeout(30_000) });
-			return order;
+			sendPoolBack(provider);
+			// The pool that stands in for the provider: its first member is also the default, so the next request starts
+			// where the list says. A pool of another name leaves the active account alone.
+			const first = kept.find((name) => Object.hasOwn(known, name));
+			if (provider === "anthropic" && first !== undefined) await write(() => ["account", "activate", provider, first, "--keep-pools"])({ provider, name: first }, { signal: AbortSignal.timeout(30_000) });
+			return kept;
+		},
+		// A pool goes on with the account that answered last, also when one before it can answer again.
+		"accounts.restart": async (input): Promise<JsonValue> => {
+			sendPoolBack(poolOf(input));
+			return null;
 		},
 		"accounts.remove": async (input, { signal }): Promise<JsonValue> => {
 			const provider = providerOf(input);
@@ -378,6 +383,7 @@ export function operationsFor(
 		// Every subscription at once (no provider), one provider's, or one account's.
 		"accounts.usage": async (input, { signal }): Promise<JsonValue> => {
 			const provider = stringField(input, "provider") === undefined ? undefined : providerOf(input);
+			if (provider !== undefined && !USAGE_PROVIDERS.has(provider)) return []; // the vendor tells nobody
 			const name = provider === undefined || stringField(input, "name") === undefined ? undefined : nameOf(input);
 			const answer = await readUsage(run, agentDir, provider, name, signal);
 			// Nothing to ask is an empty answer, not a failure: a key-only provider has no allowance.

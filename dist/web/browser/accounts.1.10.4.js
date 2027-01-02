@@ -1,3 +1,11 @@
+// src/core/account-ids.ts
+var ACTIVE = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
+var activeProviderId = (provider) => ACTIVE[provider] ?? provider;
+var accountProviderId = (provider, account) => {
+  const id = `${activeProviderId(provider)}-${account}`;
+  return id === "openai-codex" ? "openai-codex-account" : id;
+};
+
 // web/accountsList.ts
 var CHANNELS = {
   list: "accounts.list",
@@ -17,25 +25,18 @@ var CHANNELS = {
   viewSave: "accounts.view.save",
   viewReset: "accounts.view.reset",
   ratesRead: "accounts.rates.read",
-  reorder: "accounts.reorder"
+  reorder: "accounts.reorder",
+  /** Let a pool begin with the first account of its order again. */
+  restart: "accounts.restart"
   /** Prices are read from pi's models.json; the page no longer writes them. */
 };
 var SIGNIN_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter"]);
+var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
 var RETIRED = /* @__PURE__ */ new Set(["google-antigravity"]);
 function windowKind(id) {
   if (/^(extra_usage|on_demand)$/.test(id)) return "overage";
   if (/^seven_day_.+/.test(id)) return "model";
   return "account";
-}
-function viaWords(now, state, expiresAt) {
-  if (state === "key" || state === "builtin") return void 0;
-  if (expiresAt === void 0) return state === "unknown" ? "expiry unknown" : void 0;
-  const minutes = Math.round((expiresAt - now) / 6e4);
-  if (minutes <= 0) return "expired";
-  if (minutes < 60) return `${String(minutes)} min left`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 36) return `${String(hours)} h left`;
-  return `until ${new Date(expiresAt).toLocaleDateString()}`;
 }
 function windowLabel(id, windowSeconds) {
   if (windowSeconds === 18e3) return "5h";
@@ -57,59 +58,82 @@ function resetWords(now, resetAt) {
 function usageWords(now, usage) {
   if (usage === void 0) return void 0;
   if (usage.kind === "loading") return "reading usage\u2026";
-  if (usage.kind === "failed") return /renewal failed/.test(usage.error) ? "refresh refused" : usage.error;
+  if (usage.kind === "failed") return /invalid_grant/.test(usage.error) ? "refresh refused" : usage.error;
   if (usage.windows.length === 0) return "no allowance reported";
-  return usage.windows.map((window) => `${window.label} ${String(window.leftPercent)}% left${window.leftPercent === 0 && window.resetAt !== void 0 ? `, ${resetWords(now, window.resetAt)}` : ""}`).join(" \xB7 ");
-}
-function statusOf(account) {
-  if (account.kind === "builtin") return account.signedIn === true ? { label: "pi login", tone: "neutral" } : { label: "not signed in", tone: "attention" };
-  if (account.kind === "api_key") return { label: "API key", tone: "neutral" };
-  if (account.state === "expired") return { label: "token expired", tone: "attention" };
-  if (account.state === "expiring") return { label: "expiring", tone: "attention" };
-  if (account.state === "unknown") return { label: "unknown", tone: "neutral" };
-  return { label: "ready", tone: "good" };
-}
-function statusFromUsage(usage) {
-  if (usage === void 0 || usage.kind === "loading") return void 0;
-  if (usage.kind === "failed") {
-    if (/invalid_grant|renewal failed|HTTP 40[13]/i.test(usage.error)) return { label: "needs sign-in", tone: "problem" };
-    if (/HTTP 429/i.test(usage.error)) return { label: "rate limited", tone: "attention" };
-    return void 0;
+  const rank = { account: 0, model: 1, overage: 2 };
+  const said = /* @__PURE__ */ new Map();
+  for (const { label, leftPercent, resetAt } of [...usage.windows].sort((a, b) => rank[a.kind ?? "account"] - rank[b.kind ?? "account"])) {
+    const state = leftPercent > 0 ? `${String(leftPercent)}% left` : `used up${resetAt === void 0 ? "" : `, ${resetWords(now, resetAt)}`}`;
+    const key = leftPercent > 0 ? `${label} ${state}` : state;
+    said.set(key, [...said.get(key) ?? [], ...leftPercent > 0 ? [] : [label]]);
   }
-  if (usage.windows.some((window) => (window.kind ?? "account") === "account" && window.leftPercent === 0))
-    return usage.windows.some((window) => window.kind === "overage" && window.leftPercent > 0) ? { label: "on extra usage", tone: "attention" } : { label: "limit reached", tone: "attention" };
-  return void 0;
+  return [...said].map(([state, spent]) => spent.length === 0 ? state : `${spent.join(" and ")} ${state}`).join(" \xB7 ");
 }
-function ordinal(n) {
+var CONDITIONS = {
+  ready: { label: "ready", tone: "good", serves: "good" },
+  low: { label: "nearly used up", tone: "attention", tag: "low", serves: "good" },
+  paid: { label: "on extra usage", tone: "attention", tag: "extra", serves: "good" },
+  spent: { label: "limit reached", tone: "attention", tag: "limit", serves: "problem" },
+  // A 429 from the allowance endpoint does not prove that inference is blocked.
+  throttled: { label: "rate limited", tone: "attention", tag: "rate-limited", serves: "neutral" },
+  // Signing in is the whole repair, whatever the refusal looked like.
+  refused: { label: "needs sign-in", tone: "problem", tag: "sign-in", serves: "attention" },
+  // OpenAI's tokens last an hour, and the next request renews one that ran out.
+  lapsed: { label: "renews on use", tone: "neutral", serves: "good" },
+  unread: { label: "unknown", tone: "neutral", tag: "unknown", serves: "neutral" },
+  key: { label: "API key", tone: "neutral", serves: "good" },
+  login: { label: "pi login", tone: "neutral", serves: "good" },
+  signedOut: { label: "not signed in", tone: "attention", tag: "not signed in", serves: "attention" }
+};
+var LOW_PERCENT = 10;
+function conditionFromUsage(usage) {
+  if (usage === void 0 || usage.kind === "loading") return void 0;
+  if (usage.kind === "failed") return /invalid_grant|HTTP 40[13]/i.test(usage.error) ? "refused" : /HTTP 429/i.test(usage.error) ? "throttled" : void 0;
+  const left = Math.min(...usage.windows.filter((window) => (window.kind ?? "account") === "account").map((window) => window.leftPercent));
+  if (left === 0) return usage.windows.some((window) => window.kind === "overage" && window.leftPercent > 0) ? "paid" : "spent";
+  return left <= LOW_PERCENT ? "low" : void 0;
+}
+function conditionOf(account, usage) {
+  if (account.kind === "builtin") return account.signedIn === true ? "login" : "signedOut";
+  if (account.kind === "api_key") return "key";
+  return conditionFromUsage(usage) ?? (account.state === "refused" ? "refused" : account.state === "expired" ? "lapsed" : account.state === "unknown" ? "unread" : "ready");
+}
+function statusOf(condition) {
+  const { label, tone } = CONDITIONS[condition];
+  return { label, tone };
+}
+function placeWords(n) {
+  if (n === 1) return "tried first";
   const tail = n % 10 === 1 && n % 100 !== 11 ? "st" : n % 10 === 2 && n % 100 !== 12 ? "nd" : n % 10 === 3 && n % 100 !== 13 ? "rd" : "th";
-  return `${String(n)}${tail}`;
+  return `${String(n)}${tail} in fallback`;
 }
-function accountRow(provider, account, now, controls, place) {
+var CHATGPT_USAGE = "https://chatgpt.com/settings/usage";
+function accountRow(provider, account, now, controls, place, canUse) {
   const key = `${provider}/${account.name}`;
   const usage = account.kind === "oauth" ? controls.usage(provider, account.name) : void 0;
-  const note = controls.note(provider, account.name);
-  const status = accountStatus(provider, account, controls) ?? statusOf(account);
-  const allowance = usageWords(now, usage);
-  const clock = account.kind === "oauth" && usage?.kind !== "failed" && (allowance === void 0 || account.state !== "ok") ? viaWords(now, account.state, account.expiresAt) : void 0;
+  const condition = conditionOf(account, usage);
   const detail = [
-    place === void 0 ? void 0 : `${ordinal(place)} in fallback`,
-    allowance,
-    clock === void 0 ? void 0 : `token ${clock}`,
+    place,
+    usageWords(now, usage) ?? controls.activity(provider, account.name),
     account.key === void 0 ? void 0 : `key ${account.key}`,
-    note
+    controls.note(provider, account.name)
   ].filter((part) => part !== void 0 && part !== "").join(" \xB7 ");
   const busy = controls.busy(key);
-  const needsSignIn = status.label === "needs sign-in";
+  const off = busy ? { disabled: true } : {};
+  const signsIn = account.kind === "oauth" && SIGNIN_PROVIDERS.has(provider);
   const buttons = [
+    ...canUse ? [{ id: "use", label: "Use", primary: true, ...off, run: () => {
+      controls.activate(provider, account.name);
+    } }] : [],
     // The way back for a refused credential, kept under the same name and place in the fallback.
-    ...account.kind === "oauth" && SIGNIN_PROVIDERS.has(provider) ? [{ id: "signin", label: "Sign in again", primary: needsSignIn, ...busy ? { disabled: true } : {}, run: () => {
+    ...signsIn ? [{ id: "signin", label: "Sign in again", primary: condition === "refused", ...off, run: () => {
       controls.signIn(provider, account.name);
     } }] : [],
-    ...provider === "openai" && account.kind === "oauth" ? [{ id: "codex-signin", label: "Add ChatGPT / Codex account", run: () => {
+    ...provider === "openai" && account.kind === "oauth" ? [{ id: "usage", label: "Usage on ChatGPT", run: { href: CHATGPT_USAGE } }, { id: "codex-signin", label: "Add ChatGPT / Codex account", run: () => {
       controls.signIn("openai-codex");
     } }] : [],
     // pi's own login has no stored entry to forget.
-    ...account.kind === "builtin" ? [] : [{ id: "remove", label: "Remove", tone: "danger", ...busy ? { disabled: true } : {}, run: () => {
+    ...account.kind === "builtin" ? [] : [{ id: "remove", label: "Remove", tone: "danger", ...off, run: () => {
       controls.remove(provider, account.name);
     } }]
   ];
@@ -118,7 +142,7 @@ function accountRow(provider, account, now, controls, place) {
   return {
     id: key,
     title: `${account.kind === "builtin" ? "pi login" : account.name}`,
-    status: mine ? signing.status : busy ? { label: "working\u2026", tone: "neutral" } : status,
+    status: mine ? signing.status : busy ? { label: "working\u2026", tone: "neutral" } : statusOf(condition),
     ...detail === "" ? {} : { detail },
     expansion: {
       expanded: mine || controls.expanded(key),
@@ -134,62 +158,54 @@ function looksLikeOAuthAnswer(value) {
   if (/^https?:\/\/\S+[?&#]code=[^\s&#]+/i.test(text)) return true;
   return /^[^\s#]{4,}[#?][^\s#]{2,}$/.test(text);
 }
-function accountStatus(provider, account, controls) {
-  if (account === void 0) return void 0;
-  return statusFromUsage(account.kind === "oauth" ? controls.usage(provider, account.name) : void 0) ?? statusOf(account);
-}
-var TAG = { "needs sign-in": "sign-in", "limit reached": "limit", "on extra usage": "extra", "rate limited": "rate-limited", "not signed in": "not signed in" };
-var tagged = (name, status) => status === void 0 ? name : `${name} (${TAG[status.label] ?? status.label})`;
-var OVERAGE = { label: "on extra usage", tone: "attention" };
-function memberTone(status) {
-  if (status?.label === "needs sign-in" || status?.label === "not signed in") return "attention";
-  if (status === void 0 || status.label === "limit reached" || status.tone === "problem") return "problem";
-  if (status.label === "unknown" || status.label === "rate limited") return "neutral";
-  if (status.tone === "attention" && status.label !== OVERAGE.label) return "attention";
-  return "good";
-}
 function availability(tones) {
   if (tones.includes("good")) return "good";
   if (tones.includes("attention")) return "attention";
   return tones.includes("problem") || tones.length === 0 ? "problem" : "neutral";
 }
+var storedOf = (family) => (family?.accounts ?? []).filter((account) => account.kind !== "builtin");
+function billedTo(tried, order) {
+  const next = tried.find(({ serves }) => serves === "good" || serves === "neutral");
+  if (next?.condition === "paid") return next;
+  const before = next?.condition === "key" ? order.slice(0, order.indexOf(next.name)) : [];
+  return tried.some(({ name, condition }) => condition !== "key" && before.includes(name)) ? next : void 0;
+}
 function routingRows(families, routing, controls) {
   const rows = [];
+  const serving = [];
   const pools = [...routing.pools].sort((a, b) => Number(b.name === b.provider) - Number(a.name === a.provider));
-  const aliases = /* @__PURE__ */ new Map();
+  const signatureOf = (pool) => pool.all !== true && controls.expanded(`order:${pool.name}`) ? pool.name : [pool.provider, pool.all === true ? "all" : "", ...pool.order, "", ...pool.tried ?? []].join("\0");
+  const drawn = /* @__PURE__ */ new Set();
   for (const pool of pools) {
-    if (pool.order.length === 0) continue;
-    const signature = `${pool.provider}\0${pool.order.join("\0")}`;
-    aliases.set(signature, [...aliases.get(signature) ?? [pool.name], pool.name]);
-  }
-  const emitted = /* @__PURE__ */ new Set();
-  for (const pool of pools) {
-    const signature = `${pool.provider}\0${pool.order.join("\0")}`;
-    if (pool.order.length > 0 && emitted.has(signature)) continue;
-    if (pool.order.length > 0) emitted.add(signature);
+    const signature = signatureOf(pool);
+    if (pool.order.length > 0 && drawn.has(signature)) continue;
+    drawn.add(signature);
     const family = families.find((candidate) => candidate.provider === pool.provider);
-    if (family?.error !== void 0) {
-      rows.push({ id: `pool:${pool.name}`, title: `${pool.name}/*`, detail: `accounts could not be read (${family.error})`, status: { label: "unknown", tone: "neutral" } });
-      continue;
-    }
-    const members = pool.order.map((name) => ({ name, status: accountStatus(pool.provider, family?.accounts.find((account) => account.name === name), controls) }));
-    const tones = members.map(({ status }) => memberTone(status));
-    const ready = tones.filter((tone2) => tone2 === "good").length;
-    const tone = availability(tones);
-    const chain = members.map(({ name, status }, index) => tones[index] !== "good" || status?.label === "on extra usage" ? tagged(name, status) : name).join(" \u2192 ");
-    const twins = (aliases.get(signature) ?? []).filter((name) => name !== pool.name);
-    const orderNote = controls.note("order", pool.name);
+    const members = (pool.tried ?? pool.order).map((name) => {
+      const account = storedOf(family).find((candidate) => candidate.name === name);
+      const condition = account && conditionOf(account, controls.usage(pool.provider, name));
+      return { name, condition, ...condition === void 0 ? { serves: "problem", tag: void 0 } : CONDITIONS[condition] };
+    });
+    const tone = availability(members.map(({ serves }) => serves));
+    const ready = members.filter(({ serves }) => serves === "good").length;
+    const aliases = pool.order.length === 0 ? [] : pools.filter((other) => other !== pool && signatureOf(other) === signature).map((other) => other.name);
+    const note = controls.note("order", pool.name);
+    serving.push({ names: [pool.name, ...aliases].map((name) => `${name}/*`), tone, billed: billedTo(members, pool.order) });
     rows.push({
       id: `pool:${pool.name}`,
       title: `${pool.name}/*`,
-      ...twins.length === 0 ? {} : { value: `+${String(twins.length)} ${twins.length === 1 ? "alias" : "aliases"}` },
-      detail: `${pool.order.length === 0 ? "no account to try" : chain}${orderNote === void 0 ? "" : ` \xB7 ${orderNote}`}`,
+      detail: [
+        // Each member says what keeps it from answering, or that it costs money, so the chain is readable without opening rows.
+        pool.order.length === 0 ? "no account to try" : members.map(({ name, tag }) => tag === void 0 ? name : `${name} (${tag})`).join(" \u2192 "),
+        ...aliases.length === 0 ? [] : [`also ${aliases.map((name) => `${name}/*`).join(", ")}`],
+        ...note === void 0 ? [] : [note]
+      ].join(" \xB7 "),
       expansion: {
         expanded: controls.expanded(`order:${pool.name}`),
         onToggle: () => {
           controls.toggle(`order:${pool.name}`);
         },
-        body: () => controls.orderBody(pool.name, pool.order)
+        body: () => controls.orderBody(pool, [pool.name, ...aliases])
       },
       status: {
         tone,
@@ -198,19 +214,12 @@ function routingRows(families, routing, controls) {
     });
   }
   for (const family of families) {
-    if (family.error !== void 0 || routing.pools.some((pool) => pool.name === family.provider)) continue;
-    const stored = family.accounts.filter((account) => account.kind !== "builtin");
-    if (stored.length === 0) continue;
-    const active = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin") ?? stored[0];
-    const status = accountStatus(family.provider, active, controls);
-    const name = active === void 0 ? "no active account" : active.kind === "builtin" ? "pi login" : active.name;
-    const tone = memberTone(status);
-    rows.push({
-      id: `active:${family.provider}`,
-      title: `${family.provider}/*`,
-      detail: active !== void 0 && tone === "good" ? `${name} only` : active !== void 0 ? `${tagged(name, status)} only` : name,
-      status: { label: "no fallback", tone }
-    });
+    const stored = storedOf(family);
+    if (stored.length === 0 || RETIRED.has(family.provider) || routing.pools.some((pool) => pool.name === family.provider)) continue;
+    const answers = stored.find((account) => account.active) ?? family.accounts.find((account) => account.kind === "builtin") ?? stored[0];
+    const condition = conditionOf(answers, controls.usage(family.provider, answers.name));
+    const { serves } = CONDITIONS[condition];
+    serving.push({ names: [family.label], tone: serves, ...condition === "paid" ? { billed: { name: answers.name, condition, serves } } : {} });
   }
   for (const route of routing.routes)
     rows.push({
@@ -219,26 +228,52 @@ function routingRows(families, routing, controls) {
       detail: route.targets.join(" \u2192 "),
       value: route.mode === "order" ? "route" : route.mode
     });
-  return rows;
+  return { rows, serving };
+}
+var VERDICTS = [
+  ["refused", "needs signing in", "need signing in"],
+  ["paid", "is on paid extra usage", "are on paid extra usage"],
+  ["spent", "is at its limit", "are at their limit"],
+  ["low", "is nearly used up", "are nearly used up"]
+];
+function verdictRow(families, serving, controls) {
+  const overall = availability(serving.map(({ tone }) => tone));
+  const stored = families.flatMap((family) => storedOf(family).map((account) => ({
+    provider: family.provider,
+    account: account.name,
+    name: `${family.label} ${account.name}`,
+    condition: conditionOf(account, controls.usage(family.provider, account.name))
+  })));
+  const lines = VERDICTS.flatMap(([condition, one, many]) => {
+    const which = stored.filter((account) => account.condition === condition);
+    return which.length === 0 ? [] : [which.length === 1 ? `${which[0].name} ${one}` : `${String(which.length)} accounts ${many}`];
+  });
+  const refused = stored.find(({ condition }) => condition === "refused");
+  const blocked = serving.filter(({ tone }) => tone === "problem" || tone === "attention" && refused === void 0).flatMap(({ names }) => names);
+  const keyed = serving.filter(({ billed }) => billed?.condition === "key");
+  const onKey = keyed.flatMap(({ names }) => names);
+  lines.splice(
+    refused === void 0 ? 0 : 1,
+    0,
+    ...blocked.length === 0 ? [] : [blocked.length === 1 ? `${blocked[0]} cannot answer` : `${String(blocked.length)} providers cannot answer`],
+    ...onKey.length === 0 ? [] : [`${onKey.join(" and ")} ${onKey.length === 1 ? "is" : "are"} billed to the API key ${[...new Set(keyed.map(({ billed }) => billed.name))].join(" and ")}`]
+  );
+  return {
+    id: "verdict:line",
+    title: lines[0] ?? (overall === "problem" ? "No account can answer" : serving.some(({ tone }) => tone === "neutral") ? "Availability unknown" : "Every account can answer"),
+    ...lines.length < 2 ? {} : { detail: lines.slice(1).join(" \xB7 ") },
+    status: overall === "problem" ? { tone: overall, label: "unavailable" } : overall === "attention" ? { tone: overall, label: "needs sign-in" } : overall === "neutral" ? { tone: overall, label: "unknown" } : serving.some(({ billed }) => billed !== void 0) ? { tone: "attention", label: "costs extra" } : { tone: overall, label: lines.length > 0 ? "still serving" : "ok" },
+    ...refused === void 0 ? {} : { action: { label: "Sign in", primary: true, run: () => {
+      controls.signIn(refused.provider, refused.account);
+    } } }
+  };
 }
 function accountsListModel(families, now, controls, readState = { reading: false, failed: false }, routing = { pools: [], routes: [] }) {
   const groups = [];
   const signing = controls.login();
-  const anyStored = families.some((family) => family.accounts.some((account) => account.kind !== "builtin"));
-  const routes = routingRows(families, routing, controls);
-  if (anyStored) {
-    const tones = routes.flatMap((row) => row.status ? [row.status.tone] : []);
-    const overall = availability(tones);
-    const blocked = tones.filter((tone) => tone === "problem" || tone === "attention").length;
-    const stored = families.flatMap(({ provider, accounts }) => accounts.filter((account) => account.kind !== "builtin").map((account) => ({ provider, name: account.name, status: accountStatus(provider, account, controls) })));
-    const needingSignIn = stored.filter(({ status }) => status?.label === "needs sign-in");
-    const limited = stored.filter(({ status }) => status?.label === "limit reached").length;
-    const count = needingSignIn.length;
-    const verdict = count > 0 ? `${count} account${count === 1 ? "" : "s"} need${count === 1 ? "s" : ""} signing in` : blocked > 0 ? `${blocked === 1 ? "A chain has" : `${blocked} chains have`} no usable account` : limited > 0 ? `${limited} account${limited === 1 ? "" : "s"} at the limit` : tones.includes("neutral") ? "Availability unknown" : "Every account can answer";
-    const first = needingSignIn[0];
-    const fix = first === void 0 ? void 0 : { id: "verdict:fix", label: "Sign in", primary: true, run: () => {
-      controls.signIn(first.provider, first.name);
-    } };
+  const anyStored = families.some((family) => storedOf(family).length > 0);
+  const { rows: routes, serving } = routingRows(families, routing, controls);
+  if (anyStored)
     groups.push({
       id: "verdict",
       heading: "Accounts",
@@ -246,28 +281,18 @@ function accountsListModel(families, now, controls, readState = { reading: false
       headingAction: { id: "usage:refresh", label: controls.readingUsage() ? "Reading\u2026" : "Refresh usage", disabled: controls.readingUsage(), run: () => {
         controls.refreshUsage();
       } },
-      rows: [{
-        id: "verdict:line",
-        title: verdict,
-        status: {
-          tone: overall,
-          label: overall === "problem" ? "unavailable" : overall === "attention" ? "needs sign-in" : overall === "neutral" ? "unknown" : count || blocked || limited ? "still serving" : "ok"
-        },
-        ...fix === void 0 ? {} : { action: fix }
-      }]
+      rows: [verdictRow(families, serving, controls)]
     });
-  }
   if (routes.length > 0) groups.push({ id: "routing", heading: "How requests are served", rows: routes });
   if (anyStored) {
     const summary = controls.spendSummary();
-    const reading = controls.readingUsage();
     groups.push({
       id: "usage",
       heading: "Spend",
       rows: [{
         id: "usage:chart",
-        title: summary === void 0 ? "Usage" : `Usage \xB7 ${summary.window}`,
-        value: summary?.line ?? "reading\u2026",
+        title: summary === void 0 ? "Usage" : `Last ${summary.window}`,
+        detail: summary?.line ?? "reading\u2026",
         expansion: { expanded: controls.expanded("usage:chart"), onToggle: () => {
           controls.toggle("usage:chart");
         }, body: () => controls.spendChart() }
@@ -279,27 +304,23 @@ function accountsListModel(families, now, controls, readState = { reading: false
   const canAdd = [];
   const offers = [];
   for (const family of families) {
-    const stored = family.accounts.filter((account) => account.kind !== "builtin");
+    const stored = storedOf(family);
     const login = family.accounts.find((account) => account.kind === "builtin");
-    if (family.error !== void 0) {
-      groups.push({ id: family.provider, heading: `${family.label} (${family.error})`, rows: [] });
-      continue;
-    }
     if (stored.length === 0) {
-      const piLogin = family.accounts.find((account) => account.kind === "builtin");
       const flow = signing !== void 0 && signing.provider === family.provider ? { status: signing.status, expansion: { expanded: true, onToggle: () => void 0, body: () => controls.loginBody() } } : void 0;
       const add = flow ?? (SIGNIN_PROVIDERS.has(family.provider) ? { action: { label: "Add account", run: () => {
         controls.signIn(family.provider);
       } } } : {});
-      if (piLogin?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" }, ...add });
+      if (login?.signedIn === true) loginsOnly.push({ id: `${family.provider}/default`, title: family.label, status: { label: "pi login", tone: "neutral" }, ...add });
       else if (RETIRED.has(family.provider)) continue;
-      else if (flow !== void 0 || family.provider === "openai-codex") canAdd.push({ id: `${family.provider}/add`, title: family.label, ...family.provider === "openai-codex" ? { detail: "Separate from OpenAI; existing accounts are kept. Persistent validates the selected connection before enabling." } : {}, ...add });
+      else if (flow !== void 0 || family.provider === "openai-codex") canAdd.push({ id: `${family.provider}/add`, title: family.label, ...family.provider === "openai-codex" ? { detail: "Separate from OpenAI; existing accounts are kept." } : {}, ...add });
       else if ("action" in add) offers.push({ provider: family.provider, label: family.label });
       else notSetUp.push(family.label);
       continue;
     }
     const pool = routing.pools.find((candidate) => candidate.name === family.provider);
     const order = pool?.order ?? [];
+    const tried = pool?.tried ?? order;
     const sorted = [...stored].sort((a, b) => {
       const ia = order.indexOf(a.name);
       const ib = order.indexOf(b.name);
@@ -307,11 +328,13 @@ function accountsListModel(families, now, controls, readState = { reading: false
       return Number(b.active) - Number(a.active);
     });
     const adding = signing !== void 0 && signing.mode === "add" && signing.provider === family.provider;
+    const place = (account) => pool !== void 0 ? tried.length > 1 && tried.includes(account.name) ? placeWords(tried.indexOf(account.name) + 1) : void 0 : account.active && sorted.length > 1 ? "in use" : void 0;
+    const canUse = (account) => pool === void 0 && !account.active && (account.kind !== "builtin" || account.signedIn === true);
     const rows = [
-      ...sorted.map((account) => accountRow(family.provider, account, now, controls, order.length > 1 && order.includes(account.name) ? order.indexOf(account.name) + 1 : void 0)),
+      ...sorted.map((account) => accountRow(family.provider, account, now, controls, place(account), canUse(account))),
       // A new account being signed in sits with its provider's accounts, where "Add account" was pressed.
       ...adding ? [{ id: `${family.provider}/new`, title: signing.name ?? "New account", status: signing.status, expansion: { expanded: true, onToggle: () => void 0, body: () => controls.loginBody() } }] : [],
-      ...login !== void 0 && (login.signedIn === true || login.active) ? [accountRow(family.provider, login, now, controls, void 0)] : []
+      ...login !== void 0 && (login.signedIn === true || login.active) ? [accountRow(family.provider, login, now, controls, login.active ? "in use" : void 0, canUse(login))] : []
     ];
     groups.push({
       id: family.provider,
@@ -339,6 +362,7 @@ function accountsListModel(families, now, controls, readState = { reading: false
       }
     });
   if (canAdd.length > 0) groups.push({ id: "add", heading: "Other providers", rows: canAdd });
+  const example = families.find((family) => storedOf(family).length > 0);
   return {
     // A failed read keeps what it found and says so; an empty one names the way out.
     read: readState.failed ? "failed" : readState.reading ? "reading" : "ready",
@@ -351,8 +375,7 @@ function accountsListModel(families, now, controls, readState = { reading: false
     groups,
     notes: [
       ...notSetUp.length > 0 ? [`${notSetUp.join(", ")}: not set up; ${notSetUp.length === 1 ? "it signs" : "they sign"} in from a session's /accounts.`] : [],
-      ...routes.some((row) => row.id.startsWith("active:")) ? ["A provider without an aggregate answers with its active account; every account is also its own provider (e.g. codex-work)."] : [],
-      anyStored ? "Open a row to switch to it, sign it in again or remove it." : "No accounts on this machine yet. Sign one in from its provider's row."
+      ...example === void 0 ? ["No accounts on this machine yet. Sign one in from its provider's row."] : [`Every account is also a provider of its own in /model, such as ${accountProviderId(example.provider, storedOf(example)[0].name)}.`]
     ]
   };
 }
@@ -662,6 +685,104 @@ function renderAccountCharts(html, svg, input) {
 	</div>`;
 }
 
+// web/rungs.ts
+function moved(list, from, to) {
+  const next = [...list];
+  next.splice(to, 0, ...next.splice(from, 1));
+  return next;
+}
+function dropIndex(boxes, from, by2) {
+  const held = boxes[from];
+  return boxes.filter((box, index) => index !== from && (box.top + box.bottom) / 2 <= (index < from ? held.top : held.bottom) + by2).length;
+}
+var RUNGS_STYLE = `
+	.rungs { margin: 0; padding: 0; list-style: none; border: 1px solid var(--pi-border); border-radius: var(--pi-radius-md, 8px); overflow: hidden; }
+	.rung { display: flex; align-items: center; min-height: 48px; background: var(--pi-surface); }
+	.rung + .rung { border-top: 1px solid var(--pi-border-muted); }
+	.rung.held { position: relative; z-index: 1; background: var(--pi-surface-hover); }
+	.name { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--pi-space-4, 8px); padding: var(--pi-space-4, 8px) 0; overflow-wrap: anywhere; }
+	.name > span:first-child { color: var(--pi-text); font-weight: var(--pi-weight-semibold, 600); }
+	.name > span + span { color: var(--pi-muted); }
+	.icon { flex: none; display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; background: none; color: var(--pi-muted); cursor: pointer; }
+	.icon:hover { color: var(--pi-text); }
+	.icon:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: -2px; }
+	.icon:disabled { visibility: hidden; }
+	.handle { cursor: grab; touch-action: none; }
+	.held .handle { cursor: grabbing; }
+	.said { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+`;
+function drag(event, from, list) {
+  const handle = event.currentTarget;
+  const held = handle.closest(".rung");
+  if (held?.parentElement == null || event.button !== 0) return;
+  const rungs = [...held.parentElement.children];
+  const boxes = rungs.map((rung) => rung.getBoundingClientRect());
+  const height = boxes[from].height;
+  let to = from;
+  handle.setPointerCapture(event.pointerId);
+  held.classList.add("held");
+  const over = (move) => {
+    if (move.pointerId !== event.pointerId) return;
+    const by2 = Math.min(Math.max(move.clientY - event.clientY, boxes[0].top - boxes[from].top), boxes.at(-1).bottom - boxes[from].bottom);
+    to = dropIndex(boxes, from, by2);
+    rungs.forEach((rung, index) => {
+      const shift2 = index === from ? by2 : index > from && index <= to ? -height : index < from && index >= to ? height : 0;
+      rung.style.transform = shift2 === 0 ? "" : `translateY(${String(shift2)}px)`;
+    });
+  };
+  const end = (last) => {
+    if (last.pointerId !== event.pointerId) return;
+    handle.removeEventListener("pointermove", over);
+    handle.removeEventListener("pointerup", end);
+    handle.removeEventListener("pointercancel", end);
+    held.classList.remove("held");
+    for (const rung of rungs) rung.style.transform = "";
+    if (last.type === "pointerup" && to !== from) list.move(from, to);
+  };
+  handle.addEventListener("pointermove", over);
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
+}
+function shift(event, from, to, list) {
+  if (to < 0 || to >= list.rungs.length) return;
+  const pressed = event.currentTarget;
+  const rungs = pressed.closest(".rungs");
+  list.move(from, to);
+  const rung = rungs?.children[to];
+  rung?.querySelector(to > 0 && pressed.classList.contains("up") ? ".up" : ".handle")?.focus();
+  const said = rungs?.nextElementSibling;
+  if (said) said.textContent = `${list.rungs[from].title} is now ${String(to + 1)} of ${String(list.rungs.length)}`;
+}
+function nudge(event, from, list) {
+  const by2 = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+  if (by2 === 0) return;
+  event.preventDefault();
+  shift(event, from, from + by2, list);
+}
+function renderRungs(html, svg, list) {
+  return html`<ol class="rungs">${list.rungs.map(({ title, detail }, index) => {
+    const name = detail === void 0 ? title : `${title} \xB7 ${detail}`;
+    return html`<li class="rung">
+			<button type="button" class="icon handle" title="Drag to reorder" aria-label=${`Move ${name}, ${String(index + 1)} of ${String(list.rungs.length)}; arrow keys move it`}
+				@pointerdown=${(event) => {
+      drag(event, index, list);
+    }}
+				@keydown=${(event) => {
+      nudge(event, index, list);
+    }}>${svg`<svg viewBox="0 0 10 16" width="10" height="16" aria-hidden="true" fill="currentColor"><circle cx="2" cy="3" r="1.3"/><circle cx="8" cy="3" r="1.3"/><circle cx="2" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="2" cy="13" r="1.3"/><circle cx="8" cy="13" r="1.3"/></svg>`}</button>
+			<span class="name"><span>${title}</span>${detail === void 0 ? "" : html`<span>${detail}</span>`}</span>
+			<button type="button" class="icon up" title="Move up" aria-label=${`Move ${name} up`} ?disabled=${index === 0}
+				@click=${(event) => {
+      shift(event, index, index - 1, list);
+    }}>${svg`<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>`}</button>
+			${list.remove === void 0 ? "" : html`<button type="button" class="icon" title="Remove" aria-label=${`Remove ${name}`}
+				@click=${() => {
+      list.remove(index);
+    }}>${svg`<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>`}</button>`}
+		</li>`;
+  })}</ol><span class="said" role="status"></span>`;
+}
+
 // web/pi-web-plugin.ts
 function familiesOf(answer) {
   const families = typeof answer === "object" && answer !== null ? Reflect.get(answer, "families") : void 0;
@@ -671,26 +792,22 @@ function familiesOf(answer) {
     const provider = Reflect.get(entry, "provider");
     if (typeof provider !== "string") return [];
     const accounts = Reflect.get(entry, "accounts");
-    const error = Reflect.get(entry, "error");
     return [{
       provider,
       label: typeof Reflect.get(entry, "label") === "string" ? String(Reflect.get(entry, "label")) : provider,
       active: typeof Reflect.get(entry, "active") === "string" ? String(Reflect.get(entry, "active")) : null,
-      error: typeof error === "string" ? error : void 0,
       accounts: Array.isArray(accounts) ? accounts.flatMap((account) => {
         if (typeof account !== "object" || account === null) return [];
         const name = Reflect.get(account, "name");
         const kind = Reflect.get(account, "kind");
         const state = Reflect.get(account, "state");
         if (typeof name !== "string" || kind !== "oauth" && kind !== "api_key" && kind !== "builtin") return [];
-        const expiresAt = Reflect.get(account, "expiresAt");
         const key = Reflect.get(account, "key");
         return [{
           name,
           kind,
           state: typeof state === "string" ? state : "unknown",
           active: Reflect.get(account, "active") === true,
-          ...typeof expiresAt === "number" ? { expiresAt } : {},
           ...typeof key === "string" ? { key } : {},
           ...Reflect.get(account, "signedIn") === true ? { signedIn: true } : {}
         }];
@@ -709,7 +826,7 @@ function routingOf(answer) {
   return {
     pools: list("pools").flatMap((pool) => {
       const name = field(pool, "name");
-      return typeof name === "string" ? [{ name, provider: String(field(pool, "provider") ?? "anthropic"), order: strings(field(pool, "order")) }] : [];
+      return typeof name === "string" ? [{ name, provider: String(field(pool, "provider") ?? "anthropic"), order: strings(field(pool, "order")), ...strings(field(pool, "tried")).length === 0 ? {} : { tried: strings(field(pool, "tried")) }, ...field(pool, "all") === true ? { all: true } : {} }] : [];
     }),
     routes: list("routes").flatMap((route) => {
       const id = field(route, "id");
@@ -754,12 +871,14 @@ function remote() {
   const host = globalThis.location?.hostname ?? "localhost";
   return !/^(localhost|127\.0\.0\.1|\[::1\])$/.test(host);
 }
+var DEFAULT_VIEW = "stacked|tokens|hours|accounts";
 function page(html, svg, call, ui, context, state) {
   if (ui?.renderList === void 0 || ui.renderButton === void 0) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
   const host = ui;
   if (call === void 0) return html`<p>This page needs a newer PI WEB to reach the account store.</p>`;
+  state.panel = context;
   const redraw = () => {
-    context.host.requestRender();
+    state.panel?.host.requestRender();
   };
   const act = async (key, run, after) => {
     state.busy.add(key);
@@ -787,7 +906,7 @@ function page(html, svg, call, ui, context, state) {
     });
   };
   const readUsage = async (provider) => {
-    const wanted = state.families.filter((family) => provider === void 0 || family.provider === provider).flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => ({ provider: family.provider, name: account.name, key: `${family.provider}/${account.name}` })));
+    const wanted = state.families.filter((family) => USAGE_PROVIDERS.has(family.provider) && (provider === void 0 || family.provider === provider)).flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => ({ provider: family.provider, name: account.name, key: `${family.provider}/${account.name}` })));
     for (const target of wanted) if (state.usage.get(target.key) === void 0) state.usage.set(target.key, { kind: "loading" });
     redraw();
     try {
@@ -827,7 +946,7 @@ function page(html, svg, call, ui, context, state) {
     const family = state.families.find((candidate) => candidate.provider === provider);
     return `${family?.label ?? provider ?? key}${account === void 0 ? "" : ` \xB7 ${account}`}`;
   };
-  const SNAPSHOT_KEY = "pma.accounts.snapshot";
+  const SNAPSHOT_KEY = `pma.accounts.snapshot:${context.machine.id}`;
   const SNAPSHOT_MAX_AGE_MS = 12 * 36e5;
   const SNAPSHOT_ORIGIN = globalThis.location?.origin ?? "";
   const restoreSnapshot = () => {
@@ -840,9 +959,10 @@ function page(html, svg, call, ui, context, state) {
       const families = familiesOf({ families: parsed.families });
       if (families.length === 0) return;
       state.families = families;
-      state.routing = routingOf(parsed.routing);
+      state.routing = routingOf({ routing: parsed.routing });
+      const asked = new Set(families.filter(({ provider }) => USAGE_PROVIDERS.has(provider)).flatMap(({ provider, accounts }) => accounts.map(({ name }) => `${provider}/${name}`)));
       if (Array.isArray(parsed.usage)) {
-        const kept = parsed.usage.filter((entry) => Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "object" && entry[1] !== null && "kind" in entry[1]);
+        const kept = parsed.usage.filter((entry) => Array.isArray(entry) && asked.has(entry[0]) && typeof entry[1] === "object" && entry[1] !== null && "kind" in entry[1] && entry[1].kind !== "loading");
         state.usage = new Map(kept.map(([key, view]) => [key, view.kind === "read" ? { ...view, windows: Array.isArray(view.windows) ? view.windows : [] } : view]));
       }
       state.cachedAt = parsed.at;
@@ -867,10 +987,16 @@ function page(html, svg, call, ui, context, state) {
     }
   };
   const read = async () => {
+    const { moves, unsaved } = state;
     try {
       const answer2 = await call(CHANNELS.list);
       state.families = familiesOf(answer2);
-      state.routing = routingOf(answer2);
+      const revision = typeof answer2 === "object" && answer2 !== null ? Reflect.get(answer2, "revision") : void 0;
+      if (unsaved > 0 || moves !== state.moves) state.seen = "";
+      else {
+        state.routing = routingOf(answer2);
+        if (typeof revision === "string") state.seen = revision;
+      }
       if (!state.usageStarted || state.cachedAt !== void 0) {
         state.usageStarted = true;
         void readUsage();
@@ -878,11 +1004,13 @@ function page(html, svg, call, ui, context, state) {
       }
       state.at = Date.now();
       state.cachedAt = void 0;
+      if (state.failed) state.notes.delete("page");
       state.failed = false;
       saveSnapshot();
     } catch (error) {
       state.notes.set("page", error instanceof Error ? error.message : "the account list could not be read");
       state.failed = true;
+      state.seen = "";
     } finally {
       state.reading = false;
     }
@@ -1059,28 +1187,56 @@ function page(html, svg, call, ui, context, state) {
       state.notes.delete(`${provider}/${name}`);
       void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
     },
-    // Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
-    reorder: (provider, order) => {
-      state.notes.delete(`order/${provider}`);
-      void act(`order/${provider}`, () => call(CHANNELS.reorder, { provider, order }));
-    },
-    orderBody: (provider, order) => {
-      const move = (index, delta) => {
-        const next = [...order];
-        const [held] = next.splice(index, 1);
-        next.splice(index + delta, 0, held);
-        return next;
+    orderBody: (pool, names) => {
+      const key = `order/${pool.name}`;
+      const reorder = (order) => {
+        const move = ++state.moves;
+        state.unsaved++;
+        const save = async () => {
+          try {
+            await call(CHANNELS.reorder, { provider: pool.name, order: [...order] });
+          } finally {
+            state.unsaved--;
+          }
+        };
+        state.routing = { ...state.routing, pools: state.routing.pools.map((held) => held.name === pool.name ? { name: held.name, provider: held.provider, order } : held) };
+        state.orders = state.orders.then(async () => {
+          state.notes.delete(key);
+          if (move === state.moves) await act(key, save);
+          else await save().catch((error) => {
+            state.notes.set(key, error instanceof Error ? error.message.slice(0, 160) : "the change failed");
+          });
+        });
+        redraw();
       };
-      return html`<div style="display:grid;gap:6px">${order.map((name, index) => html`<div style="display:flex;gap:8px;align-items:center">
-				<span style="flex:1;min-width:0;overflow-wrap:anywhere">${String(index + 1)}. ${name}</span>
-				${host.renderButton({ label: "Move up", disabled: index === 0, run: () => {
-        controls.reorder(provider, move(index, -1));
-      } })}
-				${index === order.length - 1 ? "" : host.renderButton({ label: "Move down", run: () => {
-        controls.reorder(provider, move(index, 1));
-      } })}
-			</div>`)}</div>`;
+      const muted = "color:var(--pi-muted);font-size:var(--pi-text-xs,12px)";
+      const first = pool.order[0];
+      const starts = pool.tried === void 0 || first === void 0 ? "" : html`<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px">
+				<span style=${`flex:1 1 180px;${muted}`}>Requests start with ${pool.tried[0]}, which answered last.</span>
+				${button(`Start with ${first}`, () => {
+        state.notes.delete(key);
+        void act(key, async () => {
+          for (const name of names) await call(CHANNELS.restart, { provider: name });
+        });
+      }, { disabled: state.busy.has(key) })}
+			</div>`;
+      if (pool.order.length < 2) return html`<p style=${muted}>${pool.all === true ? "It takes every account stored here." : "An account is added with /pool-add in a session."}</p>`;
+      if (pool.all !== true)
+        return html`<style>${RUNGS_STYLE}</style>${starts}${renderRungs(html, svg, {
+          rungs: pool.order.map((title) => ({ title })),
+          move: (from, to) => {
+            reorder(moved(pool.order, from, to));
+          }
+        })}`;
+      return html`<style>${RUNGS_STYLE}.rung { padding: 0 var(--pi-space-4, 8px) 0 var(--pi-space-5, 12px); gap: var(--pi-space-4, 8px); }</style><div style="display:grid;gap:6px">
+				<span style=${muted}>It takes every account stored here, the active one first.</span>${starts}
+				<ol class="rungs">${pool.order.map((name, index) => html`<li class="rung"><span class="name"><span>${name}</span></span>${index === 0 ? "" : button("Try first", () => {
+        state.notes.delete(key);
+        void act(key, () => call(CHANNELS.activate, { provider: pool.provider, name }));
+      }, { disabled: state.busy.has(key) })}</li>`)}</ol>
+			</div>`;
     },
+    // Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
     remove: (provider, name) => {
       void askRemove(provider, name);
     },
@@ -1093,7 +1249,7 @@ function page(html, svg, call, ui, context, state) {
       stopPolling();
       state.login = { provider, mode: name === void 0 ? "add" : "renew", ...name === void 0 ? {} : { name }, draft: "" };
       if (name !== void 0) void startLogin(state.login);
-      context.host.requestRender();
+      redraw();
     },
     login: () => {
       const login = state.login;
@@ -1103,6 +1259,13 @@ function page(html, svg, call, ui, context, state) {
     },
     loginBody,
     usage: (provider, name) => state.usage.get(`${provider}/${name}`),
+    activity: (provider, name) => {
+      const own = (state.history?.hours ?? []).flatMap((bucket) => {
+        const spend = bucket.accounts[`${provider}/${name}`];
+        return spend === void 0 ? [] : [{ start: bucket.start, accounts: { own: spend } }];
+      });
+      return own.length === 0 ? void 0 : `${overviewLine(own)} in 24 h`;
+    },
     note: (provider, name) => state.notes.get(`${provider}/${name}`),
     busy: (key) => state.busy.has(key),
     expanded: (key) => state.open.has(key),
@@ -1122,7 +1285,7 @@ function page(html, svg, call, ui, context, state) {
       const history = state.history;
       const charts = history === void 0 || windows.length === 0 && history.quota[key] === void 0 && !history.hours.some((bucket) => bucket.accounts[key] !== void 0) ? "" : renderAccountCharts(html, svg, { now: history.now, windows, quota: history.quota[key], hours: history.hours, key });
       return html`${charts}<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-2,8px);padding:2px 0 6px">
-				${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
+				${items.map(({ label, primary, tone, disabled, run }) => typeof run === "function" ? host.renderButton({ label, primary: primary === true, tone, disabled: disabled === true, run }) : html`<a href=${run.href} target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;min-height:36px;padding:0 4px;color:var(--pi-accent)">${label} ↗</a>`)}
 			</div>`;
     },
     spendSummary: () => state.history === void 0 ? void 0 : { window: state.scale === "hours" ? "24 h" : "7 d", line: overviewLine(state.scale === "week" ? state.history.week : state.scale === "hours" ? state.history.hours : state.history.days) },
@@ -1130,8 +1293,7 @@ function page(html, svg, call, ui, context, state) {
       if (state.history === void 0) return html`<p style="color:var(--pi-muted);font-size:var(--pi-text-xs,12px)">Reading the history…</p>`;
       const current = `${state.view}|${state.metric}|${state.scale}|${state.dimension}`;
       const viewActions = () => [
-        // Unsaved as the default is still unsaved: without a record there is nothing to keep.
-        ...state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => {
+        ...(state.saved ?? DEFAULT_VIEW) === current ? [] : [{ label: "Save view", primary: true, run: () => {
           state.viewEdited = true;
           void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => {
             state.saved = current;
@@ -1192,9 +1354,8 @@ function page(html, svg, call, ui, context, state) {
       void call(CHANNELS.revision).then((answer2) => {
         const at = typeof answer2 === "object" && answer2 !== null ? Reflect.get(answer2, "at") : void 0;
         if (typeof at !== "string" || at === state.seen) return;
-        const seeded = state.seen !== "";
         state.seen = at;
-        if (seeded) void read().then(redraw);
+        void read().then(redraw);
       }).catch(() => void 0);
     }, 2e3);
     state.ticking = tick;
@@ -1242,7 +1403,7 @@ var plugin = {
   name: "Accounts",
   activate: (context) => {
     const call = context.callOperation === void 0 ? void 0 : (operation, input) => context.callOperation(operation, input);
-    const state = { families: [], routing: { pools: [], routes: [] }, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: void 0, rates: void 0, notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "", cachedAt: void 0, restored: false };
+    const state = { families: [], routing: { pools: [], routes: [] }, orders: Promise.resolve(), moves: 0, unsaved: 0, usage: /* @__PURE__ */ new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: void 0, rates: void 0, notes: /* @__PURE__ */ new Map(), busy: /* @__PURE__ */ new Set(), open: /* @__PURE__ */ new Set(), at: 0, reading: false, failed: false, seen: "", cachedAt: void 0, restored: false };
     return {
       // A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
       dispose: () => {

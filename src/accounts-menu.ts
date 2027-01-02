@@ -4,16 +4,18 @@
  * This replaces pi-accounts' own command so re-login and rename can be offered
  * explicitly instead of forcing a same-name replace flow.
  */
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { addAccountToPool, checkPoolName, readPools, upsertPool } from "./pools-store.ts";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { AccountStore, DEFAULT_PI_LOGIN_LABEL, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
-import { defineOwn, defineOwnMap, getOwnCredential, normalizeStoredCredential, type StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
-import { isApiKeyCredential, normalizeApiKeyInput } from "./core/credentials.ts";
+import { defineOwn, getOwnCredential, normalizeStoredCredential, type StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
+import { isApiKeyCredential, normalizeApiKeyInput, withoutAccount } from "./core/credentials.ts";
+import { currentName } from "./core/renames.ts";
 import { loginWithOAuthUI, type AccountProviderAdapter, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
 import { redactTokenText } from "@narumitw/pi-accounts/src/runtime-auth.ts";
 import { preserveCredentialMetadata } from "./adapters.ts";
-import { ALIAS_PREFIX, aliasAccountName, type AliasRegistry } from "./aliases.ts";
+import { renameAccount } from "./account-rename.ts";
+import type { AliasRegistry } from "./aliases.ts";
 import { errorMessage } from "./errors.ts";
 import { isDefaultPiLoginName } from "./names.ts";
 import { REFRESH_SKEW_MS, refreshAccountCredential, type BackgroundRefreshLoop } from "./refresh.ts";
@@ -75,7 +77,7 @@ export function registerAccountsCommandOverride(
 					await addAccountToExistingPool(ctx, states, onPoolsChanged);
 					return;
 				case "Rename account":
-					await renameStoredAccount(pi, ctx, store, adapterMap, states, aliases, refreshLoop);
+					await renameStoredAccount(ctx, store, adapterMap, states, aliases, refreshLoop);
 					return;
 				case "Remove account":
 					await removeStoredAccount(ctx, store, adapterMap, states, aliases, refreshLoop);
@@ -340,13 +342,15 @@ async function runOauthLogin(
 				parsed.name,
 			),
 		);
-		await store.updateProvider(providerId, (state) => ({
-			active: parsed.name,
-			accounts: defineOwn(state.accounts, parsed.name, credential),
-		}));
+		let name = parsed.name;
+		await store.updateProvider(providerId, (state) => {
+			// Another session may have renamed the account while the reader was signing in.
+			if (replaceExpected) name = currentName(getAgentDir(), providerId, parsed.name, state.accounts) ?? parsed.name;
+			return { active: name, accounts: defineOwn(state.accounts, name, credential) };
+		});
 		await afterAccountMutation(ctx, store, adapterMap, aliases, refreshLoop);
 		ctx.ui.notify(
-			`${replaceExpected ? "Re-logged in" : "Logged in"} ${adapter.displayName} account "${parsed.name}".`,
+			`${replaceExpected ? "Re-logged in" : "Logged in"} ${adapter.displayName} account "${name}".`,
 			"info",
 		);
 	} catch (error) {
@@ -402,12 +406,10 @@ async function switchStoredAccount(
 }
 
 /**
- * Rename a stored account, e.g. an auto-imported `cc-max` to `work`. The
- * `anthropic-<name>` alias follows the new name after the alias re-sync, and a
- * session currently pinned to the old alias is moved to the new one.
+ * Rename a stored account, e.g. an auto-imported `cc-max` to `work`. Whatever names it follows: pools,
+ * routes, chains, pi's default model (account-rename.ts) and every session pinned to it.
  */
 async function renameStoredAccount(
-	pi: ExtensionAPI,
 	ctx: ExtensionCommandContext,
 	store: AccountStore,
 	adapterMap: ReadonlyMap<AccountProviderId, AccountProviderAdapter>,
@@ -447,41 +449,15 @@ async function renameStoredAccount(
 		return;
 	}
 
-	let failure: string | undefined;
-	await store.updateProvider(adapter.id, (current) => {
-		const credential = getOwnCredential(current.accounts, accountName);
-		if (!credential) {
-			failure = `${adapter.displayName} account "${accountName}" was not found.`;
-			return current;
-		}
-		if (getOwnCredential(current.accounts, parsed.name)) {
-			failure = `${adapter.displayName} account "${parsed.name}" already exists.`;
-			return current;
-		}
-		const accounts = defineOwnMap(current.accounts);
-		delete accounts[accountName];
-		return {
-			active: current.active === accountName ? parsed.name : current.active,
-			accounts: defineOwn(accounts, parsed.name, credential),
-		};
-	});
-	if (failure) {
-		ctx.ui.notify(failure, "warning");
+	const outcome = await renameAccount(store, adapter.id, accountName, parsed.name);
+	if (outcome.kind !== "renamed") {
+		ctx.ui.notify(`${adapter.displayName} account ${outcome.kind === "missing" ? `"${accountName}" was not found` : `"${parsed.name}" already exists`}.`, "warning");
 		return;
 	}
-
-	// Keep a session that is pinned to the old alias working by moving it to the
-	// renamed one; the old alias id is about to be unregistered.
-	const pinned = aliasAccountName(ctx.model?.provider);
-	const movedModelId = adapter.id === "anthropic" && pinned === accountName ? ctx.model?.id : undefined;
-
+	// Sessions pinned to the old name, this one among them, move as the change reaches them (pinned-sessions.ts).
 	await afterAccountMutation(ctx, store, adapterMap, aliases, refreshLoop);
-
-	if (movedModelId) {
-		const renamedModel = ctx.modelRegistry.find(`${ALIAS_PREFIX}${parsed.name}`, movedModelId);
-		if (renamedModel) await pi.setModel(renamedModel);
-	}
-	ctx.ui.notify(`Renamed ${adapter.displayName} account "${accountName}" to "${parsed.name}".`, "info");
+	const left = outcome.stale.length === 0 ? "" : ` These still name "${accountName}" and could not be changed: ${outcome.stale.join(", ")}.`;
+	ctx.ui.notify(`Renamed ${adapter.displayName} account "${accountName}" to "${parsed.name}".${left}`, left === "" ? "info" : "warning");
 }
 
 async function removeStoredAccount(
@@ -519,9 +495,7 @@ async function removeStoredAccount(
 	await store.updateProvider(adapter.id, (current) => {
 		if (!getOwnCredential(current.accounts, accountName)) return current;
 		removed = true;
-		const accounts = defineOwnMap(current.accounts);
-		delete accounts[accountName];
-		return { active: current.active === accountName ? undefined : current.active, accounts };
+		return withoutAccount(adapter.id, current, accountName);
 	});
 	if (!removed) {
 		ctx.ui.notify(`${adapter.displayName} account "${accountName}" was not found.`, "warning");
@@ -553,8 +527,11 @@ async function syncCurrentProviderRuntimeIfPossible(
 	store: AccountStore,
 	adapterMap: ReadonlyMap<AccountProviderId, AccountProviderAdapter>,
 ): Promise<void> {
-	const providerId = toSupportedProviderId(ctx.model?.provider);
-	if (!providerId) return;
+	// `anthropic` is the only id that is both pi's own and the one following the active account. Codex and Copilot
+	// have another id for that, and pi's own login there takes no key: given one, every session on it read
+	// "No API key" until the process restarted.
+	const providerId = "anthropic";
+	if (ctx.model?.provider !== providerId) return;
 	const adapter = adapterMap.get(providerId);
 	if (!adapter) return;
 	const runtime = (ctx.modelRegistry as unknown as {
@@ -591,12 +568,6 @@ async function syncCurrentProviderRuntimeIfPossible(
 	if (auth.apiKey) {
 		await runtime.setRuntimeApiKey?.(providerId, auth.apiKey);
 	}
-}
-
-function toSupportedProviderId(value: string | undefined): AccountProviderId | undefined {
-	return value === "anthropic" || value === "github-copilot" || value === "openai-codex"
-		? value
-		: undefined;
 }
 
 /**

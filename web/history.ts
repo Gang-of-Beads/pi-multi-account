@@ -1,12 +1,14 @@
 import { windowLabel } from "./accountsList.js";
-import { declaredCost, pricesFromModels, type ModelPrice } from "../src/model-costs.ts";
+import { accountOf, accountProviderId, type StoredProviders } from "../src/core/account-ids.ts";
+import type { Renames } from "../src/core/renames.ts";
+import { declaredCost, type ModelPrice } from "../src/model-costs.ts";
 
 /**
  * The Accounts page's history, built on the server from three append-only logs in the agent dir:
  *  - `pi-multi-account-activity.jsonl`: one line per answered turn in a pi session, with its account;
  *  - `pi-multi-account-usage.jsonl`: one line per gateway request (`target` is provider/account/model);
  *  - `pi-multi-account-quota.jsonl`: every allowance read, its windows' spent share.
- * Pure over the lines it is given, so the bucketing is testable without files.
+ * Pure over the entries it is given, so the bucketing is testable without files.
  */
 
 export interface Spend {
@@ -48,91 +50,98 @@ export interface History {
 }
 
 const HOUR = 3_600_000;
-
-function parseLines(text: string): unknown[] {
-	return text.split("\n").flatMap((line) => {
-		if (line.trim() === "") return [];
-		try {
-			return [JSON.parse(line) as unknown];
-		} catch {
-			return []; // a torn last line while another process appends
-		}
-	});
-}
+/** How far back anything here looks. */
+export const HISTORY_MS = 7 * 24 * HOUR;
 
 const num = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
 const str = (value: unknown): string | undefined => (typeof value === "string" && value !== "" ? value : undefined);
 const get = (value: unknown, key: string): unknown => (typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined);
 
-interface Turn {
+/** One answered turn or gateway request, as its line says it. */
+export interface Turn {
 	readonly at: number;
-	readonly key: string;
 	readonly provider: string;
+	readonly account?: string;
 	readonly model: string;
-	readonly tokens: number;
+	readonly input: number;
+	readonly output: number;
+	readonly cacheWrite: number;
 	readonly cacheRead: number;
 	readonly cost: number;
-	/** Whether the cost is a declared rate rather than the card pi recorded. */
-	readonly declared?: boolean;
-	readonly split?: { input: number; output: number; cacheWrite: number; cacheRead: number };
 }
 
-/** Session turns and gateway requests as one list of spends. */
-export function turnsOf(activity: string, gateway: string, rates: Record<string, ModelPrice> = {}): Turn[] {
-	const turns: Turn[] = [];
-	for (const line of parseLines(activity)) {
-		const provider = str(get(line, "provider"));
-		if (provider === undefined) continue;
-		const account = str(get(line, "account"));
-		const split = {
-			input: num(get(line, "input")),
-			output: num(get(line, "output")),
-			cacheWrite: num(get(line, "cacheWrite")),
-			cacheRead: num(get(line, "cacheRead")),
-		};
-		const model = str(get(line, "model")) ?? "unknown";
-		// A declared rate re-prices the turn; the recorded card cost stays as the fallback.
-		const declared = declaredCost(rates[model], split);
-		turns.push({
-			at: num(get(line, "at")),
-			key: account === undefined ? provider : `${provider}/${account}`,
-			provider,
-			model,
-			tokens: split.input + split.output + split.cacheWrite,
-			cacheRead: split.cacheRead,
-			cost: declared ?? num(get(line, "cost")),
-			...(declared === undefined ? {} : { declared: true, split }),
-		});
-	}
-	for (const line of parseLines(gateway)) {
-		const target = str(get(line, "target"));
-		if (target === undefined || num(get(line, "status")) >= 400) continue;
-		// The gateway writes `provider/account/model[:api]`, with an empty account when none was pinned.
-		const [provider = "", account = "", ...rest] = target.split("/");
-		if (provider === "") continue;
-		const model = rest.join("/").replace(/:(anthropic-messages|openai-completions|openai-responses)$/, "") || "unknown";
-		// An estimated row holds the quota reservation (request size + the model's output ceiling), not
-		// spend: it counts as a turn, never as tokens.
-		const estimated = get(line, "estimated") === true;
-		// `input` includes cache reads; lines from 1.8.0 on say how many, older ones cannot be split.
-		const cacheRead = num(get(line, "cacheRead"));
-		turns.push({
-			at: num(get(line, "at")),
-			key: account === "" ? provider : `${provider}/${account}`,
-			provider,
-			model,
-			tokens: estimated ? 0 : Math.max(0, num(get(line, "input")) - cacheRead) + num(get(line, "output")),
-			cacheRead: estimated ? 0 : cacheRead,
-			cost: 0,
-		});
-	}
-	return turns;
+export function activityTurn(line: unknown): Turn | undefined {
+	const provider = str(get(line, "provider"));
+	if (provider === undefined) return undefined;
+	const account = str(get(line, "account"));
+	return {
+		at: num(get(line, "at")),
+		provider,
+		...(account === undefined ? {} : { account }),
+		model: str(get(line, "model")) ?? "unknown",
+		input: num(get(line, "input")),
+		output: num(get(line, "output")),
+		cacheWrite: num(get(line, "cacheWrite")),
+		cacheRead: num(get(line, "cacheRead")),
+		cost: num(get(line, "cost")),
+	};
 }
 
-function buckets(turns: readonly Turn[], end: number, count: number, size: number): Bucket[] {
+export function gatewayTurn(line: unknown): Turn | undefined {
+	const target = str(get(line, "target"));
+	if (target === undefined || num(get(line, "status")) >= 400) return undefined;
+	// The gateway writes `provider/account/model[:api]`, with an empty account when none was pinned.
+	const [provider = "", account = "", ...rest] = target.split("/");
+	if (provider === "") return undefined;
+	// An estimated row holds the quota reservation (request size + the model's output ceiling), not
+	// spend: it counts as a turn, never as tokens.
+	const spent = get(line, "estimated") === true ? 0 : 1;
+	// `input` includes cache reads; lines from 1.8.0 on say how many, older ones cannot be split.
+	const cacheRead = num(get(line, "cacheRead"));
+	return {
+		at: num(get(line, "at")),
+		provider,
+		...(account === "" ? {} : { account }),
+		model: rest.join("/").replace(/:(anthropic-messages|openai-completions|openai-responses)$/, "") || "unknown",
+		input: spent * Math.max(0, num(get(line, "input")) - cacheRead),
+		output: spent * num(get(line, "output")),
+		cacheWrite: 0,
+		cacheRead: spent * cacheRead,
+		cost: 0,
+	};
+}
+
+/** What the charts need beside the logs: the accounts as they are now, and the prices. */
+export interface Known {
+	readonly stored?: StoredProviders;
+	readonly renames?: Renames;
+	readonly rates?: Readonly<Record<string, ModelPrice>>;
+}
+
+/**
+ * `provider/account` as the page names it today, or the provider alone where the account is not known.
+ *
+ * Turns on OpenAI and the other vendors without a wrapper were written under the id pi uses, with no account.
+ * An id that names an account settles it. The provider's own id does only while it has a single account: which
+ * one was active back then is not recorded.
+ */
+export function keyOf({ provider, account }: Pick<Turn, "provider" | "account">, { stored = {}, renames = {} }: Known): string {
+	if (account === undefined) {
+		const served = accountOf(provider, stored);
+		if (served?.account === undefined) return served?.provider ?? provider;
+		const certain = provider === accountProviderId(served.provider, served.account) || Object.keys(stored[served.provider]?.accounts ?? {}).length === 1;
+		return certain ? `${served.provider}/${served.account}` : served.provider;
+	}
+	const now = Object.hasOwn(stored[provider]?.accounts ?? {}, account) ? account : (renames[provider]?.[account] ?? account);
+	return `${provider}/${now}`;
+}
+
+type Spent = Spend & { readonly at: number; readonly key: string; readonly model: string };
+
+function buckets(turns: readonly Spent[], end: number, count: number, size: number): Bucket[] {
 	const first = end - count * size;
 	const out: Bucket[] = Array.from({ length: count }, (_, index) => ({ start: first + index * size, accounts: {}, models: {}, providers: {} }));
-	const add = (into: Record<string, Spend>, key: string, turn: Turn): void => {
+	const add = (into: Record<string, Spend>, key: string, turn: Spend): void => {
 		const spend = (into[key] ??= { tokens: 0, cacheRead: 0, cost: 0, turns: 0 });
 		spend.tokens += turn.tokens;
 		spend.cacheRead += turn.cacheRead;
@@ -144,31 +153,47 @@ function buckets(turns: readonly Turn[], end: number, count: number, size: numbe
 		const bucket = out[Math.floor((turn.at - first) / size)]!;
 		add(bucket.accounts, turn.key, turn);
 		add(bucket.models, turn.model, turn);
-		add(bucket.providers, turn.provider, turn);
+		add(bucket.providers, turn.key.split("/")[0]!, turn);
 	}
 	return out;
 }
 
-/** Remaining share per window over the last week, the last sample of each hour. */
-export function quotaOf(text: string, now: number): History["quota"] {
-	const since = now - 7 * 24 * HOUR;
-	const byHour = new Map<string, Map<number, QuotaPoint>>();
-	for (const line of parseLines(text)) {
-		const at = num(get(line, "at"));
-		const provider = str(get(line, "provider"));
-		const account = str(get(line, "account"));
-		const windows: unknown = get(line, "windows");
-		if (at < since || provider === undefined || account === undefined || !Array.isArray(windows)) continue;
-		for (const window of windows as unknown[]) {
-			const raw = str(get(window, "id"));
+/** One allowance read: the share left of each window, under the name the bars use. */
+export interface QuotaSample {
+	readonly at: number;
+	readonly provider: string;
+	readonly account: string;
+	readonly windows: readonly { readonly id: string; readonly left: number }[];
+}
+
+export function quotaSample(line: unknown): QuotaSample | undefined {
+	const provider = str(get(line, "provider"));
+	const account = str(get(line, "account"));
+	const windows: unknown = get(line, "windows");
+	if (provider === undefined || account === undefined || !Array.isArray(windows)) return undefined;
+	return {
+		at: num(get(line, "at")),
+		provider,
+		account,
+		windows: (windows as unknown[]).flatMap((window) => {
+			const id = str(get(window, "id"));
 			const used = get(window, "used");
-			if (raw === undefined || typeof used !== "number") continue;
-			// The same short name the bars use, so a line and its bar read as one window.
 			const seconds = get(window, "seconds");
-			const id = windowLabel(raw, typeof seconds === "number" ? seconds : undefined);
-			const series = `${provider}/${account}\u0000${id}`;
+			if (id === undefined || typeof used !== "number") return [];
+			return [{ id: windowLabel(id, typeof seconds === "number" ? seconds : undefined), left: Math.max(0, Math.min(100, Math.round(100 - used))) }];
+		}),
+	};
+}
+
+/** Remaining share per window over the last week, the last sample of each hour. */
+export function quotaOf(samples: readonly QuotaSample[], now: number, known: Known = {}): History["quota"] {
+	const byHour = new Map<string, Map<number, QuotaPoint>>();
+	for (const sample of samples) {
+		if (sample.at < now - HISTORY_MS) continue;
+		for (const { id, left } of sample.windows) {
+			const series = `${keyOf(sample, known)}\u0000${id}`;
 			const points = byHour.get(series) ?? new Map<number, QuotaPoint>();
-			points.set(Math.floor(at / HOUR), { at, left: Math.max(0, Math.min(100, Math.round(100 - used))) });
+			points.set(Math.floor(sample.at / HOUR), { at: sample.at, left });
 			byHour.set(series, points);
 		}
 	}
@@ -180,10 +205,18 @@ export function quotaOf(text: string, now: number): History["quota"] {
 	return quota;
 }
 
-export function historyOf(texts: { activity: string; gateway: string; quota: string }, now: number): History {
-	const rates = pricesFromModels();
-	const turns = turnsOf(texts.activity, texts.gateway, rates);
+export function historyOf(logs: { readonly turns: readonly Turn[]; readonly samples: readonly QuotaSample[] }, now: number, known: Known = {}): History {
+	const turns = logs.turns.map((turn): Spent => ({
+		at: turn.at,
+		key: keyOf(turn, known),
+		model: turn.model,
+		tokens: turn.input + turn.output + turn.cacheWrite,
+		cacheRead: turn.cacheRead,
+		// A declared price re-prices the turn; what pi recorded stays as the fallback.
+		cost: declaredCost(known.rates?.[turn.model], turn) ?? turn.cost,
+		turns: 1,
+	}));
 	// Buckets end at the next hour boundary, so the current hour is the last bar and fills as it goes.
 	const end = (Math.floor(now / HOUR) + 1) * HOUR;
-	return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), week: buckets(turns, end, 7 * 24, HOUR), quota: quotaOf(texts.quota, now) };
+	return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), week: buckets(turns, end, 7 * 24, HOUR), quota: quotaOf(logs.samples, now, known) };
 }

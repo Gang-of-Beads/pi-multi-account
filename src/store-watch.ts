@@ -15,7 +15,8 @@
  * and reports the difference as `self` (we wrote it) or `foreign` (someone
  * else did). Foreign changes are the ones worth waking the user for.
  */
-import { credentialSummary, fingerprint, logInfo } from "./debug-log.ts";
+import { fingerprint } from "./core/storage.ts";
+import { credentialSummary, logInfo } from "./debug-log.ts";
 
 interface StoredCredentialLike {
 	access?: string;
@@ -65,7 +66,10 @@ export function snapshotProviderState(state: ProviderStateLike): StoreSnapshot {
  */
 export function diffSnapshots(previous: StoreSnapshot, next: StoreSnapshot): StoreChange[] {
 	const changes: StoreChange[] = [];
-	if (previous.active !== next.active) {
+	// The active account under a new name pays for the same requests as before, and the rename says so itself.
+	const renamed = previous.active !== undefined && next.active !== undefined && !(previous.active in next.access)
+		&& previous.access[previous.active] !== undefined && previous.access[previous.active] === next.access[next.active];
+	if (previous.active !== next.active && !renamed) {
 		changes.push({
 			kind: "active_account",
 			...(previous.active === undefined ? {} : { from: previous.active }),

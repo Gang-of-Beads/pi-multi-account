@@ -36,9 +36,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// node_modules/graceful-fs/polyfills.js
+// ../pi-multi-account/node_modules/graceful-fs/polyfills.js
 var require_polyfills = __commonJS({
-  "node_modules/graceful-fs/polyfills.js"(exports, module) {
+  "../pi-multi-account/node_modules/graceful-fs/polyfills.js"(exports, module) {
     var constants3 = __require("constants");
     var origCwd = process.cwd;
     var cwd = null;
@@ -324,9 +324,9 @@ var require_polyfills = __commonJS({
   }
 });
 
-// node_modules/graceful-fs/legacy-streams.js
+// ../pi-multi-account/node_modules/graceful-fs/legacy-streams.js
 var require_legacy_streams = __commonJS({
-  "node_modules/graceful-fs/legacy-streams.js"(exports, module) {
+  "../pi-multi-account/node_modules/graceful-fs/legacy-streams.js"(exports, module) {
     var Stream = __require("stream").Stream;
     module.exports = legacy;
     function legacy(fs) {
@@ -420,9 +420,9 @@ var require_legacy_streams = __commonJS({
   }
 });
 
-// node_modules/graceful-fs/clone.js
+// ../pi-multi-account/node_modules/graceful-fs/clone.js
 var require_clone = __commonJS({
-  "node_modules/graceful-fs/clone.js"(exports, module) {
+  "../pi-multi-account/node_modules/graceful-fs/clone.js"(exports, module) {
     "use strict";
     module.exports = clone;
     var getPrototypeOf = Object.getPrototypeOf || function(obj) {
@@ -443,9 +443,9 @@ var require_clone = __commonJS({
   }
 });
 
-// node_modules/graceful-fs/graceful-fs.js
+// ../pi-multi-account/node_modules/graceful-fs/graceful-fs.js
 var require_graceful_fs = __commonJS({
-  "node_modules/graceful-fs/graceful-fs.js"(exports, module) {
+  "../pi-multi-account/node_modules/graceful-fs/graceful-fs.js"(exports, module) {
     var fs = __require("fs");
     var polyfills = require_polyfills();
     var legacy = require_legacy_streams();
@@ -813,9 +813,9 @@ var require_graceful_fs = __commonJS({
   }
 });
 
-// node_modules/proper-lockfile/node_modules/retry/lib/retry_operation.js
+// ../pi-multi-account/node_modules/proper-lockfile/node_modules/retry/lib/retry_operation.js
 var require_retry_operation = __commonJS({
-  "node_modules/proper-lockfile/node_modules/retry/lib/retry_operation.js"(exports, module) {
+  "../pi-multi-account/node_modules/proper-lockfile/node_modules/retry/lib/retry_operation.js"(exports, module) {
     function RetryOperation(timeouts, options) {
       if (typeof options === "boolean") {
         options = { forever: options };
@@ -944,9 +944,9 @@ var require_retry_operation = __commonJS({
   }
 });
 
-// node_modules/proper-lockfile/node_modules/retry/lib/retry.js
+// ../pi-multi-account/node_modules/proper-lockfile/node_modules/retry/lib/retry.js
 var require_retry = __commonJS({
-  "node_modules/proper-lockfile/node_modules/retry/lib/retry.js"(exports) {
+  "../pi-multi-account/node_modules/proper-lockfile/node_modules/retry/lib/retry.js"(exports) {
     var RetryOperation = require_retry_operation();
     exports.operation = function(options) {
       var timeouts = exports.timeouts(options);
@@ -1030,16 +1030,16 @@ var require_retry = __commonJS({
   }
 });
 
-// node_modules/proper-lockfile/node_modules/retry/index.js
+// ../pi-multi-account/node_modules/proper-lockfile/node_modules/retry/index.js
 var require_retry2 = __commonJS({
-  "node_modules/proper-lockfile/node_modules/retry/index.js"(exports, module) {
+  "../pi-multi-account/node_modules/proper-lockfile/node_modules/retry/index.js"(exports, module) {
     module.exports = require_retry();
   }
 });
 
-// node_modules/signal-exit/signals.js
+// ../pi-multi-account/node_modules/signal-exit/signals.js
 var require_signals = __commonJS({
-  "node_modules/signal-exit/signals.js"(exports, module) {
+  "../pi-multi-account/node_modules/signal-exit/signals.js"(exports, module) {
     module.exports = [
       "SIGABRT",
       "SIGALRM",
@@ -1074,9 +1074,9 @@ var require_signals = __commonJS({
   }
 });
 
-// node_modules/signal-exit/index.js
+// ../pi-multi-account/node_modules/signal-exit/index.js
 var require_signal_exit = __commonJS({
-  "node_modules/signal-exit/index.js"(exports, module) {
+  "../pi-multi-account/node_modules/signal-exit/index.js"(exports, module) {
     var process2 = global.process;
     var processOk = function(process3) {
       return process3 && typeof process3 === "object" && typeof process3.removeListener === "function" && typeof process3.emit === "function" && typeof process3.reallyExit === "function" && typeof process3.listeners === "function" && typeof process3.kill === "function" && typeof process3.pid === "number" && typeof process3.on === "function";
@@ -1233,9 +1233,9 @@ var require_signal_exit = __commonJS({
   }
 });
 
-// node_modules/proper-lockfile/lib/mtime-precision.js
+// ../pi-multi-account/node_modules/proper-lockfile/lib/mtime-precision.js
 var require_mtime_precision = __commonJS({
-  "node_modules/proper-lockfile/lib/mtime-precision.js"(exports, module) {
+  "../pi-multi-account/node_modules/proper-lockfile/lib/mtime-precision.js"(exports, module) {
     "use strict";
     var cacheSymbol = /* @__PURE__ */ Symbol();
     function probe(file, fs, callback) {
@@ -1275,9 +1275,9 @@ var require_mtime_precision = __commonJS({
   }
 });
 
-// node_modules/proper-lockfile/lib/lockfile.js
+// ../pi-multi-account/node_modules/proper-lockfile/lib/lockfile.js
 var require_lockfile = __commonJS({
-  "node_modules/proper-lockfile/lib/lockfile.js"(exports, module) {
+  "../pi-multi-account/node_modules/proper-lockfile/lib/lockfile.js"(exports, module) {
     "use strict";
     var path = __require("path");
     var fs = require_graceful_fs();
@@ -1512,9 +1512,9 @@ var require_lockfile = __commonJS({
   }
 });
 
-// node_modules/proper-lockfile/lib/adapter.js
+// ../pi-multi-account/node_modules/proper-lockfile/lib/adapter.js
 var require_adapter = __commonJS({
-  "node_modules/proper-lockfile/lib/adapter.js"(exports, module) {
+  "../pi-multi-account/node_modules/proper-lockfile/lib/adapter.js"(exports, module) {
     "use strict";
     var fs = require_graceful_fs();
     function createSyncFs(fs2) {
@@ -1577,9 +1577,9 @@ var require_adapter = __commonJS({
   }
 });
 
-// node_modules/proper-lockfile/index.js
+// ../pi-multi-account/node_modules/proper-lockfile/index.js
 var require_proper_lockfile = __commonJS({
-  "node_modules/proper-lockfile/index.js"(exports, module) {
+  "../pi-multi-account/node_modules/proper-lockfile/index.js"(exports, module) {
     "use strict";
     var lockfile2 = require_lockfile();
     var { toPromise, toSync, toSyncOptions } = require_adapter();
@@ -1615,11 +1615,25 @@ var require_proper_lockfile = __commonJS({
 
 // web/server-plugin.ts
 import { readFileSync as readFileSync4, statSync as statSync2 } from "node:fs";
-import { open } from "node:fs/promises";
-import "node:os";
 import { pathToFileURL } from "node:url";
 
+// src/core/account-ids.ts
+var ACTIVE = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
+var activeProviderId = (provider) => ACTIVE[provider] ?? provider;
+var accountProviderId = (provider, account) => {
+  const id = `${activeProviderId(provider)}-${account}`;
+  return id === "openai-codex" ? "openai-codex-account" : id;
+};
+function accountOf(id, stored) {
+  const providers = Object.entries(stored);
+  for (const [provider, state] of providers) if (id === provider || id === activeProviderId(provider)) return { provider, account: state?.active };
+  for (const [provider, state] of providers)
+    for (const account of Object.keys(state?.accounts ?? {})) if (id === accountProviderId(provider, account)) return { provider, account };
+  return void 0;
+}
+
 // web/accountsList.ts
+var USAGE_PROVIDERS = /* @__PURE__ */ new Set(["anthropic", "openai-codex", "xai"]);
 function windowLabel(id, windowSeconds) {
   if (windowSeconds === 18e3) return "5h";
   if (windowSeconds === 604800) return "week";
@@ -1689,63 +1703,54 @@ function declaredCost(price, tokens) {
 
 // web/history.ts
 var HOUR = 36e5;
-function parseLines(text) {
-  return text.split("\n").flatMap((line) => {
-    if (line.trim() === "") return [];
-    try {
-      return [JSON.parse(line)];
-    } catch {
-      return [];
-    }
-  });
-}
+var HISTORY_MS = 7 * 24 * HOUR;
 var num = (value) => typeof value === "number" && Number.isFinite(value) ? value : 0;
 var str = (value) => typeof value === "string" && value !== "" ? value : void 0;
 var get = (value, key) => typeof value === "object" && value !== null ? Reflect.get(value, key) : void 0;
-function turnsOf(activity, gateway, rates = {}) {
-  const turns = [];
-  for (const line of parseLines(activity)) {
-    const provider = str(get(line, "provider"));
-    if (provider === void 0) continue;
-    const account = str(get(line, "account"));
-    const split = {
-      input: num(get(line, "input")),
-      output: num(get(line, "output")),
-      cacheWrite: num(get(line, "cacheWrite")),
-      cacheRead: num(get(line, "cacheRead"))
-    };
-    const model = str(get(line, "model")) ?? "unknown";
-    const declared = declaredCost(rates[model], split);
-    turns.push({
-      at: num(get(line, "at")),
-      key: account === void 0 ? provider : `${provider}/${account}`,
-      provider,
-      model,
-      tokens: split.input + split.output + split.cacheWrite,
-      cacheRead: split.cacheRead,
-      cost: declared ?? num(get(line, "cost")),
-      ...declared === void 0 ? {} : { declared: true, split }
-    });
+function activityTurn(line) {
+  const provider = str(get(line, "provider"));
+  if (provider === void 0) return void 0;
+  const account = str(get(line, "account"));
+  return {
+    at: num(get(line, "at")),
+    provider,
+    ...account === void 0 ? {} : { account },
+    model: str(get(line, "model")) ?? "unknown",
+    input: num(get(line, "input")),
+    output: num(get(line, "output")),
+    cacheWrite: num(get(line, "cacheWrite")),
+    cacheRead: num(get(line, "cacheRead")),
+    cost: num(get(line, "cost"))
+  };
+}
+function gatewayTurn(line) {
+  const target = str(get(line, "target"));
+  if (target === void 0 || num(get(line, "status")) >= 400) return void 0;
+  const [provider = "", account = "", ...rest] = target.split("/");
+  if (provider === "") return void 0;
+  const spent = get(line, "estimated") === true ? 0 : 1;
+  const cacheRead = num(get(line, "cacheRead"));
+  return {
+    at: num(get(line, "at")),
+    provider,
+    ...account === "" ? {} : { account },
+    model: rest.join("/").replace(/:(anthropic-messages|openai-completions|openai-responses)$/, "") || "unknown",
+    input: spent * Math.max(0, num(get(line, "input")) - cacheRead),
+    output: spent * num(get(line, "output")),
+    cacheWrite: 0,
+    cacheRead: spent * cacheRead,
+    cost: 0
+  };
+}
+function keyOf({ provider, account }, { stored = {}, renames = {} }) {
+  if (account === void 0) {
+    const served = accountOf(provider, stored);
+    if (served?.account === void 0) return served?.provider ?? provider;
+    const certain = provider === accountProviderId(served.provider, served.account) || Object.keys(stored[served.provider]?.accounts ?? {}).length === 1;
+    return certain ? `${served.provider}/${served.account}` : served.provider;
   }
-  for (const line of parseLines(gateway)) {
-    const target = str(get(line, "target"));
-    if (target === void 0 || num(get(line, "status")) >= 400) continue;
-    const [provider = "", account = "", ...rest] = target.split("/");
-    if (provider === "") continue;
-    const model = rest.join("/").replace(/:(anthropic-messages|openai-completions|openai-responses)$/, "") || "unknown";
-    const estimated = get(line, "estimated") === true;
-    const cacheRead = num(get(line, "cacheRead"));
-    turns.push({
-      at: num(get(line, "at")),
-      key: account === "" ? provider : `${provider}/${account}`,
-      provider,
-      model,
-      tokens: estimated ? 0 : Math.max(0, num(get(line, "input")) - cacheRead) + num(get(line, "output")),
-      cacheRead: estimated ? 0 : cacheRead,
-      cost: 0
-    });
-  }
-  return turns;
+  const now = Object.hasOwn(stored[provider]?.accounts ?? {}, account) ? account : renames[provider]?.[account] ?? account;
+  return `${provider}/${now}`;
 }
 function buckets(turns, end, count, size) {
   const first = end - count * size;
@@ -1762,28 +1767,36 @@ function buckets(turns, end, count, size) {
     const bucket = out[Math.floor((turn.at - first) / size)];
     add(bucket.accounts, turn.key, turn);
     add(bucket.models, turn.model, turn);
-    add(bucket.providers, turn.provider, turn);
+    add(bucket.providers, turn.key.split("/")[0], turn);
   }
   return out;
 }
-function quotaOf(text, now) {
-  const since = now - 7 * 24 * HOUR;
-  const byHour = /* @__PURE__ */ new Map();
-  for (const line of parseLines(text)) {
-    const at = num(get(line, "at"));
-    const provider = str(get(line, "provider"));
-    const account = str(get(line, "account"));
-    const windows = get(line, "windows");
-    if (at < since || provider === void 0 || account === void 0 || !Array.isArray(windows)) continue;
-    for (const window of windows) {
-      const raw = str(get(window, "id"));
+function quotaSample(line) {
+  const provider = str(get(line, "provider"));
+  const account = str(get(line, "account"));
+  const windows = get(line, "windows");
+  if (provider === void 0 || account === void 0 || !Array.isArray(windows)) return void 0;
+  return {
+    at: num(get(line, "at")),
+    provider,
+    account,
+    windows: windows.flatMap((window) => {
+      const id = str(get(window, "id"));
       const used = get(window, "used");
-      if (raw === void 0 || typeof used !== "number") continue;
       const seconds = get(window, "seconds");
-      const id = windowLabel(raw, typeof seconds === "number" ? seconds : void 0);
-      const series = `${provider}/${account}\0${id}`;
+      if (id === void 0 || typeof used !== "number") return [];
+      return [{ id: windowLabel(id, typeof seconds === "number" ? seconds : void 0), left: Math.max(0, Math.min(100, Math.round(100 - used))) }];
+    })
+  };
+}
+function quotaOf(samples, now, known = {}) {
+  const byHour = /* @__PURE__ */ new Map();
+  for (const sample of samples) {
+    if (sample.at < now - HISTORY_MS) continue;
+    for (const { id, left } of sample.windows) {
+      const series = `${keyOf(sample, known)}\0${id}`;
       const points = byHour.get(series) ?? /* @__PURE__ */ new Map();
-      points.set(Math.floor(at / HOUR), { at, left: Math.max(0, Math.min(100, Math.round(100 - used))) });
+      points.set(Math.floor(sample.at / HOUR), { at: sample.at, left });
       byHour.set(series, points);
     }
   }
@@ -1794,17 +1807,99 @@ function quotaOf(text, now) {
   }
   return quota;
 }
-function historyOf(texts, now) {
-  const rates = pricesFromModels();
-  const turns = turnsOf(texts.activity, texts.gateway, rates);
+function historyOf(logs, now, known = {}) {
+  const turns = logs.turns.map((turn) => ({
+    at: turn.at,
+    key: keyOf(turn, known),
+    model: turn.model,
+    tokens: turn.input + turn.output + turn.cacheWrite,
+    cacheRead: turn.cacheRead,
+    // A declared price re-prices the turn; what pi recorded stays as the fallback.
+    cost: declaredCost(known.rates?.[turn.model], turn) ?? turn.cost,
+    turns: 1
+  }));
   const end = (Math.floor(now / HOUR) + 1) * HOUR;
-  return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), week: buckets(turns, end, 7 * 24, HOUR), quota: quotaOf(texts.quota, now) };
+  return { now, hours: buckets(turns, end, 24, HOUR), days: buckets(turns, end, 7, 24 * HOUR), week: buckets(turns, end, 7 * 24, HOUR), quota: quotaOf(logs.samples, now, known) };
 }
 
+// web/logTail.ts
+import { open } from "node:fs/promises";
+var MAX_TAIL = 8 * 1024 * 1024;
+var FORGET_MS = 5 * 6e4;
+var LogTail = class {
+  constructor(parse) {
+    this.parse = parse;
+  }
+  parse;
+  files = /* @__PURE__ */ new Map();
+  idle;
+  /** What these files hold from `since` on, in the order they are named. */
+  async read(paths, since) {
+    const files = /* @__PURE__ */ new Map();
+    for (const path of paths) {
+      const handle = await open(path, "r").catch(() => void 0);
+      if (handle === void 0) continue;
+      try {
+        const stat2 = await handle.stat({ bigint: true });
+        const size = Number(stat2.size);
+        const file = stat2.ino === 0n ? path : String(stat2.ino);
+        const held = this.files.get(file);
+        const from = held !== void 0 && held.end <= size ? held : { end: Math.max(0, size - MAX_TAIL), entries: [] };
+        const buffer = Buffer.alloc(size - from.end);
+        const { bytesRead } = await handle.read(buffer, 0, buffer.length, from.end);
+        const whole = buffer.subarray(0, bytesRead).lastIndexOf("\n") + 1;
+        const entries = [...from.entries, ...this.entriesOf(buffer.toString("utf8", 0, whole))].filter((entry) => entry.at >= since);
+        files.set(file, { end: from.end + whole, entries });
+      } finally {
+        await handle.close();
+      }
+    }
+    this.files = files;
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => {
+      this.files.clear();
+    }, FORGET_MS);
+    this.idle.unref?.();
+    return [...files.values()].flatMap(({ entries }) => entries);
+  }
+  entriesOf(text) {
+    return text.split("\n").flatMap((line) => {
+      if (line.trim() === "") return [];
+      try {
+        const entry = this.parse(JSON.parse(line));
+        return entry === void 0 ? [] : [entry];
+      } catch {
+        return [];
+      }
+    });
+  }
+};
+
+// src/core/pool-start.ts
+var { starts, sentBack } = globalThis[/* @__PURE__ */ Symbol.for("pi-multi-account.pool-starts.v1")] ??= {
+  starts: /* @__PURE__ */ new Map(),
+  sentBack: /* @__PURE__ */ new Map()
+};
+function poolStart(pool, members) {
+  const start = starts.get(pool);
+  return start?.members === members.join() ? start.account : void 0;
+}
+function sendPoolBack(pool) {
+  starts.delete(pool);
+  sentBack.set(pool, (sentBack.get(pool) ?? 0) + 1);
+}
+function poolStartsStamp() {
+  return [...starts].map(([pool, { account, members }]) => `${pool}:${account}:${members}`).join("|");
+}
+
+// src/core/renames.ts
+import { join as join2 } from "node:path";
+
 // src/core/storage.ts
+import { createHash } from "node:crypto";
 import { constants as constants2, openSync as openSync2, fstatSync as fstatSync2, readFileSync as readFileSync3, closeSync as closeSync2 } from "node:fs";
 
-// node_modules/@narumitw/pi-accounts/src/storage.ts
+// ../pi-multi-account/node_modules/@narumitw/pi-accounts/src/storage.ts
 var import_proper_lockfile = __toESM(require_proper_lockfile(), 1);
 import { randomUUID } from "node:crypto";
 import {
@@ -2104,12 +2199,33 @@ async function updateJson(path, missing, update) {
 function record(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function fingerprint(secret) {
+  if (!secret) return void 0;
+  return createHash("sha256").update(secret).digest("hex").slice(0, 8);
+}
+
+// src/core/renames.ts
+var renamesPath = (dir) => join2(dir, "pi-multi-account-renames.json");
+var empty = () => ({ version: 1, renames: {} });
+function readRenames(dir) {
+  try {
+    const { renames } = readJson(renamesPath(dir), empty());
+    return record(renames) ? renames : {};
+  } catch {
+    return {};
+  }
+}
+function currentName(dir, provider, name, accounts) {
+  if (Object.hasOwn(accounts, name)) return name;
+  const now = readRenames(dir)[provider]?.[name];
+  return now !== void 0 && Object.hasOwn(accounts, now) ? now : void 0;
+}
 
 // src/core/chains-file.ts
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 var ALIAS_PREFIX = "anthropic-";
 function chainsPathFrom(dir) {
-  return process.env.PI_MULTI_ACCOUNT_CHAINS_FILE || join2(dir, "pi-multi-account-chains.json");
+  return process.env.PI_MULTI_ACCOUNT_CHAINS_FILE || join3(dir, "pi-multi-account-chains.json");
 }
 var NAME = /^[A-Za-z0-9._-]{1,64}$/;
 var MODEL = /^[A-Za-z0-9._:/-]{1,200}$/;
@@ -2173,7 +2289,7 @@ async function deleteChainAt(path, name) {
 }
 
 // web/server-plugin.ts
-import { join as join3 } from "node:path";
+import { join as join4 } from "node:path";
 var PROVIDERS = ["anthropic", "openai-codex", "xai", "github-copilot", "kimi-coding", "meta", "openai", "openrouter", "radius", "google-antigravity"];
 var LABELS = {
   anthropic: "Anthropic",
@@ -2188,9 +2304,10 @@ var LABELS = {
   "google-antigravity": "Google Antigravity (retired)"
 };
 var NAME2 = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,63}$/;
+var storedIn = (agentDir) => readJson(join4(agentDir, "pi-accounts.json"), {}).providers ?? {};
 function piLogins(agentDir) {
   try {
-    const auth = JSON.parse(readFileSync4(join3(agentDir, "auth.json"), "utf8"));
+    const auth = JSON.parse(readFileSync4(join4(agentDir, "auth.json"), "utf8"));
     return new Set(Object.keys(auth));
   } catch {
     return /* @__PURE__ */ new Set();
@@ -2205,19 +2322,20 @@ function providerOf(input) {
   if (!PROVIDERS.includes(provider)) throw new Error(`unknown provider "${provider}"`);
   return provider;
 }
+function poolOf(input) {
+  const name = stringField(input, "provider") ?? "";
+  if (!/^[A-Za-z0-9._-]{1,64}$/.test(name)) throw new Error("a pool name is needed");
+  return name;
+}
 function nameOf(input) {
   const name = stringField(input, "name") ?? "";
   if (!NAME2.test(name)) throw new Error("an account name is needed");
   return name;
 }
 var USAGE_TIMEOUT_MS = 75e3;
-async function accountsOf(run, provider, signal) {
-  const { stdout, code, stderr } = await run(["account", "list", provider], signal);
-  if (code !== 0) throw new Error(stderr.trim() || `account list ${provider} failed`);
-  const answer = JSON.parse(stdout);
-  const accounts = Array.isArray(answer.accounts) ? answer.accounts : [];
-  return { ...typeof answer.active === "string" ? { active: answer.active } : {}, accounts };
-}
+var ROUTES_FILE = "pi-multi-account-routes.json";
+var REFUSALS_FILE = "pi-multi-account-refresh-failures.json";
+var poolsPath = (agentDir) => process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join4(agentDir, "pi-multi-account-pools.json");
 function readJsonFile(path) {
   try {
     return JSON.parse(readFileSync4(path, "utf8"));
@@ -2225,21 +2343,31 @@ function readJsonFile(path) {
     return void 0;
   }
 }
-function routingOf(agentDir, anthropic) {
-  const stored = (anthropic?.accounts ?? []).map((account) => account.name);
+function triedOrder(pool, order) {
+  const start = order.indexOf(poolStart(pool, order) ?? "");
+  return start > 0 ? [...order.slice(start), ...order.slice(0, start)] : void 0;
+}
+function refusedIn(agentDir) {
+  const noted = readJsonFile(join4(agentDir, REFUSALS_FILE)) ?? {};
+  return (provider, name, access) => {
+    const refusal = noted[`${provider}:${name}`];
+    return refusal?.permanent === true && refusal.credential === fingerprint(access);
+  };
+}
+function routingOf(agentDir, active, stored) {
   const pools = [];
-  const poolsFile = readJsonFile(process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join3(agentDir, "pi-multi-account-pools.json"));
+  const poolsFile = readJsonFile(poolsPath(agentDir));
   const poolList = typeof poolsFile === "object" && poolsFile !== null ? Reflect.get(poolsFile, "pools") : void 0;
   if (Array.isArray(poolList))
     for (const pool of poolList) {
       const name = stringField(pool, "name");
       const accounts = typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : void 0;
       if (name === void 0) continue;
-      const active = anthropic?.active;
       const order = accounts === "all" ? active !== void 0 && stored.includes(active) ? [active, ...stored.filter((n) => n !== active)] : [...stored] : Array.isArray(accounts) ? accounts.filter((n) => typeof n === "string" && stored.includes(n)) : [];
-      pools.push({ name, provider: "anthropic", order });
+      const tried = triedOrder(name, order);
+      pools.push({ name, provider: "anthropic", order, ...tried === void 0 ? {} : { tried }, ...accounts === "all" ? { all: true } : {} });
     }
-  const routesFile = readJsonFile(join3(agentDir, "pi-multi-account-routes.json"));
+  const routesFile = readJsonFile(join4(agentDir, ROUTES_FILE));
   const routeList = typeof routesFile === "object" && routesFile !== null ? Reflect.get(routesFile, "routes") : void 0;
   const routes = Array.isArray(routeList) ? routeList.flatMap((route) => {
     const id = stringField(route, "id");
@@ -2258,46 +2386,46 @@ function routingOf(agentDir, anthropic) {
   }) : [];
   return { pools, routes };
 }
-async function list(run, agentDir, signal) {
+function revisionOf(agentDir) {
+  const stamp = (file) => {
+    const stat2 = statSync2(file, { throwIfNoEntry: false });
+    return stat2 === void 0 ? "none" : `${String(stat2.mtimeMs)}:${String(stat2.size)}`;
+  };
+  const files = [...["pi-accounts.json", "auth.json", ROUTES_FILE, REFUSALS_FILE].map((name) => join4(agentDir, name)), poolsPath(agentDir)];
+  return [...files.map(stamp), poolStartsStamp()].join("|");
+}
+function list(agentDir) {
   const now = Date.now();
+  const revision = revisionOf(agentDir);
   const signedIn = piLogins(agentDir);
-  const states = /* @__PURE__ */ new Map();
-  const families = await Promise.all(
-    PROVIDERS.map(async (provider) => {
-      try {
-        const state = await accountsOf(run, provider, signal);
-        states.set(provider, state);
-        return {
-          provider,
-          label: LABELS[provider] ?? provider,
-          active: state.active ?? null,
-          // pi's own login is "no active account" in the store: it is the row that leads back from an
-          // account. It says whether pi is signed in at all, so it is never a claim without a credential.
-          accounts: [
-            { name: "default", kind: "builtin", active: state.active === void 0, state: "builtin", signedIn: signedIn.has(provider) },
-            ...state.accounts.map((account) => ({
-              name: account.name,
-              kind: account.kind,
-              active: account.name === state.active,
-              // Health is what the page colours by: an API key does not expire, an OAuth token does.
-              state: account.kind === "api_key" ? "key" : account.expires === void 0 ? "unknown" : account.expires <= now ? "expired" : account.expires <= now + 15 * 6e4 ? "expiring" : "ok",
-              ...account.expires === void 0 ? {} : { expiresAt: account.expires },
-              ...account.key === void 0 ? {} : { key: account.key }
-            }))
-          ]
-        };
-      } catch (error) {
-        return { provider, label: LABELS[provider] ?? provider, active: null, accounts: [], error: error instanceof Error ? error.message : String(error) };
-      }
-    })
-  );
-  return { families, routing: routingOf(agentDir, states.get("anthropic")), at: now };
+  const stored = storedIn(agentDir);
+  const refused = refusedIn(agentDir);
+  const families = PROVIDERS.map((provider) => {
+    const { active, accounts = {} } = stored[provider] ?? {};
+    return {
+      provider,
+      label: LABELS[provider] ?? provider,
+      active: active ?? null,
+      // pi's own login is "no active account" in the store: it is the row that leads back from an
+      // account. It says whether pi is signed in at all, so it is never a claim without a credential.
+      accounts: [
+        { name: "default", kind: "builtin", active: active === void 0, state: "builtin", signedIn: signedIn.has(provider) },
+        ...Object.entries(accounts).map(([name, { type, key, access, expires }]) => ({
+          name,
+          active: name === active,
+          ...type === "api_key" ? { kind: "api_key", state: "key", key: fingerprint(key) ?? "" } : { kind: "oauth", state: expires === void 0 ? "unknown" : expires > now ? "ok" : refused(provider, name, access) ? "refused" : "expired", ...expires === void 0 ? {} : { expiresAt: expires } }
+        }))
+      ]
+    };
+  });
+  const anthropic = stored["anthropic"];
+  return { families, routing: routingOf(agentDir, anthropic?.active, Object.keys(anthropic?.accounts ?? {})), revision, at: now };
 }
 function agentDirOf(env) {
   return env["PI_WEB_AGENT_DIR"] ?? agentDirFrom(env);
 }
 function cliPath(context) {
-  return join3(context.packageRoot, "bin", "pi-multi-account.mjs");
+  return join4(context.packageRoot, "bin", "pi-multi-account.mjs");
 }
 function runnerFor(context) {
   return async (args, signal, timeoutMs = 2e4) => {
@@ -2323,46 +2451,23 @@ function operationsFor(run, agentDir = agentDirOf({}), login = () => Promise.rej
     if (code !== 0) throw new Error(stderr.trim() || "the change was refused");
     return { ok: true, message: stdout.trim() };
   };
+  const turns = new LogTail(activityTurn);
+  const requests = new LogTail(gatewayTurn);
+  const samples = new LogTail(quotaSample);
   return {
-    "accounts.list": async (_input, { signal }) => await list(run, agentDir, signal),
-    // A cheap fingerprint: the page polls this and only reads the full list when it moved. The
-    // store alone is not enough, since the login row's status is read from pi's own auth file.
-    "accounts.revision": async () => {
-      const stamp = (file) => {
-        try {
-          const stat2 = statSync2(join3(agentDir, file));
-          return `${String(stat2.mtimeMs)}:${String(stat2.size)}`;
-        } catch {
-          return "none";
-        }
-      };
-      return { at: `${stamp("pi-accounts.json")}|${stamp("auth.json")}` };
-    },
+    "accounts.list": async () => list(agentDir),
+    // Cheap: the page polls this and only reads the list when it moved.
+    "accounts.revision": async () => ({ at: revisionOf(agentDir) }),
     // The charts: hourly and daily spend per account, and the allowance over the last week.
     "accounts.history": async () => {
-      const tail = async (path) => {
-        try {
-          const handle = await open(path, "r");
-          try {
-            const { size } = await handle.stat();
-            const length = Math.min(size, 8 * 1024 * 1024);
-            const buffer = Buffer.alloc(length);
-            await handle.read(buffer, 0, length, size - length);
-            const text = buffer.toString("utf8");
-            return length < size ? text.slice(text.indexOf("\n") + 1) : text;
-          } finally {
-            await handle.close();
-          }
-        } catch {
-          return "";
-        }
-      };
-      const both = async (file) => `${await tail(join3(agentDir, `${file}.1`))}
-${await tail(join3(agentDir, file))}`;
-      return historyOf(
-        { activity: await both("pi-multi-account-activity.jsonl"), gateway: await tail(join3(agentDir, "pi-multi-account-usage.jsonl")), quota: await both("pi-multi-account-quota.jsonl") },
-        Date.now()
-      );
+      const now = Date.now();
+      const both = (file) => [join4(agentDir, `${file}.1`), join4(agentDir, file)];
+      const [answered, requested, sampled] = await Promise.all([
+        turns.read(both("pi-multi-account-activity.jsonl"), now - HISTORY_MS),
+        requests.read([join4(agentDir, "pi-multi-account-usage.jsonl")], now - HISTORY_MS),
+        samples.read(both("pi-multi-account-quota.jsonl"), now - HISTORY_MS)
+      ]);
+      return historyOf({ turns: [...answered, ...requested], samples: sampled }, now, { stored: storedIn(agentDir), renames: readRenames(agentDir), rates: pricesFromModels(agentDir) });
     },
     // Sign-in runs in the daemon; the page starts it, reads where it stands, answers, or cancels.
     "accounts.login.start": async (input) => {
@@ -2391,7 +2496,8 @@ ${await tail(join3(agentDir, file))}`;
     },
     // Declared prices come from pi's own models.json, so the page only reads them.
     "accounts.rates.read": async () => pricesFromModels(agentDir),
-    "accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input)]),
+    // The page shows every pool's order on a row of its own, so choosing an account here changes no other row.
+    "accounts.activate": write((input) => ["account", "activate", providerOf(input), nameOf(input), "--keep-pools"]),
     "chains.list": async () => readChainsAt(chainsPathFrom(agentDir)),
     /** The whole chain, as the page holds it; the store validates and refuses a loop. */
     "chains.save": async (input) => {
@@ -2425,25 +2531,33 @@ ${await tail(join3(agentDir, file))}`;
       if (!await deleteChainAt(chainsPathFrom(agentDir), name)) throw new Error(`no chain "${name}"`);
       return readChainsAt(chainsPathFrom(agentDir));
     },
-    /** A pool's order, written whole so a dropped or reordered member cannot race a partial edit. */
+    /** A pool's order, as the page shows it. A member the page has not heard of yet keeps its place behind the others. */
     "accounts.reorder": async (input) => {
-      const provider = typeof input?.provider === "string" ? input.provider : "";
-      if (!/^[A-Za-z0-9._-]{1,64}$/.test(provider)) throw new Error("a pool name is needed");
-      const order = Array.isArray(input?.order) ? input.order.filter((name) => typeof name === "string") : [];
-      const file = process.env["PI_MULTI_ACCOUNT_POOLS_FILE"] ?? join3(agentDir, "pi-multi-account-pools.json");
-      const kept = await updateJson(file, { version: 1, pools: [] }, async (data) => {
+      const provider = poolOf(input);
+      const asked = Array.isArray(input?.order) ? input.order.filter((name) => typeof name === "string") : [];
+      const known = storedIn(agentDir)["anthropic"]?.accounts ?? {};
+      const order = [...new Set(asked.map((name) => currentName(agentDir, "anthropic", name, known) ?? name))];
+      const kept = await updateJson(poolsPath(agentDir), { version: 1, pools: [] }, async (data) => {
         const pools = Array.isArray(data.pools) ? data.pools : [];
         const pool = pools.find((entry) => typeof entry === "object" && entry !== null && Reflect.get(entry, "name") === provider);
         const accounts = pool !== void 0 && typeof pool === "object" && pool !== null ? Reflect.get(pool, "accounts") : void 0;
         if (pool === void 0) throw new Error(`"${provider}" has no pool`);
-        if (!Array.isArray(accounts)) return { value: data, result: false };
+        if (!Array.isArray(accounts)) return { value: data, result: void 0 };
         const members = accounts;
-        Reflect.set(pool, "accounts", order.filter((name) => members.includes(name)).map((name) => members[members.indexOf(name)]));
-        return { value: data, result: true };
+        const ordered = [.../* @__PURE__ */ new Set([...order.filter((name) => members.includes(name)), ...members])];
+        Reflect.set(pool, "accounts", ordered);
+        return { value: data, result: ordered };
       });
       if (!kept) throw new Error(`"${provider}" has no ordered pool`);
-      if (order[0] !== void 0) await write((value) => ["account", "activate", provider, order[0]])({ provider, name: order[0] }, { signal: AbortSignal.timeout(3e4) });
-      return order;
+      sendPoolBack(provider);
+      const first = kept.find((name) => Object.hasOwn(known, name));
+      if (provider === "anthropic" && first !== void 0) await write(() => ["account", "activate", provider, first, "--keep-pools"])({ provider, name: first }, { signal: AbortSignal.timeout(3e4) });
+      return kept;
+    },
+    // A pool goes on with the account that answered last, also when one before it can answer again.
+    "accounts.restart": async (input) => {
+      sendPoolBack(poolOf(input));
+      return null;
     },
     "accounts.remove": async (input, { signal }) => {
       const provider = providerOf(input);
@@ -2457,6 +2571,7 @@ ${await tail(join3(agentDir, file))}`;
     // Every subscription at once (no provider), one provider's, or one account's.
     "accounts.usage": async (input, { signal }) => {
       const provider = stringField(input, "provider") === void 0 ? void 0 : providerOf(input);
+      if (provider !== void 0 && !USAGE_PROVIDERS.has(provider)) return [];
       const name = provider === void 0 || stringField(input, "name") === void 0 ? void 0 : nameOf(input);
       const answer = await readUsage(run, agentDir, provider, name, signal);
       if (answer === void 0) return [];
@@ -2555,7 +2670,7 @@ var plugin = {
     const run = runnerFor(context);
     startQuotaSampler(run, agentDirOf(process.env));
     let loaded;
-    const login = () => loaded ??= import(pathToFileURL(join3(context.packageRoot, "dist", "cli.js")).href).catch((error) => {
+    const login = () => loaded ??= import(pathToFileURL(join4(context.packageRoot, "dist", "cli.js")).href).catch((error) => {
       loaded = void 0;
       throw error;
     });

@@ -169,6 +169,8 @@ const body = {
 }
 {
 	const path = dir();
+	const tokens = Array.from({ length: 60 }, (_, daysAgo) => [catalogKey("anthropic", `work:${daysAgo}`), { at: Date.now() - daysAgo * 24 * 3600_000, models: baseline, source: "vendor" }]);
+	writeFileSync(join(path, "pi-multi-account-catalog.json"), JSON.stringify({ version: 1, entries: Object.fromEntries(tokens.reverse()) }));
 	const mock = (async () => Response.json(body)) as typeof fetch;
 	await Promise.all([
 		new ModelCatalog(path, mock).discover("openai-codex", "one", {}, [], { signal: AbortSignal.timeout(2000) }),
@@ -177,6 +179,8 @@ const body = {
 	const saved = new ModelCatalog(path);
 	assert.ok(saved.get(catalogKey("openai-codex", "one")));
 	assert.ok(saved.get(catalogKey("openai-codex", "two")), "cross-instance cache writes merge instead of losing an account");
+	assert.ok(saved.get(catalogKey("anthropic", "work:47")), "however old the last list of an account is");
+	assert.equal(saved.get(catalogKey("anthropic", "work:48")), undefined, "the lists of tokens long replaced go");
 }
 {
 	const path = dir();

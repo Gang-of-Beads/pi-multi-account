@@ -96,24 +96,28 @@ Therefore, in order of value and cost:
 
 ## 1. The verdict line
 
-**What it counts: chains, not accounts.** A chain is what a request meets; an account is detail two
-levels down. A count of accounts overstates (three dead accounts in one chain are one problem) and
-understates (one dead account in a one-member chain is an outage).
+**The line names the worst problem; the badge says whether requests are answered all the same.** An account is named
+when it is alone in its state and counted when it is not, and the other problems stand under it. Worst first:
 
-Severity ladder, highest first — the line shows the top rung that has members, and a second clause only
-when it is a *different* kind:
+| state | the line |
+|---|---|
+| an account was refused | `Anthropic work needs signing in` |
+| a pool or a provider has no account that can answer | `xAI cannot answer` |
+| a pool has come to a key behind its subscriptions | `chain/* is billed to the API key personal-api` |
+| an account is past its plan and bills extra | `Anthropic work is on paid extra usage` |
+| an account is at its limit | `Anthropic work is at its limit` |
+| an account is nearly used up | `Anthropic personal is nearly used up` |
+| none of these | `Every account can answer` |
 
-| rung | state | wording |
-|---|---|---|
-| 1 | a chain with no usable member | `2 chains cannot answer` |
-| 2 | accounts needing a sign-in | `1 account needs signing in` |
-| 3 | accounts at a limit, chain still usable | `1 account at the limit` + badge `still serving` |
-| 4 | nothing wrong | `Every chain can answer` + badge `ok` |
+The badge is `unavailable`, `needs sign-in`, `costs extra`, `still serving` or `ok`. It is `costs extra` only when the
+*next* account to answer bills for what a plan would have covered: one further down the order is that account's own row,
+and a key the reader put before every subscription is a choice, not news. An allowance nobody has read yet counts as enough, because the
+token is known to be good; `unknown` is for an account of which not even that is known.
 
-Rules: no number at zero; no adjectives in the sentence (the badge carries the state); the row's action
-is the **fix** for the rung (open the broken chain, or open the account to sign in), with `Refresh
-usage` beside it as the second action. Rung 4 keeps the row (a page that starts blank reads as broken)
-but drops its action to `Refresh usage` only.
+"Next" is where the pool really starts, with the account that answered last (`setPoolCursor` in `src/pool.ts`). It
+stays there until that one fails, so a pool that fell back to an API key goes on being billed after the plan is back.
+The server half of the page runs in the daemon, beside the sessions, and reads and resets it there; a pool in pi's
+terminal keeps a start of its own, which the page cannot see. The line's action is the fix, **Sign in**, where there is one; `Refresh usage` belongs to the page.
 
 ## 2. Heatmap and remembering the view
 
@@ -161,23 +165,33 @@ Consequences to decide together:
 
 ## Issue #16 against the code today
 
-Status per item, from `src/pool.ts`, `src/session-state.ts`, `src/pi-adapter.ts`:
+Status per item, each checked in a real pi with several sessions in one process
+(`test/pi-host.test.ts`):
 
-1. **A switch reaches every live session — partly there.** A store change already re-syncs providers and
-   the catalog, and the next turn resolves the new account. The footer does not refresh until a turn
-   starts, and a pinned session says only `anthropic-<name> · subscription billing` — no word that a
-   switch elsewhere does not move it. Missing: refresh on store change, "pinned to `<name>`" wording, and
-   an offer to follow when the account is gone (today: `notify` "re-add it with /accounts").
-2. **Quota as a failover trigger — there, with a wording gap.** 429 is already a failover status and an
-   exhausted balance is `out-of-credit` (400/402 + phrase). A *subscription* limit is described as "is
-   out of credit", which reads wrong for a plan window. Never failing over after output started is
-   already enforced by the callers.
-3. **A failed turn on an account that is no longer active — missing.** Nothing marks the last turn as
-   having failed on a stale account, and no retry is offered.
+1. **A switch, rename or removal reaches every live session.** Every store change, and every publish after
+   it, re-runs `PinnedSessions.follow`, the footer and the stale-failure note for each session. A pin follows
+   a rename to the new name (`pi-multi-account-renames.json` records it, so a session opened later follows it
+   too) and the active account after a removal, and the session is told once. The old name keeps answering as
+   an alias that lists no models, so a run under way is not cut. In PI WEB every session publishes into one
+   registry, and a session that has not read the change yet can take the new alias out again for a moment, so
+   a session that could not move tries again by itself. 1.9.0 claimed the follow-after-removal half, but called a
+   `ctx.setModel` that pi does not have; only the tests' stand-in did.
+2. **Quota is a failover trigger whatever the status.** `src/core/spent.ts` reads the vendor's words, for
+   pools, chains and routes alike. A spent account is announced once in the session it happened in, or, for a
+   request no open session made (a title, a compaction), in one on the same pool, chain or route; a
+   routine 429 or 5xx rotation stays in the log. Failover across all accounts of a provider is a pool with
+   every account, or a chain or route target with the accounts listed.
+3. **A failed turn on an account that is no longer active** is named in the session's status until a turn is
+   answered, and the session asks once whether to try it again (`offerRetry` in `src/session-state.ts`). Yes sends
+   a message of the extension's own that starts a turn and is not shown, because pi keeps the failed reply out of the
+   model's context and the reader's message is still there. Sending something, switching back or an answered turn
+   withdraws the question. A session that is still working, or that pi is retrying by itself, is not asked.
 
-Plan if wanted: 2 is a one-line wording fix plus a test; 1 is a status-refresh hook on store change plus
-the pinned wording and a follow action; 3 is a session flag set on failure, cleared on the next success,
-with a `Retry on <active>` notice button.
+A session whose pool, chain or route is deleted goes on with the first account that one named, not with the active
+account: the reader chose those accounts for this conversation, and another may bill differently.
+
+Pi may hold the provider it was first given for as long as it runs (PI WEB does), so pools, chains and
+routes read their file on every use instead of keeping the definition they were registered with.
 
 ## Open questions for review
 

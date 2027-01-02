@@ -63,6 +63,14 @@ export function readPools(): PoolDefinition[] {
 		return [];
 	}
 }
+/** A pool as its file has it now: undefined once it is deleted, as it was registered while the file is missing or cannot be read. */
+export function currentPool(registered: PoolDefinition): PoolDefinition | undefined {
+	try {
+		return parse(readFileSync(poolsFilePath(), "utf8"), false).find((pool) => pool.name === registered.name);
+	} catch {
+		return registered;
+	}
+}
 function mutate<R>(change: (pools: PoolDefinition[]) => { result: R; changed: boolean }): R {
 	return new FileAccountStorageBackend(poolsFilePath()).withLock((raw) => {
 		const pools = parse(raw);
@@ -100,6 +108,14 @@ export function setPoolOrder(name: string, order: readonly string[]): boolean {
 		if (next.join("\u0000") === pool.accounts.join("\u0000")) return { result: true, changed: false };
 		pool.accounts = next;
 		return { result: true, changed: true };
+	});
+}
+
+export function renamePoolAccount(from: string, to: string): void {
+	mutate((pools) => {
+		const naming = pools.filter((pool) => pool.accounts !== "all" && pool.accounts.includes(from));
+		for (const pool of naming) if (pool.accounts !== "all") pool.accounts = [...new Set(pool.accounts.map((name) => (name === from ? to : name)))];
+		return { result: undefined, changed: naming.length > 0 };
 	});
 }
 

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import {
 	createModels,
@@ -26,17 +27,16 @@ import {
 	markRunFinished,
 	markCredentialSuspect,
 } from "../refresh.ts";
-import { ModelCatalog, catalogKey, clientVersion, chatgptAccountId } from "./catalog.ts";
+import { accountProviderId, activeProviderId } from "./account-ids.ts";
+import { ModelCatalog, catalogKey, clientVersion, chatgptAccountId, tokenClaims } from "./catalog.ts";
 import { isApiKeyCredential, wireCredential } from "./credentials.ts";
-import type { StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
+import type { AccountsData, StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { readCachedCatalogs, applyContextWindows } from "../codex-catalog.ts";
-import { readChains, type ChainDefinition } from "../chains-store.ts";
+import { chainsPathFrom, readChains, type ChainDefinition } from "../chains-store.ts";
 import { definitionToProvider, readProviderDefs, type ProviderDefinition } from "./provider-defs.ts";
+import { currentName, readRenames } from "./renames.ts";
 import { nativeCredentials, offline, readJson } from "./storage.ts";
 
-/** Provider id of the active slot: `codex` for `openai-codex`, `anthropic` for `anthropic`. */
-const ACTIVE: Record<string, string> = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
-export const accountProviderId = (provider: string, account: string): string => `${ACTIVE[provider] ?? provider}-${account}`;
 export interface Target {
 	provider: string;
 	model: string;
@@ -50,6 +50,17 @@ export interface ResolvedTarget {
 	provider: string;
 	account?: string;
 }
+
+/** Pi's own providers this package wraps with live catalogues and request shaping. */
+const WRAPPED: readonly string[] = ["anthropic", "openai-codex", "xai", "github-copilot"];
+
+/**
+ * Providers of other extensions, by agent directory and id, as any copy of this package in the process
+ * saw them in pi. PI WEB keeps the routes of the copy it loaded at startup, which no session ever tells.
+ * An id that is or was a definition of ours is held as such: pi may still offer the object it was first
+ * given for it, with the address and the key from before an edit.
+ */
+const imported = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-multi-account.imported-providers.v1")] ??= new Map()) as Map<string, Provider | "defined">;
 
 /** No Pi session, agent loop, tools or ExtensionContext lives in the shared runtime. */
 export class PmaEngine {
@@ -66,6 +77,8 @@ export class PmaEngine {
 	chains = new Map<string, ChainDefinition>();
 	/** One provider object per definition, rebuilt only when its definition changes. */
 	private readonly definitionProviders = new Map<string, { identity: string; provider: Provider }>();
+	/** What pi is given for each: one object as long as the engine lives, which looks the definition up on use. */
+	private readonly offeredDefinitions = new Map<string, Provider>();
 	private nativeProviders = new Map<string, Provider>();
 	constructor(
 		readonly agentDir: string,
@@ -77,11 +90,11 @@ export class PmaEngine {
 		this.baseline = new Map((options.providers ?? builtinProviders()).map((p) => [p.id, p]));
 		// A malformed definitions file fails the engine here rather than silently routing elsewhere.
 		this.definitions = readProviderDefs(agentDir).providers;
-		for (const chain of this.readChains()) this.chains.set(chain.name, chain);
+		this.reloadChains();
 		for (const p of this.baseline.values()) {
 			const wrapped: Provider = {
 				...p,
-				getModels: () => (this.nativeSnapshot(p.id) ?? [...p.getModels()]).map((m) => ({ ...withModelLimits(m, this.catalog.metadata(p.id)[m.id]), headers: this.headers(p.id, m.headers) })),
+				getModels: () => (this.nativeSnapshot(p.id) ?? this.baseModels(p.id)).map((m) => ({ ...withModelLimits(m, this.catalog.metadata(p.id)[m.id]), headers: this.headers(p.id, m.headers) })),
 				getAllModels: () => [
 					...wrapped.getModels(),
 					...(p.getAllModels?.() ?? []).filter((m) => m.type !== undefined && m.type !== "chat"),
@@ -102,16 +115,16 @@ export class PmaEngine {
 	 * it now describes differently. A malformed file throws, so a half-written edit never leaves half
 	 * a provider list registered.
 	 */
-	/** A malformed chains file must not take the provider list down with it. */
-	private readChains(): ChainDefinition[] {
+	/** A malformed file keeps the last chains, and never takes the provider list down with it. */
+	private reloadChains(): void {
 		try {
-			return readChains();
+			this.chains = new Map(readChains().map((chain) => [chain.name, chain]));
 		} catch {
-			return [];
+			/* The last good list stands. */
 		}
 	}
 	reloadDefinitions(): void {
-		this.chains = new Map(this.readChains().map((chain) => [chain.name, chain]));
+		this.reloadChains();
 		const next = readProviderDefs(this.agentDir).providers;
 		const ids = new Set(next.map((definition) => definition.id));
 		for (const [id, cached] of this.definitionProviders) {
@@ -131,6 +144,7 @@ export class PmaEngine {
 	 */
 	private syncDefinitions(): void {
 		for (const definition of this.definitions) {
+			imported.set(this.importKey(definition.id), "defined");
 			if (this.owned.has(definition.id)) continue;
 			// Parsed definitions keep a fixed key order, so the serialized form is a stable identity.
 			const identity = JSON.stringify(definition);
@@ -144,14 +158,46 @@ export class PmaEngine {
 	}
 
 	/**
-	 * Providers a definition owns, cached by content: a fresh object per publish would churn Pi's
-	 * registration and lose any identity the host keeps.
+	 * Providers a definition owns, as pi is to hold them. PI WEB keeps the object it was given at startup, so
+	 * an edit reaches a session only through what that object reads, and its model as well: the session holds
+	 * the one it selected, with the address from before the edit.
 	 */
 	get definedProviders(): Provider[] {
-		return [...this.definitionProviders.values()].map((cached) => cached.provider).filter((provider) => !this.owned.has(provider.id));
+		return [...this.definitionProviders.keys()].filter((id) => !this.owned.has(id)).map((id) => this.offered(id));
+	}
+	private offered(id: string): Provider {
+		const held = this.offeredDefinitions.get(id);
+		if (held !== undefined) return held;
+		const first = this.definitionProviders.get(id)!.provider;
+		const now = (): Provider | undefined => {
+			this.catchUp();
+			return this.definitionProviders.get(id)?.provider;
+		};
+		const current = <T extends Model<Api>>(model: T): [Provider, T] => {
+			const provider = now();
+			if (provider === first) return [provider, model]; // never edited: with whatever pi's own settings changed about it
+			const found = provider?.getModels().find((candidate) => candidate.id === model.id);
+			if (provider === undefined || found === undefined) throw new Error(`${id}/${model.id} is no longer defined`);
+			return [provider, found as T];
+		};
+		const provider: Provider = {
+			...first,
+			auth: { apiKey: { ...first.auth.apiKey!, check: async (input) => now()?.auth.apiKey?.check?.(input), resolve: async (input) => now()?.auth.apiKey?.resolve(input) } },
+			getModels: () => now()?.getModels() ?? [],
+			stream: (model, context, options) => {
+				const [provider, found] = current(model);
+				return provider.stream(found, context, options);
+			},
+			streamSimple: (model, context, options) => {
+				const [provider, found] = current(model);
+				return provider.streamSimple(found, context, options);
+			},
+		};
+		this.offeredDefinitions.set(id, provider);
+		return provider;
 	}
 	private nativeSnapshot(id: string): Model<Api>[] | undefined {
-		if (!["anthropic", "openai-codex", "xai", "github-copilot"].includes(id)) return undefined;
+		if (!WRAPPED.includes(id)) return undefined;
 		const stored = readJson<Record<string, { access?: string; key?: string }>>(join(this.agentDir, "auth.json"), {})[id];
 		const env = (
 			{ anthropic: "ANTHROPIC_API_KEY", xai: "XAI_API_KEY", "github-copilot": "COPILOT_GITHUB_TOKEN" } as Record<string, string>
@@ -166,12 +212,37 @@ export class PmaEngine {
 	canonicalProvider(id: string): string {
 		return this.aliases.get(id)?.provider ?? id;
 	}
+	/** Every account id seen while this engine lives, gone ones included. */
+	private readonly pins = new Map<string, { provider: string; account: string }>();
+	/**
+	 * The account a session on this provider id was pinned to. Only an id known to have been an account's
+	 * counts: `anthropic-proxy` may as well be a provider of the user's own.
+	 */
+	pinnedAccount(id: string): { provider: string; account: string } | undefined {
+		return this.pins.get(id);
+	}
+	/** The vendor an account answers for, by its alias or as the active one: replies are recorded under it. */
+	vendorOf(id: string): string | undefined {
+		return (this.aliases.get(id) ?? this.pins.get(id))?.provider;
+	}
+	/** Whether a provider id is one this package answers under: a chain, the routes, or a provider's active account. */
+	answersAs(id: string): boolean {
+		return id === "pma" || this.chains.has(id) || (this.aliases.has(id) && !this.pins.has(id));
+	}
+	private importKey(id: string): string {
+		return `${this.agentDir}\0${id}`;
+	}
+	private importedAs(id: string): Provider | "defined" | undefined {
+		return imported.get(this.importKey(id));
+	}
 	importProvider(provider: Provider): void {
-		if (provider.id !== "pma" && !this.owned.has(provider.id)) this.models.setProvider(provider);
+		if (provider.id === "pma" || this.owned.has(provider.id) || this.importedAs(provider.id) === "defined") return;
+		this.models.setProvider(provider);
+		if (!WRAPPED.includes(provider.id)) imported.set(this.importKey(provider.id), provider);
 	}
 	get dynamicProviders(): Provider[] {
 		return [...this.nativeProviders.values()].filter(
-			(p) => ["anthropic", "openai-codex", "xai", "github-copilot"].includes(p.id) && !this.owned.has(p.id),
+			(p) => WRAPPED.includes(p.id) && !this.owned.has(p.id),
 		);
 	}
 	get accountProviders(): Provider[] {
@@ -186,7 +257,31 @@ export class PmaEngine {
 		}
 	}
 	async syncAccounts(): Promise<void> {
-		const all = await this.store.readAsync();
+		this.adopt(await this.store.readAsync());
+	}
+	private caughtUp = "";
+	/**
+	 * Adopt what the files say now, when they changed since the last look. For whoever answers pi from an
+	 * engine nobody keeps in step: PI WEB holds the chains and routes of the copy it loaded at startup.
+	 */
+	catchUp(): void {
+		const inDir = ["pi-accounts.json", "pi-multi-account-renames.json", "pi-multi-account-providers.json"].map((name) => join(this.agentDir, name));
+		const stamp = [...inDir, chainsPathFrom(this.agentDir)]
+			.map((path) => {
+				const stat = statSync(path, { throwIfNoEntry: false });
+				return stat && `${stat.ino}:${stat.mtimeMs}:${stat.size}`;
+			})
+			.join("|");
+		if (stamp === this.caughtUp) return;
+		try {
+			this.adopt(this.store.read());
+			this.reloadDefinitions();
+			this.caughtUp = stamp;
+		} catch {
+			/* Mid-write or malformed: what was read last stands, and the next use looks again. */
+		}
+	}
+	private adopt(all: AccountsData): void {
 		const wanted = new Set<string>();
 		for (const [canonical, state] of Object.entries(all.providers)) {
 			const base = this.baseline.get(canonical);
@@ -199,11 +294,21 @@ export class PmaEngine {
 			}
 			const active = state.active ? state.accounts[state.active] : undefined;
 			if (state.active && active && (active.type === "oauth" || isApiKeyCredential(active))) {
-				const id = ACTIVE[canonical] ?? canonical;
+				const id = activeProviderId(canonical);
 				wanted.add(id);
 				this.install(id, canonical);
 			}
 		}
+		// A renamed account answers to its old names as well: a session in the middle of a run asks for its next
+		// reply under the one it knows. Such an alias lists no models, so nobody can choose it again.
+		for (const [canonical, names] of Object.entries(readRenames(this.agentDir)))
+			for (const old of Object.keys(names)) {
+				const accounts = all.providers[canonical as never]?.accounts ?? {};
+				if (Object.hasOwn(accounts, old) || currentName(this.agentDir, canonical, old, accounts) === undefined || !this.baseline.has(canonical)) continue;
+				const id = accountProviderId(canonical, old);
+				wanted.add(id);
+				this.install(id, canonical, old);
+			}
 		for (const id of this.owned)
 			if (!wanted.has(id)) {
 				this.models.deleteProvider(id);
@@ -217,6 +322,7 @@ export class PmaEngine {
 	private install(id: string, canonical: string, pinned?: string): void {
 		const base = this.baseline.get(canonical)!;
 		this.aliases.set(id, { provider: canonical, account: pinned });
+		if (pinned !== undefined) this.pins.set(id, { provider: canonical, account: pinned });
 		const provider: Provider = {
 			id,
 			name: id,
@@ -290,7 +396,7 @@ export class PmaEngine {
 		pinned?: string,
 	): Promise<{ name: string; credential: StoredCredential } | undefined> {
 		const state = await this.store.readProviderAsync(provider as never);
-		const name = pinned ?? state.active;
+		const name = pinned === undefined ? state.active : currentName(this.agentDir, provider, pinned, state.accounts);
 		const credential = name ? state.accounts[name] : undefined;
 		return name && credential ? { name, credential } : undefined;
 	}
@@ -313,14 +419,9 @@ export class PmaEngine {
 	}
 	private identity(name: string, credential: StoredCredential): string {
 		const access = isApiKeyCredential(credential) ? credential.key : credential.access;
-		let sub: string | undefined;
-		try {
-			const value = JSON.parse(Buffer.from(access.split(".")[1], "base64url").toString()).sub;
-			if (typeof value === "string") sub = value;
-		} catch {
-			/* Opaque tokens are keyed by their fingerprint instead. */
-		}
-		return `${name}:${chatgptAccountId(access) ?? sub ?? createHash("sha256").update(access).digest("hex")}`;
+		const sub = tokenClaims(access)?.sub;
+		// Opaque tokens are keyed by their fingerprint instead.
+		return `${name}:${chatgptAccountId(access) ?? (typeof sub === "string" ? sub : createHash("sha256").update(access).digest("hex"))}`;
 	}
 	private accountModels(provider: string, pinned?: string): Model<Api>[] {
 		// AccountStore.read() is synchronous; use the lockless atomic snapshot when available.
@@ -414,6 +515,8 @@ export class PmaEngine {
 			const name = this.store.read().providers[active.provider as never]?.active;
 			if (name) id = accountProviderId(active.provider, name);
 		}
+		const other = this.owned.has(id) ? undefined : this.importedAs(id);
+		if (other !== undefined && other !== "defined") this.models.setProvider(other);
 		const found = this.models.getModel(id, target.model);
 		if (!found) throw new Error(`Unknown model: ${id}/${target.model}; refresh the catalog`);
 		// A chosen shape is the whole point of the switch: the same upstream, asked another protocol.

@@ -5,7 +5,7 @@ var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require
   throw Error('Dynamic require of "' + x + '" is not supported');
 });
 
-// node_modules/@earendil-works/pi-ai/dist/utils/provider-env.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/utils/provider-env.js
 var procEnvCache = null;
 function getBunSandboxEnvValue(name) {
   if (typeof process === "undefined" || !process.versions?.bun || Object.keys(process.env).length > 0) {
@@ -31,7 +31,7 @@ function getProviderEnvValue(name, env) {
   return env?.[name] || (typeof process !== "undefined" ? process.env[name] : void 0) || getBunSandboxEnvValue(name) || void 0;
 }
 
-// node_modules/@earendil-works/pi-ai/dist/utils/sleep.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/utils/sleep.js
 function sleep(ms, signal) {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
@@ -47,7 +47,7 @@ function sleep(ms, signal) {
   });
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/device-code.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/device-code.js
 var CANCEL_MESSAGE = "Login cancelled";
 var TIMEOUT_MESSAGE = "Device flow timed out";
 var SLOW_DOWN_TIMEOUT_MESSAGE = "Device flow timed out after one or more slow_down responses. This is often caused by clock drift in WSL or VM environments. Please sync or restart the VM clock and try again.";
@@ -105,7 +105,7 @@ async function pollOAuthDeviceCodeFlow(options) {
   throw new Error(slowDownResponses > 0 ? SLOW_DOWN_TIMEOUT_MESSAGE : TIMEOUT_MESSAGE);
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/trusted-url.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/trusted-url.js
 function trustedHttpUrl(value) {
   if (typeof value !== "string" || !URL.canParse(value))
     return null;
@@ -113,7 +113,7 @@ function trustedHttpUrl(value) {
   return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/kimi-coding.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/kimi-coding.js
 var CLIENT_ID = "17e5f671-d194-4dfb-9706-5516cb48c098";
 var DEFAULT_OAUTH_HOST = "https://auth.kimi.com";
 var DEVICE_CODE_TIMEOUT_SECONDS = 15 * 60;

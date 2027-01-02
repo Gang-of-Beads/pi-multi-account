@@ -8,8 +8,10 @@ import {
 	type Model,
 	type SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
+import { accountProviderId, activeProviderId } from "./account-ids.ts";
 import type { PmaEngine, ResolvedTarget, Target } from "./engine.ts";
 import { PROVIDER_APIS, type ProviderApi } from "./provider-defs.ts";
+import { SPENT_WORDS, spentAccount } from "./spent.ts";
 import { positive, readJson, record, updateJson } from "./storage.ts";
 
 export interface Route {
@@ -136,10 +138,27 @@ export async function saveRoute(dir: string, route: Route): Promise<void> {
 		return { value: file, result: undefined };
 	});
 }
+/** Every target that names an account by its old name, as `provider` and `account` or as the account's alias. */
+export async function renameRouteAccount(dir: string, provider: string, from: string, to: string): Promise<void> {
+	const ids = [provider, activeProviderId(provider)];
+	const renamed = (t: Target): Target =>
+		t.account === from && ids.includes(t.provider) ? { ...t, account: to }
+			: t.provider === accountProviderId(provider, from) ? { ...t, provider: accountProviderId(provider, to) }
+				: t;
+	if (!readRoutes(dir).routes.some((r) => r.targets.some((t) => renamed(t) !== t))) return;
+	await updateJson<RoutesFile, void>(routesPath(dir), { version: 1, routes: [] }, async (raw) => ({
+		value: { version: 1, routes: validateRoutes(raw).routes.map((r) => ({ ...r, targets: r.targets.map(renamed) })) },
+		result: undefined,
+	}));
+}
+const describeTarget = (t: Target): string => (t.account === undefined ? t.provider : accountProviderId(t.provider, t.account));
 /** Identity of one target: two entries differing only in shape are two entries, not one. */
 export const targetId = (t: Target): string => `${t.provider}/${t.account ?? ""}/${t.model}${t.api === undefined ? "" : `:${t.api}`}`;
-export const retryable = (status?: number): boolean =>
+/** A failure that may pass by itself, which makes the same target worth another look later. */
+export const passing = (status?: number): boolean =>
 	status === undefined || status === 200 || [401, 403, 404, 408, 429].includes(status) || status >= 500;
+/** A failure another target may not have: one that may pass, or an account that cannot pay. */
+export const retryable = (status?: number, message = ""): boolean => passing(status) || status === 402 || spentAccount(message) !== undefined;
 export function errorMessage(model: Model<Api>, message: string, aborted = false): AssistantMessage {
 	return {
 		role: "assistant",
@@ -165,8 +184,15 @@ export function errorMessage(model: Model<Api>, message: string, aborted = false
 export class RouteRouter {
 	private cursors = new Map<string, number>();
 	private used = new Map<string, number>();
-	private sticky = new Map<string, { at: number; target: string }>();
-	constructor(readonly engine: PmaEngine) {}
+	private sticky = new Map<string, { order: string; target?: string; at: number }>();
+	constructor(
+		readonly engine: PmaEngine,
+		/**
+		 * Told when a spent account made a route move on, which another account pays for from here (#16), and of
+		 * the session whose request it was. A request may have none, such as PI WEB asking for a title.
+		 */
+		private readonly onSpent?: (message: string, session: string | undefined) => void,
+	) {}
 	async candidates(route: Route, session?: string): Promise<Target[]> {
 		const targets: Target[] = [];
 		for (const target of route.targets) {
@@ -197,11 +223,14 @@ export class RouteRouter {
 				(best, t, i) => ((this.used.get(targetId(t)) ?? 0) < (this.used.get(targetId(targets[best])) ?? 0) ? i : best),
 				0,
 			);
-		const sticky = session ? this.sticky.get(`${route.id}\0${session}`) : undefined;
-		if (sticky && Date.now() - sticky.at < 3_600_000) {
-			const index = targets.findIndex((t) => targetId(t) === sticky.target);
+		const key = `${route.id}\0${session}`;
+		const order = targets.map(targetId).join("\0");
+		const sticky = session ? this.sticky.get(key) : undefined;
+		// Only among the targets it was chosen from: whoever changes their order means it from the next request on.
+		if (sticky?.order === order) {
+			const index = Date.now() - sticky.at < 3_600_000 ? targets.findIndex((t) => targetId(t) === sticky.target) : -1;
 			if (index >= 0) start = index;
-		}
+		} else if (session) this.remember(key, { order, at: 0 });
 		this.cursors.set(route.id, (cursor + 1) % 1_000_000);
 		return [...targets.slice(start), ...targets.slice(0, start)].filter(
 			(t, i, all) => all.findIndex((a) => targetId(a) === targetId(t)) === i,
@@ -211,20 +240,24 @@ export class RouteRouter {
 		this.used.set(targetId(target), (this.used.get(targetId(target)) ?? 0) + Math.max(1, tokens));
 		if (session) {
 			const key = `${route.id}\0${session}`;
-			this.sticky.delete(key);
-			this.sticky.set(key, { target: targetId(target), at: Date.now() });
+			this.remember(key, { order: this.sticky.get(key)?.order ?? "", target: targetId(target), at: Date.now() });
 		}
+	}
+	private remember(key: string, affinity: { order: string; target?: string; at: number }): void {
+		this.sticky.delete(key);
+		this.sticky.set(key, affinity);
 		while (this.sticky.size > 10_000) this.sticky.delete(this.sticky.keys().next().value!);
 	}
 	stream(route: Route | undefined, context: Context, options: SimpleStreamOptions = {}) {
 		const routeName = route?.id ?? "removed-route";
 		const output = createAssistantMessageEventStream();
+		let last: AssistantMessage | undefined;
 		void (async () => {
-			let last: AssistantMessage | undefined;
 			try {
 				if (!route) throw new Error("The route was removed");
+				this.engine.catchUp();
 				const candidates = await this.candidates(route, options.sessionId);
-				for (const target of candidates) {
+				for (const [index, target] of candidates.entries()) {
 					options.signal?.throwIfAborted();
 					let resolved: ResolvedTarget;
 					try {
@@ -239,6 +272,9 @@ export class RouteRouter {
 					try {
 						const stream = this.engine.stream(resolved, structuredClone(context), {
 							...options,
+							// Pi hands over the key it resolved for the route's own provider, a placeholder. An explicit key
+							// wins over the account's, so passing it on sent "local-route" to the vendor.
+							apiKey: undefined,
 							maxRetries: 0,
 							onResponse: async (r, m) => {
 								status = r.status;
@@ -248,7 +284,7 @@ export class RouteRouter {
 						for await (const event of stream) {
 							if (event.type === "error") {
 								last = event.error;
-								if (committed || !retryable(status) || options.signal?.aborted) {
+								if (committed || !retryable(status, event.error.errorMessage) || options.signal?.aborted) {
 									output.push(event);
 									output.end();
 									return;
@@ -283,13 +319,17 @@ export class RouteRouter {
 					if (status !== 429 || attempt >= (route.retry429 ?? 0)) break;
 					await sleep(retry429Delay(attempt + 1), options.signal);
 					}
+					const spent = spentAccount(last?.errorMessage ?? "");
+					const next = candidates[index + 1];
+					if (spent !== undefined && next !== undefined)
+						this.onSpent?.(`${describeTarget(target)} ${SPENT_WORDS[spent]}; trying ${describeTarget(next)} next.`, options.sessionId);
 				}
 				throw new Error(last?.errorMessage ?? `Route ${route.id} exhausted its targets`);
 			} catch {
 				const model = { id: routeName, provider: "pma", api: "pma-route" } as Model<Api>;
 				const error = errorMessage(
 					model,
-					`Route ${routeName} could not complete a request; check account availability and the route targets`,
+					`Route ${routeName} could not complete a request; check account availability and the route targets${last?.errorMessage ? `\n\n${last.errorMessage}` : ""}`,
 					options.signal?.aborted,
 				);
 				output.push({ type: "error", reason: options.signal?.aborted ? "aborted" : "error", error });
@@ -298,13 +338,24 @@ export class RouteRouter {
 		})();
 		return output;
 	}
-	provider(routes: readonly Route[]): import("@earendil-works/pi-ai").Provider {
+	private known: readonly Route[] = [];
+	/** The routes as their file has them now; an invalid file keeps the last good ones. Pi may hold the provider below for as long as it runs. */
+	private routes(): readonly Route[] {
+		this.engine.catchUp();
+		try {
+			this.known = readRoutes(this.engine.agentDir).routes;
+		} catch {
+			/* The last good list stands. */
+		}
+		return this.known;
+	}
+	provider(): import("@earendil-works/pi-ai").Provider {
 		return {
 			id: "pma",
 			name: "Multi-account routes",
 			auth: { apiKey: { name: "Local routes", resolve: async () => ({ auth: { apiKey: "local-route" } }) } },
 			getModels: () =>
-				routes.map((route) => {
+				this.routes().map((route) => {
 					const models = route.targets.flatMap((t) => {
 						const names =
 							t.account === "*" ? Object.keys(this.engine.store.read().providers[t.provider as never]?.accounts ?? {}) : [t.account];
@@ -329,8 +380,8 @@ export class RouteRouter {
 						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 					};
 				}),
-			stream: (model, context, options) => this.stream(routes.find((r) => r.id === model.id)!, context, options as SimpleStreamOptions),
-			streamSimple: (model, context, options) => this.stream(routes.find((r) => r.id === model.id)!, context, options),
+			stream: (model, context, options) => this.stream(this.routes().find((r) => r.id === model.id), context, options as SimpleStreamOptions),
+			streamSimple: (model, context, options) => this.stream(this.routes().find((r) => r.id === model.id), context, options),
 		};
 	}
 }

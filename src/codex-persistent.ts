@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { chatgptAccountId, tokenClaims } from "./core/catalog.ts";
 import { record } from "./core/storage.ts";
 
 const STATUS = "pma-codex-persistent";
@@ -36,17 +37,29 @@ function canValidate(model: ExtensionContext["model"]): boolean {
 	return model?.api === "openai-codex-responses" || model?.api === "openai-responses";
 }
 
+/** Without the client's own version, which moves on in the middle of a task when the vendor ships a new one. */
+const ownHeaders = (headers: object | undefined) => Object.entries(headers ?? {}).filter(([name]) => !/^(?:version|user-agent)$/i.test(name)).sort();
+
 function modelKey(model: ExtensionContext["model"]): string {
-	return JSON.stringify([model?.provider, model?.api, model?.baseUrl, model?.id, model?.headers]);
+	return JSON.stringify([model?.provider, model?.api, model?.baseUrl, model?.id, ownHeaders(model?.headers)]);
 }
 
-/** Keep only a digest; changed credentials must be checked again, never logged or persisted here. */
+/**
+ * Whose login a token is. The token itself is replaced every hour on an OpenAI account, a key only by its owner. An
+ * OpenAI account's token names no workspace, but each sign-in there is a client of its own.
+ */
+function holder(token: unknown): unknown {
+	const claims = typeof token === "string" ? tokenClaims(token) : undefined;
+	return typeof claims?.sub === "string" ? [claims.iss, claims.sub, claims.client_id, chatgptAccountId(token as string)] : token;
+}
+
+/** Keep only a digest; another login must be checked again, never logged or persisted here. */
 async function connectionKey(ctx: ExtensionContext): Promise<string> {
 	const auth = await ctx.modelRegistry.getApiKeyAndHeaders(ctx.model!);
 	if (!auth.ok) throw new Error("Connection auth unavailable");
 	return createHash("sha256").update(JSON.stringify([
-		modelKey(ctx.model), auth.apiKey, auth.baseUrl,
-		Object.entries(auth.headers ?? {}).sort(), Object.entries(auth.env ?? {}).sort(),
+		modelKey(ctx.model), holder(auth.apiKey), auth.baseUrl,
+		ownHeaders(auth.headers).map(([name, value]) => [name, holder(value)]), Object.entries(auth.env ?? {}).sort(),
 	])).digest("hex");
 }
 
@@ -64,9 +77,11 @@ function persistentPayload(payload: Record<string, unknown>, input: unknown[], d
 	return { ...payload, reasoning, input: items };
 }
 
-/** A limit says nothing about Persistent, so it is named; the provider's own text is never shown. */
+/** A limit or a model the account does not have says nothing about Persistent, so it is named; the provider's own text is never shown. */
 function failure(reply: AssistantMessage | undefined, otherwise: string): string {
 	const error = reply?.errorMessage ?? "";
+	if (/model_not_found|model is not supported/i.test(error)) return "This account cannot use the selected model; choose another with /model.";
+	if (/unsupported value.{0,3}disabled/i.test(error)) return "The selected model does not support Persistent; choose another with /model.";
 	if (/usage.?limit/i.test(error)) return "This account has reached its usage limit; wait for it to reset before checking again.";
 	// A burst throttle or an empty credit balance is not a spent allowance, and waiting for a reset may not cure it.
 	if (/rate.?limit|quota/i.test(error)) return "The provider refused the check over a rate, quota or credit limit; this does not show whether Persistent is supported.";
@@ -215,6 +230,7 @@ export function registerCodexPersistent(pi: ExtensionAPI): void {
 	pi.on("model_select", (_event, ctx) => {
 		const id = ctx.sessionManager.getSessionId();
 		if (enabled.has(id) || checking.has(id)) disable(ctx, "The model or connection changed; validate the new selection.");
+		else if (failures.has(id)) disable(ctx); // what failed was the other model
 	});
 	pi.on("before_agent_start", (event, ctx) => {
 		if (checking.has(ctx.sessionManager.getSessionId())) disable(ctx, "A turn started during validation; check again when idle.");

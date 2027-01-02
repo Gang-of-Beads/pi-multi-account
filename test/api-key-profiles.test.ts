@@ -23,7 +23,7 @@ process.env.PI_OFFLINE = "1";
 
 import { normalizeApiKeyInput, wireCredential } from "../src/core/credentials.ts";
 import { expandPoolAccounts } from "../src/pools-store.ts";
-import { fingerprint } from "../src/debug-log.ts";
+import { fingerprint } from "../src/core/storage.ts";
 
 const { PmaEngine } = await import("../src/core/engine.ts");
 const { RouteRouter } = await import("../src/core/routes.ts");
@@ -109,6 +109,11 @@ assert.deepEqual(resolved?.auth, { apiKey: KEY }, "the alias sends the key itsel
 	const builtin = builtinProviders().find((provider) => provider.id === "anthropic")!.getModels();
 	assert.deepEqual(
 		alias.getModels().map((entry) => entry.id),
+		withExtraModels(builtin as never).map((entry: { id: string }) => entry.id),
+	);
+	// The same for pi's own login, while nobody has read its list.
+	assert.deepEqual(
+		new PmaEngine(mkdtempSync(join(tmpdir(), "pma-own-login-"))).models.getModels("anthropic").map((entry) => entry.id),
 		withExtraModels(builtin as never).map((entry: { id: string }) => entry.id),
 	);
 }
