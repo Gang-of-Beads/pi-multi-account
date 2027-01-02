@@ -28,7 +28,7 @@ import {
 	markCredentialSuspect,
 } from "../refresh.ts";
 import { accountProviderId, activeProviderId } from "./account-ids.ts";
-import { ModelCatalog, catalogKey, clientVersion, chatgptAccountId } from "./catalog.ts";
+import { ModelCatalog, catalogKey, clientVersion, chatgptAccountId, tokenClaims } from "./catalog.ts";
 import { isApiKeyCredential, wireCredential } from "./credentials.ts";
 import type { AccountsData, StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { readCachedCatalogs, applyContextWindows } from "../codex-catalog.ts";
@@ -385,14 +385,9 @@ export class PmaEngine {
 	}
 	private identity(name: string, credential: StoredCredential): string {
 		const access = isApiKeyCredential(credential) ? credential.key : credential.access;
-		let sub: string | undefined;
-		try {
-			const value = JSON.parse(Buffer.from(access.split(".")[1], "base64url").toString()).sub;
-			if (typeof value === "string") sub = value;
-		} catch {
-			/* Opaque tokens are keyed by their fingerprint instead. */
-		}
-		return `${name}:${chatgptAccountId(access) ?? sub ?? createHash("sha256").update(access).digest("hex")}`;
+		const sub = tokenClaims(access)?.sub;
+		// Opaque tokens are keyed by their fingerprint instead.
+		return `${name}:${chatgptAccountId(access) ?? (typeof sub === "string" ? sub : createHash("sha256").update(access).digest("hex"))}`;
 	}
 	private accountModels(provider: string, pinned?: string): Model<Api>[] {
 		// AccountStore.read() is synchronous; use the lockless atomic snapshot when available.

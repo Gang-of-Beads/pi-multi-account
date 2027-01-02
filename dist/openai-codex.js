@@ -5,7 +5,7 @@ var __require = /* @__PURE__ */ ((x) => typeof require !== "undefined" ? require
   throw Error('Dynamic require of "' + x + '" is not supported');
 });
 
-// node_modules/@earendil-works/pi-ai/dist/utils/provider-env.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/utils/provider-env.js
 var procEnvCache = null;
 function getBunSandboxEnvValue(name) {
   if (typeof process === "undefined" || !process.versions?.bun || Object.keys(process.env).length > 0) {
@@ -31,10 +31,10 @@ function getProviderEnvValue(name, env) {
   return env?.[name] || (typeof process !== "undefined" ? process.env[name] : void 0) || getBunSandboxEnvValue(name) || void 0;
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/callback-server.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/callback-server.js
 import { createServer } from "node:http";
 
-// node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js
 var LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" aria-hidden="true"><path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/></svg>`;
 function escapeHtml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -135,7 +135,7 @@ function oauthErrorHtml(message, details) {
   });
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/callback-server.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/callback-server.js
 function sendPage(response, status, html) {
   response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   response.end(html);
@@ -265,7 +265,7 @@ async function waitForCallbackOrManualInput(interaction, callback, prompt) {
   }
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/device-code.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/device-code.js
 var CANCEL_MESSAGE = "Login cancelled";
 var TIMEOUT_MESSAGE = "Device flow timed out";
 var SLOW_DOWN_TIMEOUT_MESSAGE = "Device flow timed out after one or more slow_down responses. This is often caused by clock drift in WSL or VM environments. Please sync or restart the VM clock and try again.";
@@ -323,7 +323,7 @@ async function pollOAuthDeviceCodeFlow(options) {
   throw new Error(slowDownResponses > 0 ? SLOW_DOWN_TIMEOUT_MESSAGE : TIMEOUT_MESSAGE);
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/pkce.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/pkce.js
 function base64urlEncode(bytes) {
   let binary = "";
   for (const byte of bytes) {
@@ -342,7 +342,7 @@ async function generatePKCE() {
   return { verifier, challenge };
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/openai-codex.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/openai-codex.js
 var _randomBytes = null;
 if (typeof process !== "undefined" && (process.versions?.node || process.versions?.bun)) {
   import("node:crypto").then((m) => {

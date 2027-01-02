@@ -1,13 +1,13 @@
-// node_modules/@earendil-works/pi-ai/dist/providers/radius-config.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/providers/radius-config.js
 function normalizeRadiusGatewayUrl(value) {
   const withScheme = /^https?:\/\//iu.test(value) ? value : `https://${value}`;
   return withScheme.replace(/\/+$/u, "");
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/callback-server.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/callback-server.js
 import { createServer } from "node:http";
 
-// node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/utils/oauth-page.js
 var LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" aria-hidden="true"><path fill="#F09082" d="M165.29 165.29H517.36V400H400V282.65H165.29Z"/><path fill="#4D9ABF" d="M165.29 282.65H282.65V400H400V517.36H282.65V634.72H165.29Z"/><path fill="#F1BE58" d="M517.36 400H634.72V634.72H517.36Z"/></svg>`;
 function escapeHtml(value) {
   return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
@@ -108,7 +108,7 @@ function oauthErrorHtml(message, details) {
   });
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/callback-server.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/callback-server.js
 function sendPage(response, status, html) {
   response.writeHead(status, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
   response.end(html);
@@ -213,7 +213,7 @@ async function startOAuthCallbackServer(options) {
   };
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/device-code.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/device-code.js
 var CANCEL_MESSAGE = "Login cancelled";
 var TIMEOUT_MESSAGE = "Device flow timed out";
 var SLOW_DOWN_TIMEOUT_MESSAGE = "Device flow timed out after one or more slow_down responses. This is often caused by clock drift in WSL or VM environments. Please sync or restart the VM clock and try again.";
@@ -271,7 +271,7 @@ async function pollOAuthDeviceCodeFlow(options) {
   throw new Error(slowDownResponses > 0 ? SLOW_DOWN_TIMEOUT_MESSAGE : TIMEOUT_MESSAGE);
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/pkce.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/pkce.js
 function base64urlEncode(bytes) {
   let binary = "";
   for (const byte of bytes) {
@@ -290,7 +290,7 @@ async function generatePKCE() {
   return { verifier, challenge };
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/trusted-url.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/trusted-url.js
 function trustedHttpUrl(value) {
   if (typeof value !== "string" || !URL.canParse(value))
     return null;
@@ -298,7 +298,7 @@ function trustedHttpUrl(value) {
   return url.protocol === "https:" || url.protocol === "http:" ? url.href : null;
 }
 
-// node_modules/@earendil-works/pi-ai/dist/auth/oauth/radius.js
+// ../pi-multi-account/node_modules/@earendil-works/pi-ai/dist/auth/oauth/radius.js
 var CALLBACK_HOST = "127.0.0.1";
 var CALLBACK_PORT = 1456;
 var CALLBACK_PATH = "/oauth/callback";

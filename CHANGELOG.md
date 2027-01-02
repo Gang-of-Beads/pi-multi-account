@@ -32,6 +32,12 @@ or renamed meanwhile can be chosen once the session daemon has restarted.
   and which one is tried next. A route that runs out of targets ends with the vendor's own words.
 - **A turn that failed on an account the session has since left says so (#16).** The note existed and was
   only looked at when a session opened. It needs pi 1.6.1 or newer, which tells extensions of a refused answer.
+- **Persistent stays on when the login renews its token.** The checked connection was recognised by the access
+  token itself, which OpenAI replaces every hour, so a long task lost the mode part-way. It goes by the login now:
+  the issuer, the subject, the client the sign-in registered and the ChatGPT account. Measured on a real OpenAI
+  login with `gpt-6.3-astra`, across a renewal: tasks on 1.10.4 dropped to "Persistent off", tasks on this version
+  ran on. A model that does not support the mode is named as the reason, and choosing another model clears the
+  failed check.
 - **Models that only pi knows no longer disappear (#18).** The `anthropic`, `openai-codex`, `xai` and
   `github-copilot` wrappers stand on pi's own providers, with the catalogue `pi update --models` keeps, so
   a vendor list that cannot be read no longer shrinks `/model`.

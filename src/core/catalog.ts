@@ -299,14 +299,19 @@ export class ModelCatalog {
 	}
 }
 
-export function chatgptAccountId(access: string | undefined): string | undefined {
+/** What a JWT says about its holder; undefined for any other token. */
+export function tokenClaims(access: string | undefined): Record<string, unknown> | undefined {
 	try {
-		const p = JSON.parse(Buffer.from(access?.split(".")[1] ?? "", "base64url").toString());
-		const id = p?.["https://api.openai.com/auth"]?.chatgpt_account_id;
-		return typeof id === "string" ? id : undefined;
+		const claims: unknown = JSON.parse(Buffer.from(access?.split(".")[1] ?? "", "base64url").toString());
+		return record(claims) ? claims : undefined;
 	} catch {
 		return undefined;
 	}
+}
+export function chatgptAccountId(access: string | undefined): string | undefined {
+	const auth = tokenClaims(access)?.["https://api.openai.com/auth"];
+	const id = record(auth) ? auth["chatgpt_account_id"] : undefined;
+	return typeof id === "string" ? id : undefined;
 }
 
 /** Vendor availability is authoritative; models.dev enriches it, never invents account entitlements. */

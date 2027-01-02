@@ -149,7 +149,7 @@ try {
 		assert.doesNotMatch(h.notes.join("\n"), /private-token|Subscription Sharing/);
 	}
 	for (const [errorMessage, limit] of [
-		["Unsupported value: disabled private-token-NEVER-SHOW", false],
+		["Unsupported value: 'high' private-token-NEVER-SHOW", false],
 		["429 Rate limit reached for requests. Try again in 1s. private-token-NEVER-SHOW", true],
 		["429 rate_limit_exceeded private-token-NEVER-SHOW", true],
 		["insufficient_quota: You exceeded your current quota. private-token-NEVER-SHOW", true],
@@ -165,6 +165,22 @@ try {
 		assert.match(h.notes.at(-1)!, limit ? /rate, quota or credit limit/ : stage === 1 ? /required clock call/ : /after the local clock result/);
 		assert.doesNotMatch(h.notes.join("\n"), limit ? /usage limit/ : /usage limit|credit limit/, "only a spent allowance is worth waiting out");
 		assert.doesNotMatch(h.notes.join("\n") + h.status, /private-token|Unsupported value|Rate limit reached|rate_limit_exceeded|insufficient_quota|current quota/);
+	}
+	{
+		const h = host();
+		h.state.complete = async () => ({ stopReason: "error", content: [], errorMessage: "Unsupported value: 'disabled' is not supported with the 'x' model. Supported values are: 'none' and 'low'. private-token-NEVER-SHOW" });
+		await h.command("on");
+		assert.match(h.notes.at(-1)!, /selected model does not support Persistent/);
+		assert.doesNotMatch(h.notes.join("\n"), /private-token/);
+	}
+	{
+		const h = host();
+		h.state.complete = async () => ({ stopReason: "error", content: [], errorMessage: `400 {"error":{"code":"model_not_found","message":"The 'x' model is not supported when using Codex with a ChatGPT account. private-token-NEVER-SHOW"}}` });
+		await h.command("on");
+		assert.match(h.notes.at(-1)!, /cannot use the selected model/, "a model the account does not have must not read as missing support");
+		assert.doesNotMatch(h.notes.join("\n"), /private-token/);
+		h.fire("model_select");
+		assert.equal(h.status, undefined, "a failed check says nothing about the model chosen after it");
 	}
 	for (const reply of [
 		{ stopReason: "stop", content: [{ type: "text", text: "OK" }] },
@@ -222,6 +238,29 @@ try {
 		assert.equal(await h.request(), original);
 		assert.equal(h.active.includes(CLOCK), false);
 		assert.match(h.status!, /off.*retry/);
+	}
+	// An OpenAI login replaces its token every hour, and the headers carry the client's version: a task outlives both, not a change of account.
+	{
+		const token = (claims: object): string => ["e30", Buffer.from(JSON.stringify(claims)).toString("base64url"), "signature"].join(".");
+		const login = { iss: "https://auth.openai.com", sub: "user-1" };
+		const at = "https://api.openai.com/auth";
+		const h = host();
+		const use = (claims: object, version = "0.1.0"): void => {
+			h.ctx.modelRegistry.getApiKeyAndHeaders = async () => ({ ok: true, apiKey: token(claims), headers: { authorization: `Bearer ${token(claims)}`, version } });
+			h.state.model = { ...model, headers: { version } } as typeof h.state.model;
+		};
+		use({ ...login, iat: 1, [at]: { chatgpt_account_id: "team" } });
+		await h.command("on"); h.start();
+		use({ ...login, iat: 2, jti: "renewed", [at]: { chatgpt_account_id: "team" } }, "0.2.0");
+		assert.equal((await h.request()).reasoning.effort, "disabled", "a renewed token is the same login");
+		assert.match(h.status!, /connection checked/);
+		for (const other of [{ ...login, sub: "user-2", [at]: { chatgpt_account_id: "team" } }, { ...login, [at]: { chatgpt_account_id: "another" } }, { ...login, client_id: "another sign-in", [at]: { chatgpt_account_id: "team" } }]) {
+			use({ ...login, [at]: { chatgpt_account_id: "team" } });
+			await h.command("on"); h.start();
+			use(other);
+			assert.equal(await h.request(), original, "another account needs a check of its own");
+			assert.match(h.status!, /off.*retry/);
+		}
 	}
 	// Stale credential failures cannot cancel a replacement check or its enabled mode.
 	for (const outcome of ["mismatch", "rejection"]) {
