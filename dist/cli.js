@@ -202245,6 +202245,7 @@ var CODEX_FLOOR = "0.170.0";
 var GROK_FLOOR = "1.0.13";
 var HOUR = 36e5;
 var FRESH_MS = 15 * 6e4;
+var KEPT_LISTS = 50;
 var published = /* @__PURE__ */ new Map();
 var publishedVersion = (id) => published.get(id);
 function clientVersion(id) {
@@ -202458,10 +202459,10 @@ var ModelCatalog = class {
       } catch {
       }
       const entries = { ...old.entries ?? {} };
-      for (const [key, entry] of Object.entries(fresh.entries)) if (!entries[key] || entries[key].at <= entry.at) entries[key] = entry;
+      for (const [key, entry] of Object.entries(fresh.entries)) if (!(entries[key]?.at > entry.at)) entries[key] = entry;
       const value = {
         version: 1,
-        entries,
+        entries: Object.fromEntries(Object.entries(entries).filter(([, { at: at2 }]) => at2 > 0).sort(([, a], [, b2]) => b2.at - a.at).slice(0, KEPT_LISTS)),
         published: { ...old.published, ...fresh.published },
         metadata: (old.metadata?.at ?? 0) > (fresh.metadata?.at ?? 0) ? old.metadata : fresh.metadata
       };

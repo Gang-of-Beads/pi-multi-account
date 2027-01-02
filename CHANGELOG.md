@@ -85,6 +85,8 @@ or renamed meanwhile can be chosen once the session daemon has restarted.
 - An active account rejected with a 401 had its token replaced again with every store change until the run ended,
   and each replacement revokes the one in use.
 - An account removed while its token was being renewed came back.
+- The cache of the vendors' model lists keeps the latest 50. It had one list for every token an Anthropic account ever
+  had, 6.7 MB on the machine this was found on, and was written anew with each refresh.
 - A change in `/accounts` from a session on pi's own Codex or Copilot login no longer breaks that login
   ("No API key found for openai-codex") for every session until pi or the session daemon restarts.
 - A pool fails over on every 5xx, a proxy's 520 to 524 included.
