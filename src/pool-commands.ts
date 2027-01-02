@@ -89,7 +89,13 @@ export function registerPoolCommands(
 	pi: ExtensionAPI,
 	store: AccountStore,
 	runtime: PoolRuntime,
+	offerAnthropicModels: (ctx: ExtensionContext) => void,
 ): { sync(ctx: ExtensionContext): Promise<void> } {
+	const register = (definition: PoolDefinition, ctx: ExtensionContext, models = readAnthropicModels(ctx)): void => {
+		runtime.registerPool(definition, models);
+		// On pi before 1.7 this has taken out the models pi does not know itself.
+		if (definition.name === NATIVE_POOL_NAME) offerAnthropicModels(ctx);
+	};
 	const createPool = async (args: string, ctx: ExtensionCommandContext): Promise<void> => {
 		const parts = splitArgs(args);
 		const available = await storedAccountNames(store);
@@ -187,7 +193,7 @@ export function registerPoolCommands(
 		if (!confirmed) return;
 
 		upsertPool(definition);
-		runtime.registerPool(definition, readAnthropicModels(ctx));
+		register(definition, ctx);
 		ctx.ui.notify(
 			`Pool "${name}" created. Use it in /model as ${name}/<model>.` +
 				(name === NATIVE_POOL_NAME ? " It replaced the native anthropic provider, as you chose." : ""),
@@ -254,7 +260,7 @@ export function registerPoolCommands(
 			}
 			const updated: PoolDefinition = { name: definition.name, accounts: [...definition.accounts, ...picked] };
 			upsertPool(updated);
-			runtime.registerPool(updated, readAnthropicModels(ctx));
+			register(updated, ctx);
 			ctx.ui.notify(`Added to "${definition.name}": ${picked.join(", ")}.`, "info");
 		},
 	});
@@ -294,7 +300,7 @@ export function registerPoolCommands(
 			// Removing from an "all" pool freezes it into the explicit remainder.
 			const updated: PoolDefinition = { name: definition.name, accounts: remaining };
 			upsertPool(updated);
-			runtime.registerPool(updated, readAnthropicModels(ctx));
+			register(updated, ctx);
 			ctx.ui.notify(`Removed from "${definition.name}": ${picked.join(", ")}.`, "info");
 		},
 	});
@@ -320,9 +326,7 @@ export function registerPoolCommands(
 		async sync(ctx) {
 			const definitions = readPools();
 			const models = readAnthropicModels(ctx);
-			for (const definition of definitions) {
-				runtime.registerPool(definition, models);
-			}
+			for (const definition of definitions) register(definition, ctx, models);
 			// Definitions deleted here or by another session must not linger in /model. A file that cannot be read deletes none.
 			for (const name of runtime.registeredPoolNames()) {
 				if (currentPool({ name, accounts: "all" }) === undefined) runtime.unregisterPool(name);

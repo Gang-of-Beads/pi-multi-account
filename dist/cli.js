@@ -203373,7 +203373,7 @@ var PmaEngine = class {
     for (const p of this.baseline.values()) {
       const wrapped = {
         ...p,
-        getModels: () => (this.nativeSnapshot(p.id) ?? [...p.getModels()]).map((m3) => ({ ...withModelLimits(m3, this.catalog.metadata(p.id)[m3.id]), headers: this.headers(p.id, m3.headers) })),
+        getModels: () => (this.nativeSnapshot(p.id) ?? this.baseModels(p.id)).map((m3) => ({ ...withModelLimits(m3, this.catalog.metadata(p.id)[m3.id]), headers: this.headers(p.id, m3.headers) })),
         getAllModels: () => [
           ...wrapped.getModels(),
           ...(p.getAllModels?.() ?? []).filter((m3) => m3.type !== void 0 && m3.type !== "chat")

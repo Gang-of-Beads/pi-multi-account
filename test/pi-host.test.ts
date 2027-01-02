@@ -41,12 +41,15 @@ write("models.json", { providers: { "anthropic-proxy": { baseUrl: "https://api.a
 
 /** Accounts the vendor turns away, and how. */
 const refusals = new Map<string, { status: number; body: unknown }>();
+/** What a refresh token is exchanged for. Unset, the endpoint cannot be reached. */
+let renewal: { access_token: string; refresh_token: string; expires_in: number } | undefined;
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "x-should-retry": "false" } });
 const vendors = (async (input: unknown, init?: RequestInit) => {
 	const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : (input as Request).url);
 	const key = new Headers(init?.headers);
 	const who = (key.get("authorization") ?? key.get("x-api-key") ?? "").replace(/^Bearer /u, "").replace("sk-ant-oat01-", "");
 	if (url.pathname === "/v1/models" && url.host === "api.anthropic.com") return json({ data: [{ id: MODEL, display_name: MODEL }], has_more: false });
+	if (url.pathname.endsWith("/oauth/token") && renewal !== undefined) return json(renewal);
 	if (url.pathname !== "/v1/messages" || url.host !== "api.anthropic.com") throw new TypeError("fetch failed");
 	const refused = refusals.get(who);
 	if (refused) return json(refused.body, refused.status);
@@ -302,6 +305,15 @@ console.log("ok: a new account under a removed one's name is not its successor")
 
 assert.equal(proxied.at(), `anthropic-proxy/${MODEL}`);
 assert.equal(await proxied.ask("hello"), "served by proxy");
+
+// The active account's token ran out while nobody used it. The first request of a session waits for the new one.
+renewal = { access_token: "sk-ant-oat01-renewed", refresh_token: "refresh-renewed", expires_in: 3600 };
+await store.updateProviderAsync("anthropic", async () => ({ active: "main", accounts: { main: { ...account("main"), expires: 1 } } } as never));
+const late = await open(SessionManager.inMemory(cwd), { model: "anthropic" });
+assert.equal(await late.ask("hello"), "served by renewed");
+await late.close();
+console.log("ok: a token that ran out is renewed before the first request");
+assert.deepEqual(proxied.told, [], "a provider that only looks like an account's alias is left alone");
 assert.deepEqual(proxied.told, [], "a provider that only looks like an account's alias is left alone");
 console.log("ok: a provider of the user's own is never taken for an account");
 

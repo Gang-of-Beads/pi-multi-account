@@ -51,7 +51,7 @@
  *     shows up in `/model` and stays selected as `anthropic-<name>/<model>`
  *     (disable with PI_MULTI_ACCOUNT_ALIASES=0).
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { LocklessReadAccountStore } from "./account-store.ts";
 import { registerAccountsCommandOverride } from "./accounts-menu.ts";
 import { anthropicAdapter, patchedProviders } from "./adapters.ts";
@@ -397,8 +397,16 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Subscription import commands (subscription-import.ts).
 	registerClaudeImportCommands(pi, store, aliases, refreshLoop);
 
+	/**
+	 * Claude models pi does not know yet, for the pool called `anthropic` and for pi's own login. The provider of the
+	 * stored accounts lists them itself, and a list registered under its id would put pi's own in its place: that one
+	 * takes the token it was last given, run out or not.
+	 */
+	const offerAnthropicModels = (ctx: ExtensionContext | undefined): boolean =>
+		ctx?.modelRegistry?.getRegisteredNativeProvider?.("anthropic") !== undefined ||
+		registerAnthropicModels(pi, [...(ctx?.modelRegistry?.getAll?.() ?? []), ...core.models.getModels("anthropic")]);
 	// Aggregate pool management (pool-commands.ts).
-	const poolSync = registerPoolCommands(pi, store, poolRuntime);
+	const poolSync = registerPoolCommands(pi, store, poolRuntime, offerAnthropicModels);
 
 
 	// Per-session startup: finish a deferred import, sync aliases, re-pin the
@@ -421,8 +429,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// the installed pi-ai data predates. Done here because a registration that
 			// sets `models` replaces the list, so it has to carry the whole thing.
 			try {
-				const registered = registerAnthropicModels(pi, [...(ctx?.modelRegistry?.getAll?.() ?? []), ...core.models.getModels("anthropic")]);
-				if (!registered) logInfo("models.catalogue_skipped", { reason: "registry listed no anthropic models" });
+				if (!offerAnthropicModels(ctx)) logInfo("models.catalogue_skipped", { reason: "registry listed no anthropic models" });
 			} catch (error) {
 				logError("models.catalogue_failed", { detail: errorMessage(error) });
 			}
@@ -448,7 +455,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		try {
 			// Before any turn, so `/model` offers a model newer than the installed
 			// pi-ai data without waiting for one; the turn-start pass re-syncs it.
-			registerAnthropicModels(pi, [...(ctx?.modelRegistry?.getAll?.() ?? []), ...core.models.getModels("anthropic")]);
+			offerAnthropicModels(ctx);
 		} catch (error) {
 			logError("models.catalogue_failed", { detail: errorMessage(error) });
 		}

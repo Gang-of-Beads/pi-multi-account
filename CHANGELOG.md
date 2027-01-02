@@ -50,6 +50,10 @@ or renamed meanwhile can be chosen once the session daemon has restarted.
   page, which is the only place that shows their allowance. The page opens about ten times faster (490 ms to 34 ms
   on the machine it was measured on).
 - Turns on an OpenAI account are counted for that account, and an account's history follows a rename.
+- **A token that ran out is renewed before the first request.** pi started after the active Anthropic account's token
+  had run out sent the old one first: `pi -p` ended with a 401 each time, and in the terminal the first message
+  failed. Only a pool called `anthropic` was spared, and PI WEB. With `PI_MULTI_ACCOUNT_ALIASES=0` it stays as it was:
+  pi's own provider answers there.
 - **Models that only pi knows no longer disappear (#18).** The `anthropic`, `openai-codex`, `xai` and
   `github-copilot` wrappers stand on pi's own providers, with the catalogue `pi update --models` keeps, so
   a vendor list that cannot be read no longer shrinks `/model`.

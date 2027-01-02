@@ -111,6 +111,11 @@ assert.deepEqual(resolved?.auth, { apiKey: KEY }, "the alias sends the key itsel
 		alias.getModels().map((entry) => entry.id),
 		withExtraModels(builtin as never).map((entry: { id: string }) => entry.id),
 	);
+	// The same for pi's own login, while nobody has read its list.
+	assert.deepEqual(
+		new PmaEngine(mkdtempSync(join(tmpdir(), "pma-own-login-"))).models.getModels("anthropic").map((entry) => entry.id),
+		withExtraModels(builtin as never).map((entry: { id: string }) => entry.id),
+	);
 }
 
 // The session.account line is what an operator greps after a surprise 401: it
