@@ -4,7 +4,11 @@
 const ACTIVE: Record<string, string> = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
 /** The id that follows a provider's active account. */
 export const activeProviderId = (provider: string): string => ACTIVE[provider] ?? provider;
-export const accountProviderId = (provider: string, account: string): string => `${activeProviderId(provider)}-${account}`;
+export const accountProviderId = (provider: string, account: string): string => {
+	const id = `${activeProviderId(provider)}-${account}`;
+	// An OpenAI account may be called `codex`, and that id is Codex's own.
+	return id === "openai-codex" ? "openai-codex-account" : id;
+};
 
 /** What the store holds, as far as the ids go. */
 export type StoredProviders = Readonly<Record<string, { readonly active?: string; readonly accounts?: Readonly<Record<string, unknown>> } | undefined>>;

@@ -27,6 +27,7 @@ import {
 	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
 } from "@earendil-works/pi-ai";
+import { sendPoolBack } from "../src/core/pool-start.ts";
 import { isCredentialSuspect, markCredentialSuspect as markSuspect, refreshAccountCredential, refreshBlockedUntil, resetRefreshFailuresForTesting, resetSuspectCredentialsForTesting } from "../src/refresh.ts";
 import {
 	createPoolRuntime,
@@ -901,6 +902,52 @@ resetPoolsFileForTesting();
 	const { events } = await collect((registered.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
 	assert.equal(fake.requests.length, 1, "a bad request is not retried on another account");
 	assert.equal((events.at(-1) as { type: string }).type, "error");
+}
+resetPoolStateForTesting();
+resetPoolsFileForTesting();
+
+{
+	const store = await makeStore("personal", ["personal", "work"]);
+	const fake = makeFakeProvider([429, 200, 200, 200, 200, 429, 200, 200].map((status) => ({ status, text: "answer" })));
+	const { pi, providers } = stubPi();
+	createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: testAdapter }).registerPool({ name: "team", accounts: ["personal", "work"] });
+	upsertPool({ name: "team", accounts: ["personal", "work"] });
+	/** The accounts asked, in order; `meanwhile` happens while the first of them answers. */
+	const ask = async (meanwhile = async (): Promise<unknown> => undefined): Promise<string> => {
+		const before = fake.requests.length;
+		const slow = async (...args: Parameters<typeof fetch>): Promise<Response> => {
+			const answer = await (fake as unknown as { fetch: typeof fetch }).fetch(...args);
+			await meanwhile();
+			return answer;
+		};
+		await collect((providers["team"]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: slow as typeof fetch }));
+		return fake.requests.slice(before).map(({ apiKey }) => String(apiKey).replace("access-", "")).join();
+	};
+	assert.equal(await ask(), "personal,work");
+	assert.equal(await ask(async () => sendPoolBack("team")), "work");
+	assert.equal(await ask(), "personal", "a pool that was sent back is not moved by a reply to an earlier request");
+	assert.equal(await ask(() => ask()), "personal,personal,work", "another request moves the pool on meanwhile");
+	assert.equal(await ask(), "personal", "the account that answered last is where it goes on");
+}
+resetPoolStateForTesting();
+resetPoolsFileForTesting();
+
+{
+	// PI WEB keeps the provider of a deleted pool. Under the vendor's own id it stands for the active account again.
+	const store = await makeStore("personal", ["personal", "work"]);
+	const fake = makeFakeProvider([{ status: 200, text: "pooled" }, { status: 200, text: "alone" }]);
+	const { pi, providers } = stubPi();
+	const runtime = createPoolRuntime(pi, store, { baseProvider: fake, refreshAdapter: testAdapter });
+	for (const name of ["anthropic", "team"]) {
+		upsertPool({ name, accounts: ["work"] });
+		runtime.registerPool({ name, accounts: ["work"] });
+	}
+	const ask = (name: string) => collect((providers[name]!.streamSimple as BaseStreamHost["stream"])(modelName(), {}, { fetch: fake.fetch }));
+	await ask("anthropic");
+	for (const name of ["anthropic", "team"]) deletePool(name);
+	await ask("anthropic");
+	assert.match((((await ask("team")).events.at(-1)) as { error: { errorMessage: string } }).error.errorMessage, /no usable accounts/);
+	assert.deepEqual(fake.requests.map(({ apiKey }) => apiKey), ["access-work", "access-personal"]);
 }
 resetPoolStateForTesting();
 resetPoolsFileForTesting();

@@ -4,12 +4,13 @@
  * This replaces pi-accounts' own command so re-login and rename can be offered
  * explicitly instead of forcing a same-name replace flow.
  */
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { addAccountToPool, checkPoolName, readPools, upsertPool } from "./pools-store.ts";
 import type { OAuthCredential } from "@earendil-works/pi-ai";
 import { AccountStore, DEFAULT_PI_LOGIN_LABEL, parseAccountName } from "@narumitw/pi-accounts/src/accounts.ts";
 import { defineOwn, getOwnCredential, normalizeStoredCredential, type StoredCredential } from "@narumitw/pi-accounts/src/account-store.ts";
 import { isApiKeyCredential, normalizeApiKeyInput, withoutAccount } from "./core/credentials.ts";
+import { currentName } from "./core/renames.ts";
 import { loginWithOAuthUI, type AccountProviderAdapter, type AccountProviderId } from "@narumitw/pi-accounts/src/oauth.ts";
 import { redactTokenText } from "@narumitw/pi-accounts/src/runtime-auth.ts";
 import { preserveCredentialMetadata } from "./adapters.ts";
@@ -341,13 +342,15 @@ async function runOauthLogin(
 				parsed.name,
 			),
 		);
-		await store.updateProvider(providerId, (state) => ({
-			active: parsed.name,
-			accounts: defineOwn(state.accounts, parsed.name, credential),
-		}));
+		let name = parsed.name;
+		await store.updateProvider(providerId, (state) => {
+			// Another session may have renamed the account while the reader was signing in.
+			if (replaceExpected) name = currentName(getAgentDir(), providerId, parsed.name, state.accounts) ?? parsed.name;
+			return { active: name, accounts: defineOwn(state.accounts, name, credential) };
+		});
 		await afterAccountMutation(ctx, store, adapterMap, aliases, refreshLoop);
 		ctx.ui.notify(
-			`${replaceExpected ? "Re-logged in" : "Logged in"} ${adapter.displayName} account "${parsed.name}".`,
+			`${replaceExpected ? "Re-logged in" : "Logged in"} ${adapter.displayName} account "${name}".`,
 			"info",
 		);
 	} catch (error) {

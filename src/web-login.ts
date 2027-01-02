@@ -18,6 +18,7 @@ import { SettingsManager } from "@earendil-works/pi-coding-agent";
 import { ACCOUNTS_FILE } from "@narumitw/pi-accounts/src/account-store.ts";
 import { LocklessReadAccountStore } from "./account-store.ts";
 import { patchedProviders, preserveCredentialMetadata } from "./adapters.ts";
+import { currentName } from "./core/renames.ts";
 import { isDefaultPiLoginName } from "./names.ts";
 
 /** Providers whose sign-in runs without a session's model registry (Radius needs one: `/accounts` only). */
@@ -126,7 +127,7 @@ function storeOf(agentDir: string): LocklessReadAccountStore {
 }
 
 /** The flow itself, in the background: the provider's login, then the save. */
-function run(flow: Pending, adapter: AccountProviderAdapter, name: string, request: StartLogin): void {
+function run(flow: Pending, adapter: AccountProviderAdapter, asked: string, request: StartLogin): void {
 	const controller = flow.controller;
 	const abandon = setTimeout(() => { controller.abort(new Error("no answer for 15 minutes")); }, ABANDON_MS);
 	abandon.unref?.();
@@ -168,10 +169,11 @@ function run(flow: Pending, adapter: AccountProviderAdapter, name: string, reque
 			)]);
 			controller.signal.throwIfAborted();
 			update(flow, { progress: "saving…" });
-			// Decided inside the lock: the account may have been added, removed or replaced while the
+			// Decided inside the lock: the account may have been added, renamed, removed or replaced while the
 			// reader was approving, and a cancel pressed during the save must win over it.
 			await storeOf(request.agentDir).updateProvider(adapter.id, (state) => {
 				controller.signal.throwIfAborted();
+				const name = request.mode === "renew" ? (currentName(request.agentDir, adapter.id, asked, state.accounts) ?? asked) : asked;
 				const current = getOwnCredential(state.accounts, name);
 				if (request.mode === "add" && current !== undefined) throw new Error(`${adapter.id} account "${name}" was added elsewhere meanwhile; nothing was replaced`);
 				if (request.mode === "renew" && current === undefined) throw new Error(`${adapter.id} account "${name}" was removed meanwhile; nothing was saved`);

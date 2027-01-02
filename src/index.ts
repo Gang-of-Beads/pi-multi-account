@@ -87,11 +87,12 @@ import {
 	handActiveKey,
 	healActiveAccount,
 	noteTurnFailure,
-	pruneStaleAliasDefaultProvider,
+	followRenamedDefaultProvider,
 	sessionKeyOf,
 	showStaleFailure,
 	updateBillingStatus,
 	warnAboutStoredNativeOAuth,
+	withdrawRetry,
 } from "./session-state.ts";
 import {
 	importClaudeAccounts,
@@ -180,6 +181,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const session = ctx.sessionManager.getSessionId();
 		runsBySession.set(session, (runsBySession.get(session) ?? 0) + 1);
 		markRunStarted();
+		withdrawRetry(sessionKeyOf(ctx));
 		pinned.note(ctx);
 	});
 	const releaseRun = (ctx: { sessionManager: { getSessionId(): string } }): void => {
@@ -216,7 +218,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		const pin = core.pinnedAccount(providerId);
 		if (!isPool && providerId !== "anthropic" && pin?.provider !== "anthropic") return;
 		if (event.status < 400) {
-			clearTurnFailure(sessionKeyOf(ctx), ctx);
 			// Only the status is known when the headers arrive: a 2xx can still fail on the
 			// body, which is exactly how the gateway reports its client-fingerprint block.
 			// The stream outcome is logged where it happens, as `pool.failover` with a
@@ -240,7 +241,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 					});
 					// A pool marks the account that failed and announces it itself; by now it may be serving from another.
 					if (!account || isPool) return;
-					noteTurnFailure(sessionKeyOf(ctx), account);
 					if (event.status === 401) {
 						markCredentialSuspect("anthropic", account, `provider answered 401 for ${providerId}`);
 						ctx.ui.notify(
@@ -258,28 +258,55 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 	});
 
-	// One line per answered turn, attributed to the account that served it, for the Accounts page's charts.
-	pi.on("message_end", (event, ctx) => {
+	// Which model a turn went to, and what the store said when its request went out: both the model and the account
+	// may be switched while the answer is still coming.
+	const askedWith = new Map<string, { model: ExtensionContext["model"]; stored?: ReturnType<typeof store.readAsync> }>();
+	pi.on("turn_start", (_event, ctx) => {
+		askedWith.set(ctx.sessionManager.getSessionId(), { model: ctx.model });
+	});
+	pi.on("before_provider_request", ({ payload }, ctx) => {
+		const asked = askedWith.get(ctx.sessionManager.getSessionId());
+		// Pi keeping a cache warm is no turn, and a pool asks once per account for the same one.
+		if (asked === undefined || asked.stored !== undefined) return;
+		// Another extension may have picked the model as the turn started.
+		if (ctx.model?.id !== asked.model?.id && ctx.model?.id === (payload as { model?: unknown } | undefined)?.model) asked.model = ctx.model;
+		asked.stored = store.readAsync();
+		asked.stored.catch(() => undefined); // said where it is used
+	});
+
+	// One line per answered turn, attributed to the account that served it, for the Accounts page's charts; and
+	// which account a turn failed on, which the headers alone do not tell: a plan can run out in the stream.
+	pi.on("message_end", async (event, ctx) => {
+		if ((event.message as { role?: string }).role !== "assistant") return;
+		const asked = askedWith.get(ctx.sessionManager.getSessionId());
+		askedWith.delete(ctx.sessionManager.getSessionId());
 		// The session's model names the alias or pool that was picked (`anthropic-work`); the message
 		// itself carries the canonical provider the alias delegated to, which loses the account.
-		const providerId = ctx.model?.provider ?? (event.message as { provider?: string }).provider;
-		if (!providerId || (event.message as { role?: string }).role !== "assistant") return;
+		const providerId = asked?.model?.provider ?? ctx.model?.provider ?? (event.message as { provider?: string }).provider;
+		if (!providerId) return;
 		// Read now, before any await: the pool's "last account" moves with the next request.
-		const servedBy = isPoolProvider(providerId) ? lastPoolAccount(providerId, ctx.sessionManager.getSessionId()) : undefined;
-		void (async () => {
-			try {
-				const all = await store.readAsync();
-				// A session that could not move yet still goes by the name its account had.
-				const pin = core.pinnedAccount(providerId);
-				const now = pin && currentName(core.agentDir, pin.provider, pin.account, all.providers[pin.provider as keyof typeof all.providers]?.accounts ?? {});
-				const resolved = resolveAccount(pin && now ? accountProviderId(pin.provider, now) : providerId, all.providers, isPoolProvider(providerId) ? { account: servedBy } : undefined);
-				const line = activityLine(event.message, resolved);
-				if (line) await recordActivity(line);
-			} catch (error) {
-				logError("activity.record_failed", { detail: errorMessage(error) });
-			}
-		})();
+		const pool = isPoolProvider(providerId) ? { account: lastPoolAccount(providerId, ctx.sessionManager.getSessionId()) } : undefined;
+		const { stopReason, timestamp } = event.message as { stopReason?: string; timestamp: number };
+		try {
+			const all = await (asked?.stored ?? store.readAsync());
+			// A session that could not move yet still goes by the name its account had.
+			const pin = core.pinnedAccount(providerId);
+			const now = pin && currentName(core.agentDir, pin.provider, pin.account, all.providers[pin.provider as keyof typeof all.providers]?.accounts ?? {});
+			const served = resolveAccount(pin && now ? accountProviderId(pin.provider, now) : providerId, all.providers, pool);
+			if (stopReason === "error") {
+				if (pool === undefined && served.account !== undefined) noteTurnFailure(sessionKeyOf(ctx), served.provider, served.account, timestamp);
+			} else if (stopReason !== "aborted") clearTurnFailure(sessionKeyOf(ctx), ctx);
+			const line = activityLine(event.message, served);
+			if (line) void recordActivity(line);
+		} catch (error) {
+			logError("activity.record_failed", { detail: errorMessage(error) });
+		}
 	});
+	// The switch that leaves a failed turn behind may come while it is still failing, and a move in the session
+	// tree may leave the turn itself behind.
+	// A reader who has just pressed Stop is not asked to go on.
+	pi.on("agent_settled", (event, ctx) => (event.aborted ? undefined : showStaleFailure(pi, store, ctx)));
+	pi.on("session_tree", (_event, ctx) => showStaleFailure(pi, store, ctx));
 
 	pi.on("agent_end", (_event, ctx) => {
 		releaseRun(ctx);
@@ -290,12 +317,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		void refreshLoop.refreshNow();
 	});
 
-	// A persisted `anthropic-<account>` defaultProvider is the point of the
-	// aliases, so it is kept. Only prune it when the account behind it is gone,
-	// which would otherwise leave startup pointing at a provider that can never
-	// be registered again.
 	try {
-		await pruneStaleAliasDefaultProvider(store);
+		await followRenamedDefaultProvider(store);
 	} catch (error) {
 		console.warn("pi-multi-account: settings default-provider check failed:", errorMessage(error));
 	}
@@ -333,18 +356,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 	}
 
-	// Heal FIRST, before pi-accounts' own session_start handler runs: if the
-	// active account was deleted (pi-accounts clears `active` without a
-	// fallback), the runtime stops injecting any Anthropic credential and pi
-	// hides the provider from /model. Auto-activate the first account instead.
-	pi.on("session_start", async () => {
-		try {
-			await healActiveAccount(store);
-		} catch (error) {
-			console.warn("pi-multi-account: active-account heal failed:", errorMessage(error));
-		}
-	});
-
 	// pi-accounts' extension is deliberately NOT registered: its runtime
 	// credential injection for `anthropic` is silently dropped by pi-web's
 	// frozen global provider policy, its read-back check then fails closed,
@@ -370,11 +381,12 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// A switch, rename or removal in another session reaches every live session at once: its pin, its
 	// footer, and the note on a turn that failed on the account it has now left (#14, #16).
 	aliases.onStoreChange?.((contexts) => {
+		if (contexts[0] !== undefined) void poolSync.follow(contexts[0]).catch((error: unknown) => logError("pool.follow_failed", { detail: errorMessage(error) }));
 		for (const context of contexts) {
 			void handActiveKey(context).catch((error: unknown) => logError("session.key_refresh_failed", { detail: errorMessage(error) }));
 			void pinned.follow(context)
 				.then(() => updateBillingStatus(store, context))
-				.then(() => showStaleFailure(sessionKeyOf(context), store, context))
+				.then(() => showStaleFailure(pi, store, context))
 				.catch((error: unknown) => logError("session.status_refresh_failed", { detail: errorMessage(error) }));
 		}
 	});
@@ -408,7 +420,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 	// Aggregate pool management (pool-commands.ts).
 	const poolSync = registerPoolCommands(pi, store, poolRuntime, offerAnthropicModels);
 
-
 	// Per-session startup: finish a deferred import, sync aliases, re-pin the
 	// session's account, then report it in the footer.
 	// Forensics at the death point: pi's own prepareRequest (getAuth → stream).
@@ -438,8 +449,42 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 	});
 
-	pi.on("session_start", async (_event, ctx) => {
+	// A message sent while its session is still being put back on its model waits for that: pi would ask the
+	// model it fell back to. The terminal lets a reader type before the extensions have started.
+	const opening = new Map<string, Promise<void>>();
+	pi.on("input", async (_event, ctx) => {
+		withdrawRetry(sessionKeyOf(ctx)); // before pi counts as busy with this message
+		await opening.get(sessionKeyOf(ctx));
+	});
+
+	pi.on("session_start", async (event, ctx) => {
+		const opened = openSession(event.reason, ctx);
+		opening.set(sessionKeyOf(ctx), opened);
+		try {
+			await opened;
+		} finally {
+			opening.delete(sessionKeyOf(ctx));
+		}
+		await refreshLoop.refreshNow();
+		refreshLoop.start();
+		await warnAboutStoredNativeOAuth(store, ctx);
+		await updateBillingStatus(store, ctx);
+		reportForeignStoreChanges(ctx);
+		await showStaleFailure(pi, store, ctx);
+	});
+
+	/** Everything a turn needs, from this machine alone: what is offered, and the session back on its model. */
+	async function openSession(reason: string, ctx: ExtensionContext): Promise<void> {
+		// A reload leaves the model as it is, also one that a move in the session tree left behind.
+		if (reason === "reload") pinned.chosen(ctx);
 		sessionOpened(ctx.sessionManager.getSessionId());
+		// Heal first: with the active account deleted and none in its place, nothing below has a credential
+		// for `anthropic`, and pi hides the provider from /model. The first account becomes the active one.
+		try {
+			await healActiveAccount(store);
+		} catch (error) {
+			console.warn("pi-multi-account: active-account heal failed:", errorMessage(error));
+		}
 		try {
 			// Re-register last. `registerProvider` merges per key and later
 			// extensions win, and this extension is not the only one registering the
@@ -591,8 +636,6 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				console.warn("pi-multi-account: interactive import failed:", errorMessage(error));
 			}
 		}
-		await refreshLoop.refreshNow();
-		refreshLoop.start();
 		try {
 			await aliases.sync(ctx);
 		} catch (error) {
@@ -610,11 +653,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		}
 		await pinned.restore(ctx);
 		await pinned.follow(ctx);
-		await warnAboutStoredNativeOAuth(store, ctx);
-		await updateBillingStatus(store, ctx);
-		reportForeignStoreChanges(ctx);
-		await showStaleFailure(sessionKeyOf(ctx), store, ctx);
-	});
+	}
 
 	// Every turn re-reads the store, so this is where a session finds out that
 	// something outside it changed which account it is about to talk to.
@@ -678,9 +717,10 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			previous: event.previousModel ? `${event.previousModel.provider}/${event.previousModel.id}` : undefined,
 			source: event.source,
 		});
+		if (event.source !== "restore") pinned.chosen(ctx);
 		await pinned.follow(ctx);
 		await updateBillingStatus(store, ctx);
-		await showStaleFailure(sessionKeyOf(ctx), store, ctx);
+		await showStaleFailure(pi, store, ctx);
 		reportForeignStoreChanges(ctx);
 	});
 
@@ -688,6 +728,8 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 		// A session torn down mid-run must not leave the sweep permanently
 		// convinced that a run is still in flight.
 		releaseRun(ctx);
+		withdrawRetry(sessionKeyOf(ctx));
+		askedWith.delete(ctx.sessionManager.getSessionId());
 		sessionClosed(ctx.sessionManager.getSessionId());
 		refreshLoop.stop();
 		pinned.stop(ctx);

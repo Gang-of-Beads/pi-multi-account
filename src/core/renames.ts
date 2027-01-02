@@ -38,6 +38,12 @@ export async function recordRename(dir: string, provider: string, from: string, 
 	});
 }
 
+/** Take back what was recorded for a change of the store that then could not be written, unless another rename was recorded since. */
+export async function restoreRenames(dir: string, before: Renames, recorded: Renames): Promise<void> {
+	if (JSON.stringify(recorded) === JSON.stringify(before)) return;
+	await updateRenames(dir, (now) => (JSON.stringify(now) === JSON.stringify(recorded) ? before : now));
+}
+
 /** What the account called `name` is called now; undefined when it is gone. A stored account of that name always wins. */
 export function currentName(dir: string, provider: string, name: string, accounts: Readonly<Record<string, unknown>>): string | undefined {
 	if (Object.hasOwn(accounts, name)) return name;

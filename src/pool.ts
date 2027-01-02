@@ -606,17 +606,23 @@ export function createPoolRuntime(
 		}
 	};
 
-	/** Read on every use: PI WEB keeps the provider it was given at startup, while pools are edited and accounts renamed. A deleted pool has no members. */
-	const current = (registered: PoolDefinition): PoolDefinition => currentPool(registered) ?? { ...registered, accounts: [] };
+	/**
+	 * Who answers for a pool. Read on every use: PI WEB keeps the provider it was given at startup, while pools are edited and accounts
+	 * renamed. A deleted pool has no members, except under the vendor's own id, which then stands for the active account again.
+	 */
+	const membersOf = (registered: PoolDefinition, state: ProviderState): string[] => {
+		const definition = currentPool(registered);
+		if (definition !== undefined) return expandPoolAccounts(definition, Object.keys(state.accounts), state.active);
+		return registered.name === NATIVE_POOL_NAME && state.active !== undefined ? [state.active] : [];
+	};
 
 	const runPool = (
-		registered: PoolDefinition,
+		definition: PoolDefinition,
 		kind: StreamKind,
 		model: ProviderModel,
 		context: unknown,
 		options_: Record<string, unknown> | undefined,
 	): AssistantMessageEventStream => {
-		const definition = current(registered);
 		const outer = createAssistantMessageEventStream();
 		void (async () => {
 			const signal = options_?.signal as AbortSignal | undefined;
@@ -629,7 +635,7 @@ export function createPoolRuntime(
 				outer.end();
 				return;
 			}
-			const members = expandPoolAccounts(definition, Object.keys(state.accounts), state.active);
+			const members = membersOf(definition, state);
 			const move = poolMover(definition.name, members);
 			const goOnWith = (account: string): void => {
 				if (move(account)) logDebug("pool.cursor", { pool: definition.name, account });
@@ -896,7 +902,7 @@ export function createPoolRuntime(
 		async check({ signal }: { signal: AbortSignal }) {
 			signal.throwIfAborted();
 			const state = await store.readProviderAsync("anthropic");
-			return expandPoolAccounts(current(definition), Object.keys(state.accounts), state.active).length > 0
+			return membersOf(definition, state).length > 0
 				? { type: "api_key" as const, source: `pi-accounts:${definition.name}` }
 				: undefined;
 		},
@@ -911,7 +917,7 @@ export function createPoolRuntime(
 				// first pick for anything that inspects the key before streaming.
 				const state = await store.readProviderAsync("anthropic");
 				logInfo("diag.auth_resolve_store_read", { pool: definition.name, elapsedMs: Date.now() - t0 });
-				const accounts = expandPoolAccounts(current(definition), Object.keys(state.accounts), state.active);
+				const accounts = membersOf(definition, state);
 				for (const accountName of accounts) {
 					const credential = await resolveAccount(accountName, signal, definition.name);
 					logInfo("diag.auth_resolve_account", { pool: definition.name, account: accountName, ok: credential !== undefined, elapsedMs: Date.now() - t0 });
@@ -1072,7 +1078,8 @@ export function createPoolRuntime(
 			registerProviderFor(definition, models ?? (builtinAnthropicModels() as unknown as ProviderModel[]));
 		},
 		unregisterPool(name) {
-			pi.unregisterProvider(name);
+			// Under the vendor's own id the active account's provider takes its place, which must not be taken out with it.
+			if (name !== NATIVE_POOL_NAME) pi.unregisterProvider(name);
 			poolProviderNames.delete(name);
 		},
 		registeredPoolNames() {

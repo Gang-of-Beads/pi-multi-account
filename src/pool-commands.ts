@@ -90,7 +90,7 @@ export function registerPoolCommands(
 	store: AccountStore,
 	runtime: PoolRuntime,
 	offerAnthropicModels: (ctx: ExtensionContext) => void,
-): { sync(ctx: ExtensionContext): Promise<void> } {
+): { sync(ctx: ExtensionContext): Promise<void>; follow(ctx: ExtensionContext): Promise<void> } {
 	const register = (definition: PoolDefinition, ctx: ExtensionContext, models = readAnthropicModels(ctx)): void => {
 		runtime.registerPool(definition, models);
 		// On pi before 1.7 this has taken out the models pi does not know itself.
@@ -322,9 +322,15 @@ export function registerPoolCommands(
 
 	logInfo("pool.commands_registered", {});
 
+	let synced = "";
 	return {
+		/** The pools changed in another session, in a shell or on the Accounts page. Most changes of the files are not theirs. */
+		async follow(ctx) {
+			if (JSON.stringify(readPools()) !== synced) await this.sync(ctx);
+		},
 		async sync(ctx) {
 			const definitions = readPools();
+			synced = JSON.stringify(definitions);
 			const models = readAnthropicModels(ctx);
 			for (const definition of definitions) register(definition, ctx, models);
 			// Definitions deleted here or by another session must not linger in /model. A file that cannot be read deletes none.

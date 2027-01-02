@@ -7,6 +7,7 @@
  */
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import type { ChainDefinition } from "../chains-store.ts";
+import { accountProviderId } from "./account-ids.ts";
 import type { PmaEngine, Target } from "./engine.ts";
 import { RouteRouter, type Route } from "./routes.ts";
 
@@ -67,7 +68,7 @@ export function chainModels(engine: PmaEngine, chain: ChainDefinition, depth = 0
 		if (target.provider === undefined) continue;
 		for (const account of accountsOf(engine, target.provider, target.accounts)) {
 			// An account provider exists only for OAuth families; elsewhere the provider itself answers.
-			const ids = [`${target.provider}-${account}`, target.provider];
+			const ids = [accountProviderId(target.provider, account), target.provider];
 			let models: readonly Model<Api>[] = [];
 			for (const id of ids) {
 				try {

@@ -182,7 +182,13 @@ Status per item, each checked in a real pi with several sessions in one process
    routine 429 or 5xx rotation stays in the log. Failover across all accounts of a provider is a pool with
    every account, or a chain or route target with the accounts listed.
 3. **A failed turn on an account that is no longer active** is named in the session's status until a turn is
-   answered. There is no retry button: sending again retries on the new account, and the status says so.
+   answered, and the session asks once whether to try it again (`offerRetry` in `src/session-state.ts`). Yes sends
+   a message of the extension's own that starts a turn and is not shown, because pi keeps the failed reply out of the
+   model's context and the reader's message is still there. Sending something, switching back or an answered turn
+   withdraws the question. A session that is still working, or that pi is retrying by itself, is not asked.
+
+A session whose pool, chain or route is deleted goes on with the first account that one named, not with the active
+account: the reader chose those accounts for this conversation, and another may bill differently.
 
 Pi may hold the provider it was first given for as long as it runs (PI WEB does), so pools, chains and
 routes read their file on every use instead of keeping the definition they were registered with.

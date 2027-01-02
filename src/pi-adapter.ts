@@ -11,7 +11,9 @@ import { startGateway, type GatewayHandle } from "./gateway/server.ts";
 import { readJson } from "./core/storage.ts";
 import { logError } from "./debug-log.ts";
 import { errorMessage } from "./errors.ts";
+import { chainsPathFrom } from "./chains-store.ts";
 import { isPoolProvider } from "./pool.ts";
+import { poolsFilePath } from "./pools-store.ts";
 
 /** Files whose change needs a re-sync: accounts, routes, and the provider definitions. */
 const WATCHED_FILES: ReadonlySet<string> = new Set([
@@ -19,6 +21,7 @@ const WATCHED_FILES: ReadonlySet<string> = new Set([
 	"pi-multi-account-routes.json",
 	"pi-multi-account-providers.json",
 	"pi-multi-account-chains.json",
+	"pi-multi-account-pools.json",
 ]);
 
 // Pi-web can retain registered provider objects across sessions. Their shared core must outlive
@@ -135,10 +138,11 @@ export function registerPiProviders(
 		return [...sessions.values()];
 	}
 	const fileSnapshot = () =>
-		["pi-accounts.json", "pi-multi-account-routes.json", "pi-multi-account-providers.json", "pi-multi-account-chains.json"]
-			.map((name) => {
+		// Chains and pools may be kept elsewhere, where only the poll below looks.
+		[...[...WATCHED_FILES].map((name) => `${engine.agentDir}/${name}`), chainsPathFrom(engine.agentDir), poolsFilePath()]
+			.map((path) => {
 				try {
-					const s = statSync(`${engine.agentDir}/${name}`);
+					const s = statSync(path);
 					return `${s.ino}:${s.mtimeMs}:${s.size}`;
 				} catch {
 					return "missing";

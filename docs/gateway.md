@@ -144,15 +144,18 @@ A target may carry `:api` (`relay/model:openai-responses`) to be served on that 
 | `usage` | Target with the least tokens observed by this router instance |
 
 There is no parallel hedging or answer blending. A successful conversation can stay on its target
-for one hour to retain prompt caches. HTTP clients opt into that affinity with `x-session-id`;
+for one hour to retain prompt caches, or until the route's targets are edited. HTTP clients opt into that affinity with `x-session-id`;
 it is namespaced by gateway key so unrelated callers cannot share affinity. Router counters and
 affinity are in-memory; the usage ledger, not the scheduling counter, is durable.
 
 Only retryable failures before output can move to the next target: transport/setup failures,
 401/402/403/404/408/429, 5xx, an unsuccessful 200 stream, or an answer that says the plan or the balance
 is used up, whatever its status (Anthropic reports that as a 400). Any other 400 is not retried.
-When every target fails, the caller gets the last failure's own status where it is meaningful, so an
-upstream 429 stays a 429 with its `Retry-After` rather than turning into a 502.
+When every target fails, the gateway waits and starts the route again if the last failure may pass by itself (a 429,
+a 5xx, no connection) or any target answered 429. It does so for up to 180 seconds and never past the request's own
+deadline; `PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS` changes that, and `0` turns it off. After that the caller gets
+that failure's own status, or the last one's when none may pass, so an upstream 429 stays a 429 with its
+`Retry-After` rather than turning into a 502.
 Once content has been sent, failure ends that stream; it never silently replays on another account.
 Aborts propagate upstream and release admission reservations.
 

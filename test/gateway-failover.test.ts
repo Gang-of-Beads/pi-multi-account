@@ -24,6 +24,7 @@ const hosts: string[] = [];
 let limited = new Set<string>();
 let limitedTimes = Infinity;
 let capped = new Set<string>();
+let dead = new Set<string>();
 let seen: Context | undefined;
 let reasoning: unknown;
 let refuse = new Set<string>();
@@ -32,6 +33,7 @@ const mockFetch = (async (url, init) => {
 	const host = new URL(String(url)).hostname;
 	hosts.push(host);
 	if (spent.has(host)) return Response.json({ error: { type: "invalid_request_error", message: spent.get(host) } }, { status: 400 });
+	if (dead.has(host)) return Response.json({ error: { message: "invalid token" } }, { status: 401 });
 	if (capped.has(host)) return new Response("weekly cap", { status: 429, headers: { "retry-after": "482940" } });
 	if (limited.has(host) && hosts.filter((h) => h === host).length <= limitedTimes) return new Response("limited", { status: 429 });
 	const body = JSON.parse(String(init?.body));
@@ -187,6 +189,7 @@ await saveRoute(dir, { ...base, id: "skip", targets: [{ provider: "chatp", model
 await saveRoute(dir, { ...base, id: "none", targets: [{ provider: "chatp", model: "m" }] });
 await saveRoute(dir, { ...base, id: "retry", retry429: 3, targets: [{ provider: "first", model: "m" }, { provider: "second", model: "m" }] });
 await saveRoute(dir, { ...base, id: "noretry", targets: [{ provider: "first", model: "m" }, { provider: "second", model: "m" }] });
+await saveRoute(dir, { ...base, id: "capfirst", targets: [{ provider: "first", model: "m" }, { provider: "chatp", model: "m" }] });
 await saveRoute(dir, { ...base, id: "lossy", translate: "lossy", targets: [{ provider: "first", model: "m" }] });
 await saveRoute(dir, { ...base, id: "exact", targets: [{ provider: "first", model: "m" }] });
 const key = await createCallerKey(dir, "client", { routes: ["*"], maxConcurrent: 32 });
@@ -328,6 +331,27 @@ try {
 	assert.equal(r.status, 200, "the route is retried from the top while the caller waits");
 	assert.deepEqual(hosts, ["first.test", "second.test", "first.test"]);
 	assert.ok(restingTargets.size === 2, "both capped targets were rested on the way");
+	// whichever target has the cap: the last one turning the translation down is no reason to give up
+	for (const [seconds, status] of [["12", 200], ["0", 429]] as const) {
+		reset();
+		restingTargets.clear();
+		process.env.PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS = seconds;
+		capped = new Set(["first.test"]);
+		refuse = new Set(["chatp"]);
+		setTimeout(() => { capped = new Set(); }, 1200);
+		r = await post("/v1/responses", { model: "capfirst", input: "hi" });
+		assert.equal(r.status, status);
+		assert.deepEqual(hosts.slice(0, 2), ["first.test", "chatp.translated"]);
+	}
+	// A dead login on the first target says nothing of the request, so the last one's verdict stands at once.
+	reset();
+	restingTargets.clear();
+	process.env.PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS = "12";
+	dead = new Set(["first.test"]);
+	refuse = new Set(["chatp"]);
+	r = await post("/v1/responses", { model: "capfirst", input: "hi" });
+	assert.equal(r.status, 400);
+	assert.deepEqual(hosts, ["first.test", "chatp.translated"]);
 	process.env.PI_MULTI_ACCOUNT_ROUTE_RESTART_SECONDS = "0";
 	console.log("gateway failover: ok");
 } finally {

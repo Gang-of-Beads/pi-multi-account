@@ -253,6 +253,24 @@ function scripted(result: (code: string) => Promise<Record<string, unknown>>) {
 	console.log("ok: an abandoned flow takes no answer");
 }
 
+// An account renamed while the reader signs it in again keeps its new name, and stays one account.
+{
+	const { renameAccount } = await import("../src/account-rename.ts");
+	const { LocklessReadAccountStore } = await import("../src/account-store.ts");
+	const before = Object.keys(store().accounts);
+	const name = before[0]!;
+	const adapter = { id: "anthropic", displayName: "Anthropic", oauth: { login: async () => {
+		await renameAccount(new LocklessReadAccountStore(), "anthropic", name, "job");
+		return { type: "oauth", access: "signed-in-again", refresh: "r", expires: 9_999_999_999_999 };
+	} } } as never;
+	const started = await startLogin({ provider: "anthropic", name, mode: "renew", adapter });
+	await done(started.id);
+	assert.equal(loginState(started.id).status, "done");
+	assert.deepEqual(Object.keys(store().accounts), ["job", ...before.slice(1)]);
+	assert.equal(store().accounts.job?.access, "signed-in-again");
+	console.log("ok: a sign-in that outlives a rename saves to the renamed account");
+}
+
 // The store is the page's agent dir, not whatever the process would default to.
 {
 	const other = mkdtempSync(join(tmpdir(), "pma-other-"));

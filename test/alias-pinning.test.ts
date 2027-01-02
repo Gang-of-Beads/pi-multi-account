@@ -82,17 +82,19 @@ console.log("alias pinning: selecting an alias leaves the active account alone")
 {
 	const { noteTurnFailure, showStaleFailure, clearTurnFailure } = await import("../src/session-state.ts");
 	const status = new Map<string, string | undefined>();
+	const pi = { sendMessage: () => assert.fail("nobody asked for the turn again") };
 	const liveCtx = {
+		hasUI: false,
 		model: { provider: "anthropic", id: "m" },
-		sessionManager: { getSessionId: () => "s-1" },
+		sessionManager: { getSessionId: () => "s-1", getBranch: () => [{ type: "message", message: { role: "assistant", stopReason: "error", timestamp: 7 } }, { type: "message", message: { role: "bashExecution" } }] },
 		ui: { setStatus: (key: string, value: string | undefined) => { status.set(key, value); } },
 	} as never;
 	await store.updateProviderAsync("anthropic", async (current) => ({ ...current, active: "beta" }));
-	noteTurnFailure("s-1", "alpha");
-	await showStaleFailure("s-1", store, liveCtx);
+	noteTurnFailure("s-1", "anthropic", "alpha", 7);
+	await showStaleFailure(pi, store, liveCtx);
 	assert.equal(status.get("pma-stale"), "last turn failed on alpha; now beta — send again to retry on it");
-	noteTurnFailure("s-1", "beta");
-	await showStaleFailure("s-1", store, liveCtx);
+	noteTurnFailure("s-1", "anthropic", "beta", 7);
+	await showStaleFailure(pi, store, liveCtx);
 	assert.equal(status.get("pma-stale"), undefined, "a failure on the account in use now needs no note");
 	clearTurnFailure("s-1", liveCtx);
 	console.log("ok: a stale failure names the old account, and is dropped once it is not stale");

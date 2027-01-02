@@ -29,7 +29,7 @@ write("pi-accounts.json", { version: 1, providers: { anthropic: { active: "work"
 write("pi-multi-account-pools.json", { version: 1, pools: [{ name: "team", accounts: ["cc", "work"] }] });
 write("pi-multi-account-chains.json", { version: 1, chains: [{ name: "backup", targets: [{ provider: "anthropic", accounts: ["cc", "work"] }], models: [] }] });
 write("pi-multi-account-routes.json", { version: 1, routes: [{ id: "daily", mode: "order", targets: [{ provider: "anthropic", account: "cc", model: MODEL }, { provider: "anthropic", account: "work", model: MODEL }] }] });
-write("settings.json", { defaultProvider: "anthropic-cc", defaultModel: MODEL, enabledModels: [`anthropic-cc/${MODEL}`, `anthropic-work/${MODEL}`], modelThinkingLevels: { [`anthropic-cc/${MODEL}`]: "low" }, compaction: { modelOverrides: { [`anthropic-cc/${MODEL}`]: { reserveTokens: 20000 } } } });
+write("settings.json", { retry: { baseDelayMs: 10 }, defaultProvider: "anthropic-cc", defaultModel: MODEL, enabledModels: [`anthropic-cc/${MODEL}`, `anthropic-work/${MODEL}`], modelThinkingLevels: { [`anthropic-cc/${MODEL}`]: "low" }, compaction: { modelOverrides: { [`anthropic-cc/${MODEL}`]: { reserveTokens: 20000 } } } });
 
 // What `pi update --models` keeps: a model newer than pi-ai's own list. Copilot's own list cannot be read here.
 const listed = { ...getBuiltinModels("github-copilot")[0]!, id: "only-in-the-overlay" };
@@ -39,8 +39,13 @@ write("auth.json", { "github-copilot": { type: "oauth", access: "tid=x", refresh
 // A provider of the user's own whose id only looks like an account's.
 write("models.json", { providers: { "anthropic-proxy": { baseUrl: "https://api.anthropic.com", apiKey: "sk-ant-oat01-proxy", api: "anthropic-messages", models: [{ id: MODEL, name: MODEL, reasoning: false, input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 200000, maxTokens: 8192 }] } } });
 
+// Another extension, which picks the model as a turn starts.
+writeFileSync(join(agentDir, "picker.ts"), `export default (pi) => pi.on("turn_start", (_event, ctx) => globalThis.pickOnTurnStart?.(pi, ctx));`);
+
 /** Accounts the vendor turns away, and how. */
 const refusals = new Map<string, { status: number; body: unknown }>();
+/** While set, a request waits for it before it is answered. */
+let held: { arrived: () => void; released: Promise<void> } | undefined;
 /** What a refresh token is exchanged for. Unset, the endpoint cannot be reached. */
 let renewal: { access_token: string; refresh_token: string; expires_in: number } | undefined;
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "x-should-retry": "false" } });
@@ -48,10 +53,13 @@ const vendors = (async (input: unknown, init?: RequestInit) => {
 	const url = new URL(typeof input === "string" || input instanceof URL ? String(input) : (input as Request).url);
 	const key = new Headers(init?.headers);
 	const who = (key.get("authorization") ?? key.get("x-api-key") ?? "").replace(/^Bearer /u, "").replace("sk-ant-oat01-", "");
-	if (url.pathname === "/v1/models" && url.host === "api.anthropic.com") return json({ data: [{ id: MODEL, display_name: MODEL }], has_more: false });
+	if (url.pathname === "/v1/models" && url.host === "api.anthropic.com") return json({ data: [MODEL, "claude-only-the-vendor-lists"].map((id) => ({ id, display_name: id })), has_more: false });
 	if (url.pathname.endsWith("/oauth/token") && renewal !== undefined) return json(renewal);
 	if (url.pathname !== "/v1/messages" || url.host !== "api.anthropic.com") throw new TypeError("fetch failed");
 	const refused = refusals.get(who);
+	held?.arrived();
+	await held?.released;
+	if (refused?.status === 200) return new Response(`event: error\ndata: ${JSON.stringify(refused.body)}\n\n`, { headers: { "content-type": "text/event-stream" } });
 	if (refused) return json(refused.body, refused.status);
 	const events = [
 		{ type: "message_start", message: { id: "m", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } },
@@ -67,27 +75,39 @@ globalThis.fetch = vendors;
 
 const { createAgentSessionFromServices, createAgentSessionServices, ModelRuntime, SessionManager } = await import("@earendil-works/pi-coding-agent");
 const { LocklessReadAccountStore } = await import("../src/account-store.ts");
+const { sendPoolBack } = await import("../src/core/pool-start.ts");
 const store = new LocklessReadAccountStore();
 const modelRuntime = await ModelRuntime.create();
 
-/** `early` is sent while the extension is still starting, as pi's terminal lets a user do. */
-async function open(sessionManager = SessionManager.inMemory(cwd), { model, mode = "rpc", early }: { model?: string; mode?: "rpc" | "print"; early?: string } = {}) {
-	const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime, resourceLoaderOptions: { additionalExtensionPaths: [fileURLToPath(new URL("../src/index.ts", import.meta.url))], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true } });
+/** `early` is sent before the extension has started, and `typed` while it starts, as pi's terminal lets a reader do. */
+async function open(sessionManager = SessionManager.inMemory(cwd), { model, mode = "rpc", early, typed }: { model?: string; mode?: "rpc" | "print"; early?: string; typed?: string } = {}) {
+	const services = await createAgentSessionServices({ cwd, agentDir, modelRuntime, resourceLoaderOptions: { additionalExtensionPaths: [fileURLToPath(new URL("../src/index.ts", import.meta.url)), join(agentDir, "picker.ts")], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true } });
 	assert.deepEqual(services.resourceLoader.getExtensions().errors, []);
 	const { session } = await createAgentSessionFromServices({ services, sessionManager, tools: [], ...(model === undefined ? {} : { model: modelRuntime.getModel(model, MODEL) as never }) });
 	const told: string[] = [];
 	const status = new Map<string, string | undefined>();
 	const answers: string[] = [];
+	/** Questions put to the reader; each waits until it is answered or withdrawn. */
+	const asked: { title: string; text: string; answer: (yes: boolean) => void; withdrawn: boolean }[] = [];
+	const confirm = (title: string, text: string, { signal }: { signal?: AbortSignal } = {}): Promise<boolean> => {
+		if (signal === undefined) return Promise.resolve(true);
+		return new Promise((answer) => {
+			const question = { title, text, answer, withdrawn: false };
+			asked.push(question);
+			signal.addEventListener("abort", () => { question.withdrawn = true; answer(false); });
+		});
+	};
 	const pick = async (_title: string, options: string[]): Promise<string | undefined> => {
 		const wanted = answers.shift();
 		return options.find((option) => option === wanted) ?? options.find((option) => wanted !== undefined && option.includes(wanted));
 	};
-	const ui: Record<string, unknown> = { select: pick, input: async () => answers.shift(), confirm: async () => true, notify: (message: string) => told.push(message), setStatus: (name: string, text: string | undefined) => status.set(name, text) };
+	const ui: Record<string, unknown> = { select: pick, input: async () => answers.shift(), confirm, notify: (message: string) => told.push(message), setStatus: (name: string, text: string | undefined) => status.set(name, text) };
 	const bound = session.bindExtensions({ mode, uiContext: new Proxy(ui, { get: (target, name) => target[name as string] ?? (() => undefined) }) as never });
 	if (early !== undefined) await session.prompt(early);
+	if (typed !== undefined) await new Promise((resolve) => setImmediate(resolve)).then(() => session.prompt(typed));
 	await bound;
 	return {
-		session, told, status,
+		session, told, status, asked,
 		at: () => `${session.model?.provider}/${session.model?.id}`,
 		async use(provider: string, id = MODEL) {
 			const model = modelRuntime.getModel(provider, id);
@@ -155,10 +175,115 @@ await a.menu("Switch active account", "Anthropic", "cc");
 await until(() => follower.status.get("pi-multi-account")?.startsWith("anthropic: cc") === true, "the other session's footer");
 await until(() => follower.status.get("pma-stale") !== undefined, "the note on the failed turn");
 assert.equal(follower.status.get("pma-stale"), "last turn failed on work; now cc — send again to retry on it");
-assert.equal(await follower.ask("again"), "served by cc");
+/** The last message, which is a plain text while the offer to try again is being taken up. */
+const reply = (s: typeof a): string => {
+	const { content } = s.session.messages.at(-1) as { content?: string | { text?: string }[] };
+	return typeof content === "string" ? content : (content ?? []).map((part) => part.text).join("");
+};
+await until(() => follower.asked.length === 1, "the offer to try again");
+assert.deepEqual([follower.asked[0]!.title, follower.asked[0]!.text], ["Try the last turn again?", 'It failed on "work". This session now uses "cc".']);
+assert.deepEqual([a.asked.length, b.asked.length], [0, 0], "only the session whose turn failed is asked");
+const said = follower.session.messages.filter((message) => message.role === "user").length;
+follower.asked[0]!.answer(true);
+await until(() => reply(follower) === "served by cc", "the turn to be answered by the account in use");
+await follower.session.waitForIdle();
+assert.equal(follower.session.messages.filter((message) => message.role === "user").length, said, "the message is not sent a second time");
 assert.equal(follower.status.get("pma-stale"), undefined, "an answered turn clears the note");
+// Sending something answers the question, and so does going back to the account that failed.
+await a.menu("Switch active account", "Anthropic", "work");
+await until(() => follower.status.get("pi-multi-account")?.startsWith("anthropic: work") === true, "the footer");
+assert.match(await follower.ask("hello"), /weekly limit/u);
+await a.menu("Switch active account", "Anthropic", "cc");
+await until(() => follower.asked.length === 2, "the second offer");
+await a.menu("Switch active account", "Anthropic", "work");
+await until(() => follower.asked[1]!.withdrawn, "the offer to be withdrawn");
+await a.menu("Switch active account", "Anthropic", "cc");
+await until(() => follower.asked.length === 3, "the third offer");
+assert.equal(await follower.ask("again"), "served by cc");
+assert.ok(follower.asked[2]!.withdrawn, "a message sent instead answers it");
+// A plan may also run out once the vendor has started to answer, where the headers say nothing was wrong.
+await a.menu("Switch active account", "Anthropic", "work");
+await until(() => follower.status.get("pi-multi-account")?.startsWith("anthropic: work") === true, "the footer");
+refusals.set("work", { status: 200, body: { type: "error", error: { type: "rate_limit_error", message: "You've hit your weekly limit." } } });
+assert.match(await follower.ask("hello"), /weekly limit/u);
+await a.menu("Switch active account", "Anthropic", "cc");
+await until(() => follower.asked.length === 4, "the offer after a failure in the stream");
+follower.asked[3]!.answer(false);
+await a.menu("Switch active account", "Anthropic", "spare");
+await until(() => follower.status.get("pma-stale")?.includes("now spare") === true, "the note");
+await a.menu("Switch active account", "Anthropic", "cc");
+await until(() => follower.status.get("pma-stale")?.includes("now cc") === true, "the note");
+assert.equal(follower.asked.length, 4, "no is no");
+// A move in the session tree that leaves the failed turn behind withdraws the offer, and coming back makes it again.
+await a.menu("Switch active account", "Anthropic", "work");
+await until(() => follower.status.get("pi-multi-account")?.startsWith("anthropic: work") === true, "the footer");
+assert.match(await follower.ask("hello"), /weekly limit/u);
+const failedAt = follower.session.sessionManager.getLeafId()!;
+await a.menu("Switch active account", "Anthropic", "cc");
+await until(() => follower.asked.length === 5, "the offer on this branch");
+const answered = follower.session.sessionManager.getEntries().filter((entry) => entry.type === "message" && entry.message.role === "assistant" && entry.message.stopReason === "stop").at(-1)!;
+await follower.session.navigateTree(answered.id);
+await until(() => follower.asked[4]!.withdrawn, "the offer to be withdrawn on a branch that did not fail");
+assert.equal(follower.status.get("pma-stale"), undefined);
+await follower.session.navigateTree(failedAt);
+await until(() => follower.asked.length === 6, "the offer on the branch that failed");
+follower.asked[5]!.answer(false);
+// A model picked while the answer is still coming is not the one that failed. Pi does not try this failure again by itself.
+const SPENT = { status: 400, body: { type: "error", error: { type: "invalid_request_error", message: "You're out of extra usage. Add more at claude.ai/settings/usage and keep going." } } };
+refusals.set("work", SPENT);
+const hopper = await open();
+await hopper.use("anthropic-work");
+let release!: () => void;
+const arrived = new Promise<void>((resolve) => { held = { arrived: resolve, released: new Promise((done) => { release = done; }) }; });
+const turn = hopper.ask("hello");
+await arrived;
+await hopper.use("anthropic-cc");
+held = undefined;
+release();
+assert.match(await turn, /out of extra usage/u);
+await until(() => hopper.asked.length === 1, "the offer on the model picked meanwhile");
+assert.equal(hopper.asked[0]!.text, 'It failed on "work". This session now uses "cc".');
+// Nor is one that failed since on a pool, whose failures are its own to report.
+refusals.set("cc", SPENT);
+await hopper.use("team");
+assert.match(await hopper.ask("hello"), /out of extra usage/u);
+await hopper.use("anthropic-cc");
+await new Promise((resolve) => setTimeout(resolve, 200));
+assert.deepEqual([hopper.asked.length, hopper.status.get("pma-stale")], [1, undefined]);
+// A pool asks again for the same reply, which is not the model's that was picked by then.
+refusals.delete("work");
+sendPoolBack("team");
+await hopper.use("team");
+const turns = (): { account?: string }[] => readFileSync(join(agentDir, "pi-multi-account-activity.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+const counted = turns().length;
+const asking = new Promise<void>((resolve) => { held = { arrived: resolve, released: new Promise((done) => { release = done; }) }; });
+const pooled = hopper.ask("hello");
+await asking;
+await hopper.use("anthropic-spare");
+held = undefined;
+release();
+assert.equal(await pooled, "served by work");
+await until(() => turns().length > counted, "the turn to be counted");
+assert.equal(turns().at(-1)!.account, "work");
+// The model another extension picked as the turn started is the one that is asked.
+Object.assign(globalThis, { pickOnTurnStart: (pi: { setModel(model: unknown): Promise<boolean> }, ctx: { sessionManager: { getSessionId(): string } }) => (ctx.sessionManager.getSessionId() === hopper.session.sessionManager.getSessionId() ? pi.setModel(modelRuntime.getModel("anthropic-work", "claude-only-the-vendor-lists")) : undefined) });
+assert.equal(await hopper.ask("hello"), "served by work");
+await until(() => turns().length > counted + 1, "the turn to be counted");
+assert.equal(turns().at(-1)!.account, "work");
+Object.assign(globalThis, { pickOnTurnStart: undefined });
+await hopper.close();
 refusals.clear();
-console.log("ok: a switch reaches every session, and a stale failure is named until a turn is answered");
+// A turn can fail before its request goes out, and is not the account's that answered the one before.
+assert.equal(await follower.ask("hello"), "served by cc");
+await store.updateProviderAsync("anthropic", async (state) => ({ active: "lapsed", accounts: { ...state.accounts, lapsed: { ...account("lapsed"), expires: 1 } } } as typeof state));
+await until(() => follower.status.get("pi-multi-account")?.startsWith("anthropic: lapsed") === true, "the footer");
+assert.doesNotMatch(await follower.ask("hello").catch((error: Error) => error.message), /served by/u);
+await a.menu("Switch active account", "Anthropic", "cc");
+await until(() => follower.asked.length === 7, "the offer after a token that could not be renewed");
+assert.equal(follower.asked[6]!.text, 'It failed on "lapsed". This session now uses "cc".');
+follower.asked[6]!.answer(false);
+await store.updateProviderAsync("anthropic", async ({ active, accounts: { lapsed: _lapsed, ...accounts } }) => ({ active, accounts } as never));
+console.log("ok: a switch reaches every session, and a failed turn is named and offered again");
 
 // A rename takes every session pinned to the account along, and everything on disk that names it.
 await a.menu("Rename account", "Anthropic", "cc", "personal");
@@ -217,13 +342,24 @@ during.appendMessage({ role: "assistant", content: [], provider: "anthropic-prox
 const picked = await open(during);
 assert.equal(picked.at(), `anthropic-personal/${MODEL}`);
 await picked.close();
-// A turn sent before the session is back on its model runs on the one pi fell back to, which nobody chose.
-const hasty = recorded("backup", MODEL);
-for (const early of ["hello", undefined]) {
-	const s = await open(hasty, { early });
-	assert.equal(s.at(), `backup/${MODEL}`);
+// A message typed while the session is being put back on its model waits for that. One sent before, as another
+// extension may, runs on the model pi fell back to, which nobody chose.
+const hasty = recorded("anthropic-work", MODEL);
+for (const sent of [{ typed: "hello" }, { early: "hello" }, {}]) {
+	const s = await open(hasty, sent);
+	assert.equal(s.at(), `anthropic-work/${MODEL}`);
+	if (sent.typed !== undefined) assert.equal(reply(s), "served by work");
 	await s.close();
 }
+// A reload leaves the session on the model it has, also where a move in the session tree went back before that choice.
+const tree = recorded("anthropic-work", MODEL);
+const reloaded = await open(tree);
+const earlier = tree.getLeafId()!;
+await reloaded.use("anthropic-spare");
+tree.branch(earlier);
+await reloaded.session.reload();
+assert.deepEqual([reloaded.at(), reloaded.told], [`anthropic-spare/${MODEL}`, []]);
+await reloaded.close();
 // A router's model is answered by a real one, and stays selected.
 modelRuntime.registerVirtualModel({ provider: "anthropic", id: "auto", name: "Auto", route: () => ({ model: modelRuntime.getModel("anthropic", MODEL) as never, thinkingLevel: "off" }) });
 const routed = await open(recorded("anthropic", "auto"));
@@ -264,11 +400,70 @@ for (const [provider, id] of [["backup", "no-such-model"], ["anthropic-nobody", 
 	assert.ok(without.told.some((line) => line.includes(`was on ${provider}/${id}, which is not available; it now uses anthropic`)), "a session that cannot have its model back says which one it has");
 	await without.close();
 }
+const settled = recorded("anthropic-nobody", MODEL);
+for (const [told, message] of [[1, undefined], [1, "hello"], [0, undefined]] as const) {
+	const s = await open(settled);
+	assert.equal(s.told.length, told, "said until a message is sent on the model it has now");
+	if (message !== undefined) assert.equal(await s.ask(message), "served by cc");
+	await s.close();
+}
+// An id that only looks like an account's may be another extension's, which has not registered it yet.
+write("settings.json", { ...settings, defaultProvider: "anthropic-elsewhere" });
+await (await open()).close();
+assert.equal(read("settings.json").defaultProvider, "anthropic-elsewhere");
+write("settings.json", settings);
+
+// What a session is on may be deleted in another one or in a shell. It goes on with the first account that one named.
+const POOLS = "pi-multi-account-pools.json";
+const onTeam = await open();
+await onTeam.use("team");
+const pools = read(POOLS).pools;
+writeFileSync(join(agentDir, POOLS), "{");
+await new Promise((resolve) => setTimeout(resolve, 600));
+assert.deepEqual([onTeam.at(), onTeam.told], [`team/${MODEL}`, []], "a file that cannot be read deletes nothing");
+write(POOLS, { version: 1, pools: [...pools, { name: "later", accounts: ["work"] }] });
+await until(() => modelRuntime.getModel("later", MODEL) !== undefined, "a pool made elsewhere");
+await onTeam.close();
+for (const [provider, id, what, drop] of [
+	["team", MODEL, 'Pool "team"', () => write(POOLS, { version: 1, pools: [] })],
+	["backup", MODEL, 'Chain "backup"', () => write("pi-multi-account-chains.json", { version: 1, chains: [] })],
+	["pma", "daily", 'Route "daily"', () => write("pi-multi-account-routes.json", { version: 1, routes: [] })],
+] as const) {
+	const s = await open();
+	await s.use(provider, id);
+	drop();
+	await until(() => s.told.length > 0, `the session on ${what}`);
+	assert.deepEqual(s.told, [`${what} was deleted; this session now uses anthropic-personal/${MODEL}.`]);
+	assert.equal(await s.ask("hello"), "served by cc");
+	await s.close();
+}
+// The pool of the vendor's own name stands in front of the active account, which answers again without it.
+write(POOLS, { version: 1, pools: [{ name: "anthropic", accounts: ["work"] }] });
+const fronted = await open();
+await fronted.use("anthropic");
+assert.equal(await fronted.ask("hello"), "served by work");
+const offered = (): string[] => modelRuntime.getModels("anthropic").map((model) => model.id).sort();
+const catalogue = offered();
+assert.ok(catalogue.includes("claude-only-the-vendor-lists"));
+write(POOLS, { version: 1, pools: [{ name: "anthropic", accounts: ["work", "personal"] }] });
+await new Promise((resolve) => setTimeout(resolve, 600));
+assert.deepEqual(offered(), catalogue, "an edit elsewhere takes no model away");
+await fronted.session.prompt("/pool-remove anthropic personal");
+assert.deepEqual(read(POOLS).pools, [{ name: "anthropic", accounts: ["work"] }]);
+assert.deepEqual(offered(), catalogue, "nor does one in the session");
+write(POOLS, { version: 1, pools: [] });
+await new Promise((resolve) => setTimeout(resolve, 600));
+assert.equal(await fronted.ask("hello"), "served by cc");
+assert.deepEqual([fronted.at(), fronted.told], [`anthropic/${MODEL}`, ['Removed from "anthropic": personal.']], "nothing is said of a model that stays");
+await fronted.close();
+console.log("ok: a session whose pool, chain or route is deleted goes on with an account that one named");
 
 // A removal leaves a pinned session following the active account, told once; removing the active one makes another active first.
 const gone = (s: typeof a, name: string): number => s.told.filter((line) => line.includes(`Account "${name}" is gone; this session now follows the active account`)).length;
 await reopened.use("anthropic-spare");
+write("settings.json", { ...settings, defaultProvider: "anthropic-spare" });
 await a.menu("Remove account", "Anthropic", "spare");
+assert.equal(read("settings.json").defaultProvider, "anthropic", "pi does not start on an id nobody registers any more");
 await until(() => gone(reopened, "spare") > 0, "the session whose account was removed");
 assert.equal(reopened.at(), `anthropic/${MODEL}`);
 await a.menu("Switch active account", "Anthropic", "work");
@@ -313,7 +508,6 @@ const late = await open(SessionManager.inMemory(cwd), { model: "anthropic" });
 assert.equal(await late.ask("hello"), "served by renewed");
 await late.close();
 console.log("ok: a token that ran out is renewed before the first request");
-assert.deepEqual(proxied.told, [], "a provider that only looks like an account's alias is left alone");
 assert.deepEqual(proxied.told, [], "a provider that only looks like an account's alias is left alone");
 console.log("ok: a provider of the user's own is never taken for an account");
 

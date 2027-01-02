@@ -184,7 +184,7 @@ export function errorMessage(model: Model<Api>, message: string, aborted = false
 export class RouteRouter {
 	private cursors = new Map<string, number>();
 	private used = new Map<string, number>();
-	private sticky = new Map<string, { at: number; target: string }>();
+	private sticky = new Map<string, { order: string; target?: string; at: number }>();
 	constructor(
 		readonly engine: PmaEngine,
 		/**
@@ -223,11 +223,14 @@ export class RouteRouter {
 				(best, t, i) => ((this.used.get(targetId(t)) ?? 0) < (this.used.get(targetId(targets[best])) ?? 0) ? i : best),
 				0,
 			);
-		const sticky = session ? this.sticky.get(`${route.id}\0${session}`) : undefined;
-		if (sticky && Date.now() - sticky.at < 3_600_000) {
-			const index = targets.findIndex((t) => targetId(t) === sticky.target);
+		const key = `${route.id}\0${session}`;
+		const order = targets.map(targetId).join("\0");
+		const sticky = session ? this.sticky.get(key) : undefined;
+		// Only among the targets it was chosen from: whoever changes their order means it from the next request on.
+		if (sticky?.order === order) {
+			const index = Date.now() - sticky.at < 3_600_000 ? targets.findIndex((t) => targetId(t) === sticky.target) : -1;
 			if (index >= 0) start = index;
-		}
+		} else if (session) this.remember(key, { order, at: 0 });
 		this.cursors.set(route.id, (cursor + 1) % 1_000_000);
 		return [...targets.slice(start), ...targets.slice(0, start)].filter(
 			(t, i, all) => all.findIndex((a) => targetId(a) === targetId(t)) === i,
@@ -237,9 +240,12 @@ export class RouteRouter {
 		this.used.set(targetId(target), (this.used.get(targetId(target)) ?? 0) + Math.max(1, tokens));
 		if (session) {
 			const key = `${route.id}\0${session}`;
-			this.sticky.delete(key);
-			this.sticky.set(key, { target: targetId(target), at: Date.now() });
+			this.remember(key, { order: this.sticky.get(key)?.order ?? "", target: targetId(target), at: Date.now() });
 		}
+	}
+	private remember(key: string, affinity: { order: string; target?: string; at: number }): void {
+		this.sticky.delete(key);
+		this.sticky.set(key, affinity);
 		while (this.sticky.size > 10_000) this.sticky.delete(this.sticky.keys().next().value!);
 	}
 	stream(route: Route | undefined, context: Context, options: SimpleStreamOptions = {}) {

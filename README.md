@@ -92,7 +92,9 @@ The one pace control is for the case where nothing works anywhere: after three c
 PI_MULTI_ACCOUNT_LOG=debug; tail -f ~/.pi/agent/pi-multi-account.log | grep stall
 ```
 
-A pool named `anthropic` deliberately replaces the native Anthropic provider, so `anthropic/<model>` also fails over. All pools are stored in `~/.pi/agent/pi-multi-account-pools.json` and are restored at session start.
+A pool named `anthropic` deliberately replaces the native Anthropic provider, so `anthropic/<model>` also fails over. All pools are stored in `~/.pi/agent/pi-multi-account-pools.json` and are restored at session start. A session on a pool that is deleted goes on with the first account the pool named, and says so.
+
+When a turn fails on an account and you switch to another one, the session asks whether to try that turn again there.
 
 ## Commands
 
@@ -226,7 +228,6 @@ The extension has to do this because pi loses the field on the way: pi-ai's `ope
 ## Troubleshooting
 
 - **`anthropic` is absent from `/model`:** add or select an account in `/accounts`, then `/reload`.
-- **Deleted aliases remain:** run `/reload`; session startup removes stale `anthropic-<name>` providers.
 - **`/sub-accounts` finds nothing:** confirm Claude Code is logged in and that Keychain or `~/.claude/.credentials.json` contains credentials.
 - **`400 … all content must be type text if is_error is true`:** a failing tool returned an image; see [Request shaping](#request-shaping). This extension normalizes it on OAuth requests only — with a plain API key it is upstream pi-ai and unfixed.
 - **Another installation rotates shared tokens:** set `PI_MULTI_ACCOUNT_BACKGROUND_REFRESH=0` on the passive installation.

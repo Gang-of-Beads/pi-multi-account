@@ -77,6 +77,8 @@ export class PmaEngine {
 	chains = new Map<string, ChainDefinition>();
 	/** One provider object per definition, rebuilt only when its definition changes. */
 	private readonly definitionProviders = new Map<string, { identity: string; provider: Provider }>();
+	/** What pi is given for each: one object as long as the engine lives, which looks the definition up on use. */
+	private readonly offeredDefinitions = new Map<string, Provider>();
 	private nativeProviders = new Map<string, Provider>();
 	constructor(
 		readonly agentDir: string,
@@ -156,11 +158,43 @@ export class PmaEngine {
 	}
 
 	/**
-	 * Providers a definition owns, cached by content: a fresh object per publish would churn Pi's
-	 * registration and lose any identity the host keeps.
+	 * Providers a definition owns, as pi is to hold them. PI WEB keeps the object it was given at startup, so
+	 * an edit reaches a session only through what that object reads, and its model as well: the session holds
+	 * the one it selected, with the address from before the edit.
 	 */
 	get definedProviders(): Provider[] {
-		return [...this.definitionProviders.values()].map((cached) => cached.provider).filter((provider) => !this.owned.has(provider.id));
+		return [...this.definitionProviders.keys()].filter((id) => !this.owned.has(id)).map((id) => this.offered(id));
+	}
+	private offered(id: string): Provider {
+		const held = this.offeredDefinitions.get(id);
+		if (held !== undefined) return held;
+		const first = this.definitionProviders.get(id)!.provider;
+		const now = (): Provider | undefined => {
+			this.catchUp();
+			return this.definitionProviders.get(id)?.provider;
+		};
+		const current = <T extends Model<Api>>(model: T): [Provider, T] => {
+			const provider = now();
+			if (provider === first) return [provider, model]; // never edited: with whatever pi's own settings changed about it
+			const found = provider?.getModels().find((candidate) => candidate.id === model.id);
+			if (provider === undefined || found === undefined) throw new Error(`${id}/${model.id} is no longer defined`);
+			return [provider, found as T];
+		};
+		const provider: Provider = {
+			...first,
+			auth: { apiKey: { ...first.auth.apiKey!, check: async (input) => now()?.auth.apiKey?.check?.(input), resolve: async (input) => now()?.auth.apiKey?.resolve(input) } },
+			getModels: () => now()?.getModels() ?? [],
+			stream: (model, context, options) => {
+				const [provider, found] = current(model);
+				return provider.stream(found, context, options);
+			},
+			streamSimple: (model, context, options) => {
+				const [provider, found] = current(model);
+				return provider.streamSimple(found, context, options);
+			},
+		};
+		this.offeredDefinitions.set(id, provider);
+		return provider;
 	}
 	private nativeSnapshot(id: string): Model<Api>[] | undefined {
 		if (!WRAPPED.includes(id)) return undefined;

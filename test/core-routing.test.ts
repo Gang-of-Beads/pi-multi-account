@@ -103,6 +103,10 @@ const context = { messages: [{ role: "user" as const, content: "hello", timestam
 	calls.length = 0;
 	await router.stream(route, context, { sessionId: "another-session" }).result();
 	assert.deepEqual(calls, ["bad", "good"], "one session's affinity does not redirect another");
+	calls.length = 0;
+	const edited = { ...route, targets: [{ provider: "partial", model: "m" }, ...route.targets] };
+	await router.stream(edited, context, { sessionId: "session-a" }).result();
+	assert.deepEqual(calls, ["partial"], "an edited route starts from its new first target");
 }
 {
 	calls.length = 0;

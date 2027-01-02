@@ -1,7 +1,10 @@
 // src/core/account-ids.ts
 var ACTIVE = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
 var activeProviderId = (provider) => ACTIVE[provider] ?? provider;
-var accountProviderId = (provider, account) => `${activeProviderId(provider)}-${account}`;
+var accountProviderId = (provider, account) => {
+  const id = `${activeProviderId(provider)}-${account}`;
+  return id === "openai-codex" ? "openai-codex-account" : id;
+};
 
 // web/accountsList.ts
 var CHANNELS = {

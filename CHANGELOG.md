@@ -30,14 +30,20 @@ or renamed meanwhile can be chosen once the session daemon has restarted.
 - **A spent plan or balance fails over whatever status reports it (#16)**, such as Anthropic's 400
   "You're out of extra usage" or a 402, in pools, chains and routes. The session is told which account was spent
   and which one is tried next. A route that runs out of targets ends with the vendor's own words.
-- **A turn that failed on an account the session has since left says so (#16).** The note existed and was
-  only looked at when a session opened. It needs pi 1.6.1 or newer, which tells extensions of a refused answer.
+- **A turn that failed on an account the session has since left can be tried again (#16).** The session asks
+  "Try the last turn again?", naming the account it failed on and the one in use now. Yes goes on with the turn
+  without sending your message a second time; sending something else, or switching back, withdraws the question.
+  A plan that runs out after the vendor has started to answer counts as well.
 - **Persistent stays on when the login renews its token.** The checked connection was recognised by the access
   token itself, which OpenAI replaces every hour, so a long task lost the mode part-way. It goes by the login now:
   the issuer, the subject, the client the sign-in registered and the ChatGPT account. Measured on a real OpenAI
   login with `gpt-6.3-astra`, across a renewal: tasks on 1.10.4 dropped to "Persistent off", tasks on this version
   ran on. A model that does not support the mode is named as the reason, and choosing another model clears the
   failed check.
+- **A token that ran out is renewed before the first request.** pi started after the active Anthropic account's token
+  had run out sent the old one first: `pi -p` ended with a 401 each time, and in the terminal the first message
+  failed. Only a pool called `anthropic` was spared, and PI WEB. With `PI_MULTI_ACCOUNT_ALIASES=0` it stays as it was:
+  pi's own provider answers there.
 - **The Accounts page says what the next request will do.** Its first line names the worst problem and whether the
   next request costs extra, be it a plan's extra usage or an API key behind subscriptions. Every pool is listed in the
   order the next request tries it. A pool goes on with the account that answered last, also when one before it can
@@ -50,18 +56,29 @@ or renamed meanwhile can be chosen once the session daemon has restarted.
   page, which is the only place that shows their allowance. The page opens about ten times faster (490 ms to 34 ms
   on the machine it was measured on).
 - Turns on an OpenAI account are counted for that account, and an account's history follows a rename.
-- **A token that ran out is renewed before the first request.** pi started after the active Anthropic account's token
-  had run out sent the old one first: `pi -p` ended with a 401 each time, and in the terminal the first message
-  failed. Only a pool called `anthropic` was spared, and PI WEB. With `PI_MULTI_ACCOUNT_ALIASES=0` it stays as it was:
-  pi's own provider answers there.
+- **A session whose pool, chain or route is deleted goes on** with the first account that one named, and is told
+  once. It used to fail with `Provider is not configured: team` until you chose another model. Deleting the pool
+  called `anthropic` in PI WEB no longer breaks every session on `anthropic/<model>` until the session daemon
+  restarts: the active account answers.
+- **A message typed while pi's terminal is still opening a session waits** for the session to be back on its model.
+  A model you pick in that time stays, and `/reload` leaves the model as it is.
 - **Models that only pi knows no longer disappear (#18).** The `anthropic`, `openai-codex`, `xai` and
   `github-copilot` wrappers stand on pi's own providers, with the catalogue `pi update --models` keeps, so
   a vendor list that cannot be read no longer shrinks `/model`.
-- Edits to a pool, a chain or a route apply to the next request in PI WEB, and a route goes by an edited provider
-  definition. They used to wait for the session daemon to restart when the entry existed at startup, which a
-  session on a defined provider itself still does. A new order of a pool starts from its first account, where the
-  pool used to stay on the one it was using; on a chain or a route a session may keep its target for an hour, as
-  before.
+- Edits to a pool, a chain, a route or a provider definition apply to the next request in PI WEB. They used to
+  wait for the session daemon to restart when the entry existed at startup. A new order starts from its first
+  target, where a session used to stay on the one it was using, on a chain or a route for up to an hour.
+- A pool made, changed or deleted in another session or in a shell is noticed without `/reload`.
+- The HTTP gateway waits for a route's caps whichever target has them. Only the last target's answer used to
+  decide, so a route ending in one that could not translate the request gave up at once.
+- An account renamed while it is being signed in again stays one account.
+- Removing an account that is pi's default provider puts the default back on the active account. A default that
+  only looks like an account's, as another extension's provider may, is left alone.
+- An OpenAI account called `codex` no longer hides the Codex provider. Its own id is `openai-codex-account`.
+- pi's settings are changed under pi's own lock, also when `settings.json` is a link, and a store that cannot be
+  written leaves the record of renamed accounts as it was.
+- A session whose model is no longer available says so until you send a message on the one it uses instead, not
+  every time it is opened.
 - A route in PI WEB can name a provider of another extension.
 - A store change that arrived while the previous one was still being read could be missed for up to
   15 minutes.
