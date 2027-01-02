@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import plugin, { dropIndex, moved, type Chain } from "../web/chains-plugin.ts";
+import plugin, { type Chain } from "../web/chains-plugin.ts";
+import { dropIndex, moved } from "../web/rungs.ts";
 import { operationsFor } from "../web/server-plugin.ts";
 
 // Uneven rungs (48, 48, 90): a rung changes place once its leading edge crosses a neighbour's middle.

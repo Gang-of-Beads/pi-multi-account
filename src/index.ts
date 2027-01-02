@@ -272,14 +272,7 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 				// A session that could not move yet still goes by the name its account had.
 				const pin = core.pinnedAccount(providerId);
 				const now = pin && currentName(core.agentDir, pin.provider, pin.account, all.providers[pin.provider as keyof typeof all.providers]?.accounts ?? {});
-				const resolved = resolveAccount(pin && now ? accountProviderId(pin.provider, now) : providerId, {
-					accounts: (canonical) => {
-						const state = all.providers[canonical as keyof typeof all.providers];
-						return { names: Object.keys(state?.accounts ?? {}), active: state?.active };
-					},
-					poolAccount: () => servedBy,
-					isPool: (id) => isPoolProvider(id),
-				});
+				const resolved = resolveAccount(pin && now ? accountProviderId(pin.provider, now) : providerId, all.providers, isPoolProvider(providerId) ? { account: servedBy } : undefined);
 				const line = activityLine(event.message, resolved);
 				if (line) await recordActivity(line);
 			} catch (error) {

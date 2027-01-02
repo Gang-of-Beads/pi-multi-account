@@ -15,7 +15,8 @@
  * and reports the difference as `self` (we wrote it) or `foreign` (someone
  * else did). Foreign changes are the ones worth waking the user for.
  */
-import { credentialSummary, fingerprint, logInfo } from "./debug-log.ts";
+import { fingerprint } from "./core/storage.ts";
+import { credentialSummary, logInfo } from "./debug-log.ts";
 
 interface StoredCredentialLike {
 	access?: string;

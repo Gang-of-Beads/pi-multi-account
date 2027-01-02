@@ -9,7 +9,8 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { AccountStore } from "@narumitw/pi-accounts/src/accounts.ts";
 import type { AccountProviderAdapter } from "@narumitw/pi-accounts/src/oauth.ts";
 import { isApiKeyCredential, wireCredential } from "./core/credentials.ts";
-import { credentialSummary, fingerprint, logDebug, logError, logInfo } from "./debug-log.ts";
+import { fingerprint } from "./core/storage.ts";
+import { credentialSummary, logDebug, logError, logInfo } from "./debug-log.ts";
 import { conciseRefreshFailure, errorMessage, isEndpointTrouble, sanitizeRefreshError } from "./errors.ts";
 import { storeObserver } from "./store-watch.ts";
 

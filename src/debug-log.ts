@@ -22,10 +22,11 @@
  *                                   ~/.pi/agent/pi-multi-account.log
  */
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { fingerprint } from "./core/storage.ts";
 
 export type LogLevel = "off" | "info" | "debug";
 
@@ -72,18 +73,6 @@ export function resetLogConfigForTesting(): void {
 	cachedLevel = undefined;
 	cachedPath = undefined;
 	sinkBroken = false;
-}
-
-/**
- * Short, non-reversible identifier for a secret.
- *
- * The point is comparability: the same token logged by two processes produces
- * the same fingerprint, so "the container rotated the token I was holding" is
- * visible in the log without the token ever being in it.
- */
-export function fingerprint(secret: string | undefined): string | undefined {
-	if (!secret) return undefined;
-	return createHash("sha256").update(secret).digest("hex").slice(0, 8);
 }
 
 /** Log-safe view of a stored credential: fingerprints plus expiry, no secrets. */

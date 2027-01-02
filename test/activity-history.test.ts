@@ -1,35 +1,39 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, renameSync, statSync, utimesSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activityLine, appendRotating, recordActivity, resolveAccount, type AccountLookup } from "../src/activity.ts";
+import { activityLine, appendRotating, recordActivity, resolveAccount } from "../src/activity.ts";
 import { recordQuotaSamples, quotaPath } from "../src/core/usage.ts";
-import { historyOf, quotaOf, turnsOf } from "../web/history.ts";
+import { activityTurn, gatewayTurn, historyOf as historyOfEntries, keyOf, quotaOf, quotaSample, type Known, type Turn } from "../web/history.ts";
+import { LogTail } from "../web/logTail.ts";
 import { compact, money, quotaPath as linePath, seriesOf, stackedBars } from "../web/charts.ts";
 
 const HOUR = 3_600_000;
 
-const lookup: AccountLookup = {
-	accounts: (canonical) =>
-		({
-			anthropic: { names: ["personal", "work"], active: "personal" },
-			"openai-codex": { names: ["work"], active: "work" },
-			xai: { names: ["work"], active: undefined },
-		})[canonical] ?? { names: [] },
-	poolAccount: (id) => (id === "chain" ? "work" : undefined),
-	isPool: (id) => id === "chain" || id === "anthropic",
+/** The entries of a log's text, as the page's server half reads them. */
+const entries = <T>(text: string, parse: (line: unknown) => T | undefined): T[] => text.split("\n").filter(Boolean).flatMap((line) => parse(JSON.parse(line)) ?? []);
+const historyOf = (texts: { activity: string; gateway: string; quota: string }, now: number, known?: Known) =>
+	historyOfEntries({ turns: [...entries(texts.activity, activityTurn), ...entries(texts.gateway, gatewayTurn)], samples: entries(texts.quota, quotaSample) }, now, known);
+
+const stored = {
+	anthropic: { active: "personal", accounts: { personal: {}, work: {} } },
+	"openai-codex": { active: "work", accounts: { work: {} } },
+	openai: { active: "home", accounts: { home: {}, codex: {} } },
+	xai: { accounts: { work: {} } },
 };
 
 // A turn is attributed to the account that served it, however it was routed.
 {
-	assert.deepEqual(resolveAccount("chain", lookup), { provider: "anthropic", account: "work" }, "a pool names the account that last answered");
-	assert.deepEqual(resolveAccount("anthropic", lookup), { provider: "anthropic", account: "personal" }, "a pool that has not answered yet: its active account");
-	assert.deepEqual(resolveAccount("anthropic-work", lookup), { provider: "anthropic", account: "work" }, "an alias names its account");
-	assert.deepEqual(resolveAccount("codex-work", lookup), { provider: "openai-codex", account: "work" });
-	assert.deepEqual(resolveAccount("openai-codex", lookup), { provider: "openai-codex", account: "work" }, "a native id means the active account");
-	assert.deepEqual(resolveAccount("xai", lookup), { provider: "xai", account: undefined }, "pi's own login: no account to name");
-	assert.deepEqual(resolveAccount("anthropic-ghost", lookup), { provider: "anthropic-ghost" }, "a name not in the store is not guessed");
-	assert.deepEqual(resolveAccount("openrouter", lookup), { provider: "openrouter" });
+	assert.deepEqual(resolveAccount("chain", stored, { account: "work" }), { provider: "anthropic", account: "work" }, "a pool names the account that last answered");
+	assert.deepEqual(resolveAccount("anthropic", stored, {}), { provider: "anthropic", account: "personal" }, "a pool that has not answered yet: its active account");
+	assert.deepEqual(resolveAccount("anthropic-work", stored), { provider: "anthropic", account: "work" }, "an alias names its account");
+	assert.deepEqual(resolveAccount("codex-work", stored), { provider: "openai-codex", account: "work" });
+	assert.deepEqual(resolveAccount("openai-home", stored), { provider: "openai", account: "home" }, "whatever the vendor");
+	assert.deepEqual(resolveAccount("openai", stored), { provider: "openai", account: "home" });
+	assert.deepEqual(resolveAccount("openai-codex", stored), { provider: "openai-codex", account: "work" }, "a native id means the active account, also where another vendor's account is named like it");
+	assert.deepEqual(resolveAccount("xai", stored), { provider: "xai", account: undefined }, "pi's own login: no account to name");
+	assert.deepEqual(resolveAccount("anthropic-ghost", stored), { provider: "anthropic-ghost" }, "a name not in the store is not guessed");
+	assert.deepEqual(resolveAccount("openrouter", stored), { provider: "openrouter" });
 	console.log("ok: turns are attributed by pool, alias, native id, or not at all");
 }
 
@@ -92,21 +96,64 @@ const lookup: AccountLookup = {
 
 // Session turns and gateway requests are one list; the gateway's target names provider/account/model.
 {
-	const turns = turnsOf(
-		[JSON.stringify({ at: 5, provider: "anthropic", account: "work", input: 1, output: 2, cacheWrite: 3, cacheRead: 50, cost: 0.1 }), "{torn", JSON.stringify({ at: 6, provider: "openrouter", input: 4 })].join("\n"),
-		[
+	const key = (turn: Turn): string => keyOf(turn, {});
+	const turns = [
+		...entries([JSON.stringify({ at: 5, provider: "anthropic", account: "work", input: 1, output: 2, cacheWrite: 3, cacheRead: 50, cost: 0.1 }), JSON.stringify({ at: 6, provider: "openrouter", input: 4 })].join("\n"), activityTurn),
+		...entries([
 			JSON.stringify({ at: 7, target: "openai-codex/work/gpt:openai-responses", input: 10, output: 1, status: 200 }),
 			JSON.stringify({ at: 8, target: "xai//grok", input: 30, output: 0, cacheRead: 28, status: 200 }),
 			JSON.stringify({ at: 9, target: "xai//grok", input: 99, status: 500 }),
 			JSON.stringify({ at: 10, target: "xai//grok", input: 70_000, output: 0, tokens: 70_000, estimated: true, status: 200 }),
-		].join("\n"),
-	);
+		].join("\n"), gatewayTurn),
+	];
 	assert.deepEqual(
-		turns.map((turn) => [turn.key, turn.model, turn.tokens, turn.cacheRead]),
+		turns.map((turn) => [key(turn), turn.model, turn.input + turn.output + turn.cacheWrite, turn.cacheRead]),
 		[["anthropic/work", "unknown", 6, 50], ["openrouter", "unknown", 4, 0], ["openai-codex/work", "gpt", 11, 0], ["xai", "grok", 2, 28], ["xai", "grok", 0, 0]],
 		"the gateway's provider/account/model[:api]: an empty account is the provider, the api suffix is not the model, cache reads come out of input, and an estimated reservation is a turn without tokens",
 	);
 	console.log("ok: turns come from both logs");
+}
+
+// Turns on OpenAI used to be written under the id pi uses, without the account; renamed accounts keep their past.
+{
+	const one = { openai: { active: "home", accounts: { home: {} } } };
+	assert.equal(keyOf({ provider: "openai-home" }, { stored: one }), "openai/home", "an alias names its account");
+	assert.equal(keyOf({ provider: "openai" }, { stored: one }), "openai/home", "the only account there is");
+	assert.equal(keyOf({ provider: "openai" }, { stored }), "openai", "which of two accounts was active then is not known, so it is not claimed");
+	assert.equal(keyOf({ provider: "openai-home" }, { stored }), "openai/home");
+	assert.equal(keyOf({ provider: "openrouter" }, { stored }), "openrouter");
+	const renames = { anthropic: { cc: "personal", gone: "also-gone" } };
+	assert.equal(keyOf({ provider: "anthropic", account: "cc" }, { stored, renames }), "anthropic/personal", "the past follows a rename");
+	assert.equal(keyOf({ provider: "anthropic", account: "work" }, { stored, renames: { anthropic: { work: "personal" } } }), "anthropic/work", "a name in use is that account");
+	const now = Date.now();
+	const history = historyOf({ activity: ["openai", "openai-home"].map((provider) => JSON.stringify({ at: now, provider, model: "gpt", input: 5, output: 0 })).join("\n"), gateway: "", quota: "" }, now, { stored: one });
+	assert.deepEqual([history.hours.at(-1)!.accounts["openai/home"]!.tokens, Object.keys(history.hours.at(-1)!.providers)], [10, ["openai"]], "one account is one series, not two providers");
+	console.log("ok: turns written without an account find theirs");
+}
+
+// An open page reads each line of the logs once: what was added since, wherever a rotation has moved the rest.
+{
+	const dir = mkdtempSync(join(tmpdir(), "pma-tail-"));
+	const path = join(dir, "log.jsonl");
+	const line = (at: number): string => `${JSON.stringify({ at, provider: "p" })}\n`;
+	let parsed = 0;
+	const tail = new LogTail((entry) => { parsed++; return activityTurn(entry); });
+	const read = async (since = 0): Promise<number[]> => (await tail.read([`${path}.1`, path], since)).map(({ at }) => at);
+	assert.deepEqual(await read(), [], "no log yet");
+	writeFileSync(path, `${line(1)}{torn\n${line(2)}${line(3).slice(0, 9)}`);
+	assert.deepEqual(await read(), [1, 2], "a torn line is skipped, one still being written is left for later");
+	appendFileSync(path, line(3).slice(9) + line(4));
+	assert.deepEqual([await read(), parsed], [[1, 2, 3, 4], 4], "only what was added is read");
+	renameSync(path, `${path}.1`);
+	writeFileSync(path, line(5));
+	assert.deepEqual([await read(), parsed], [[1, 2, 3, 4, 5], 5], "a rotated log is known under its new name");
+	assert.deepEqual([await read(3), parsed], [[3, 4, 5], 5], "what has aged out is dropped");
+	writeFileSync(path, line(9));
+	writeFileSync(path, "");
+	assert.deepEqual(await read(3), [3, 4], "a log that was emptied starts again");
+	const both = await Promise.all([read(3), (appendFileSync(path, line(10)), read(3))]);
+	assert.deepEqual([both[1], await read(3)], [[3, 4, 10], [3, 4, 10]], "two pages at once do not count a line twice");
+	console.log("ok: a log's lines are read once");
 }
 
 // Hours end with the current one; days are 24-hour blocks; nothing outside the window counts.
@@ -138,7 +185,7 @@ const lookup: AccountLookup = {
 {
 	const now = 1000 * HOUR;
 	const sample = (at: number, used: number, extra: Record<string, unknown> = {}) => JSON.stringify({ at, provider: "anthropic", account: "work", windows: [{ id: "seven_day", used }, { id: "five_hour_or_week (168h)", used: used / 2, seconds: 604_800, ...extra }] });
-	const quota = quotaOf([sample(now - 2 * HOUR, 10), sample(now - 2 * HOUR + 60_000, 20), sample(now - HOUR, 130), sample(now - 8 * 24 * HOUR, 0)].join("\n"), now);
+	const quota = quotaOf(entries([sample(now - 2 * HOUR, 10), sample(now - 2 * HOUR + 60_000, 20), sample(now - HOUR, 130), sample(now - 8 * 24 * HOUR, 0)].join("\n"), quotaSample), now);
 	assert.deepEqual(quota["anthropic/work"]!["7d"]!.map((point) => point.left), [80, 0], "one point per hour, the later one, clamped to 0..100");
 	assert.deepEqual(quota["anthropic/work"]!["week"]!.map((point) => point.left), [90, 35], "the window's length names it");
 	console.log("ok: quota history is hourly share left per window");
@@ -179,10 +226,9 @@ const lookup: AccountLookup = {
 
 // The same spend is kept by account, by model and by provider; totals and the one line agree.
 {
-	const { historyOf: h } = await import("../web/history.ts");
 	const { totalsOf, overviewLine, by } = await import("../web/charts.ts");
 	const now = 50 * HOUR;
-	const history = h({
+	const history = historyOf({
 		activity: [JSON.stringify({ at: now, provider: "anthropic", account: "w", model: "claude", input: 30, output: 0, cost: 1 }), JSON.stringify({ at: now, provider: "anthropic", account: "v", model: "claude", input: 10, output: 0, cost: 0.5 })].join("\n"),
 		gateway: JSON.stringify({ at: now, target: "xai/w/grok", input: 60, output: 0, status: 200 }),
 		quota: "",
@@ -230,9 +276,8 @@ const lookup: AccountLookup = {
 	assert.equal(declaredCost({ input: 3, output: 15 }, { input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0 }), 3);
 	assert.equal(declaredCost({ input: 3, output: 15, cacheRead: 0.3 }, { input: 0, output: 0, cacheWrite: 0, cacheRead: 1_000_000 }), 0.3);
 	assert.equal(declaredCost(undefined, { input: 1, output: 1, cacheWrite: 0, cacheRead: 0 }), undefined, "no price, no answer");
-	const { historyOf } = await import("../web/history.ts");
 	const line = JSON.stringify({ at: Date.now(), provider: "anthropic", account: "w", model: "claude-x", input: 1_000_000, output: 0, cacheWrite: 0, cacheRead: 0, cost: 999 });
-	const priced = historyOf({ activity: `${line}\n`, gateway: "", quota: "" }, Date.now());
+	const priced = historyOf({ activity: `${line}\n`, gateway: "", quota: "" }, Date.now(), { rates: pricesFromModels(dir) });
 	assert.equal(priced.hours.at(-1)!.accounts["anthropic/w"]!.cost, 3, "the declared price wins over the recorded cost");
 console.log("ok: a declared rate re-prices a turn");
 }

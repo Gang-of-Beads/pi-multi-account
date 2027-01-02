@@ -1,12 +1,12 @@
 import type { GlobalPanelContext, HtmlTemplateTag, PluginHostUi, PiWebPlugin } from "@gang-of-beads/pi-web-plugin-api/plugin-api";
-import { accountsListModel, CHANNELS, looksLikeOAuthAnswer, type ManageButton, type ProviderRows, type Routing, type UsageView, windowKind, windowLabel } from "./accountsList.js";
+import { accountsListModel, CHANNELS, looksLikeOAuthAnswer, type ListControls, type ManageButton, type PoolChain, type ProviderRows, type Routing, USAGE_PROVIDERS, type UsageView, windowKind, windowLabel } from "./accountsList.js";
 import { overviewLine, renderAccountCharts, renderSpendChart } from "./charts.js";
 import type { Dimension, History } from "./history.js";
+import { moved, renderRungs, RUNGS_STYLE } from "./rungs.js";
 
 /**
- * Accounts: the Go to page for pi-multi-account. It lists every account this machine holds, switches
- * the active one and forgets one, and reads a subscription's remaining allowance. Sign-in stays in a
- * session's /accounts, which already has the browser flow; the page says so rather than half-copying it.
+ * Accounts: the Go to page for pi-multi-account. It lists every account this machine holds, signs in,
+ * switches and forgets them, orders a pool, and reads a subscription's remaining allowance.
  */
 
 type Call = (operation: string, input?: unknown) => Promise<unknown>;
@@ -19,12 +19,10 @@ function familiesOf(answer: unknown): ProviderRows[] {
 		const provider: unknown = Reflect.get(entry, "provider");
 		if (typeof provider !== "string") return [];
 		const accounts: unknown = Reflect.get(entry, "accounts");
-		const error: unknown = Reflect.get(entry, "error");
 		return [{
 			provider,
 			label: typeof Reflect.get(entry, "label") === "string" ? String(Reflect.get(entry, "label")) : provider,
 			active: typeof Reflect.get(entry, "active") === "string" ? String(Reflect.get(entry, "active")) : null,
-			error: typeof error === "string" ? error : undefined,
 			accounts: Array.isArray(accounts)
 				? accounts.flatMap((account: unknown) => {
 					if (typeof account !== "object" || account === null) return [];
@@ -32,14 +30,12 @@ function familiesOf(answer: unknown): ProviderRows[] {
 					const kind: unknown = Reflect.get(account, "kind");
 					const state: unknown = Reflect.get(account, "state");
 					if (typeof name !== "string" || (kind !== "oauth" && kind !== "api_key" && kind !== "builtin")) return [];
-					const expiresAt: unknown = Reflect.get(account, "expiresAt");
 					const key: unknown = Reflect.get(account, "key");
 					return [{
 						name,
 						kind,
 						state: typeof state === "string" ? (state as ProviderRows["accounts"][number]["state"]) : "unknown",
 						active: Reflect.get(account, "active") === true,
-						...(typeof expiresAt === "number" ? { expiresAt } : {}),
 						...(typeof key === "string" ? { key } : {}),
 						...(Reflect.get(account, "signedIn") === true ? { signedIn: true } : {}),
 					}];
@@ -60,7 +56,7 @@ function routingOf(answer: unknown): Routing {
 	return {
 		pools: list("pools").flatMap((pool) => {
 			const name = field(pool, "name");
-			return typeof name === "string" ? [{ name, provider: String(field(pool, "provider") ?? "anthropic"), order: strings(field(pool, "order")) }] : [];
+			return typeof name === "string" ? [{ name, provider: String(field(pool, "provider") ?? "anthropic"), order: strings(field(pool, "order")), ...(strings(field(pool, "tried")).length === 0 ? {} : { tried: strings(field(pool, "tried")) }), ...(field(pool, "all") === true ? { all: true } : {}) }] : [];
 		}),
 		routes: list("routes").flatMap((route) => {
 			const id = field(route, "id");
@@ -145,10 +141,20 @@ export interface LoginState {
 	collapsed?: boolean;
 }
 
+/** How the chart opens until a view is saved, as `view|metric|scale|dimension`. */
+const DEFAULT_VIEW = "stacked|tokens|hours|accounts";
+
 /** What the page keeps between draws: the last list, per-row notes and busy keys, open panels. */
 interface PageState {
 	families: ProviderRows[];
+	/** What the store says, except for an order the reader has just changed: see `orders`. */
 	routing: Routing;
+	/** The saves of changed orders, one after another: how many were ever asked for, and how many are still to come. */
+	orders: Promise<void>;
+	moves: number;
+	unsaved: number;
+	/** What the host handed over last: an earlier visit to the page can no longer ask for a redraw. */
+	panel?: GlobalPanelContext;
 	/** Allowances, keyed `provider/account`; read once the list is in, then on Refresh usage. */
 	usage: Map<string, UsageView>;
 	usageStarted: boolean;
@@ -188,7 +194,8 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	if (ui?.renderList === undefined || ui.renderButton === undefined) return html`<p>This page needs a newer PI WEB on this machine.</p>`;
 	const host = ui as PluginHostUi & { renderButton: NonNullable<PluginHostUi["renderButton"]> };
 	if (call === undefined) return html`<p>This page needs a newer PI WEB to reach the account store.</p>`;
-	const redraw = (): void => { context.host.requestRender(); };
+	state.panel = context;
+	const redraw = (): void => { state.panel?.host.requestRender(); };
 	const act = async (key: string, run: () => Promise<unknown>, after?: (answer: unknown, note: (text: string) => void) => void): Promise<void> => {
 		state.busy.add(key);
 		redraw();
@@ -214,7 +221,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	/** Read the allowance of every subscription account, or of one provider's; the rows say "reading" meanwhile. */
 	const readUsage = async (provider?: string): Promise<void> => {
 		const wanted = state.families
-			.filter((family) => provider === undefined || family.provider === provider)
+			.filter((family) => USAGE_PROVIDERS.has(family.provider) && (provider === undefined || family.provider === provider))
 			.flatMap((family) => family.accounts.filter((account) => account.kind === "oauth").map((account) => ({ provider: family.provider, name: account.name, key: `${family.provider}/${account.name}` })));
 		// Only rows without an answer blink: on a slow read the four already-known ones keep their
 		// values instead of turning into spinners every tick.
@@ -266,7 +273,8 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	 * and replacing it when the new one lands is the difference between a page and a blank screen. It is
 	 * a hint, not truth: the words say when it was read, and a real read always follows.
 	 */
-	const SNAPSHOT_KEY = "pma.accounts.snapshot";
+	// Every machine's page is served from this origin, and holds accounts of its own.
+	const SNAPSHOT_KEY = `pma.accounts.snapshot:${context.machine.id}`;
 	const SNAPSHOT_MAX_AGE_MS = 12 * 3_600_000;
 	// Two hosts behind one origin must not swap lists.
 	const SNAPSHOT_ORIGIN = globalThis.location?.origin ?? "";
@@ -282,11 +290,13 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			const families = familiesOf({ families: parsed.families });
 			if (families.length === 0) return;
 			state.families = families;
-			state.routing = routingOf(parsed.routing);
-			// A half-written entry must not reach the model: keep only the shapes it reads.
+			state.routing = routingOf({ routing: parsed.routing });
+			// A half-written entry must not reach the model: keep only the shapes it reads. Nor must one that no read
+			// will replace: of an account that is gone, or of a provider an older version asked.
+			const asked = new Set(families.filter(({ provider }) => USAGE_PROVIDERS.has(provider)).flatMap(({ provider, accounts }) => accounts.map(({ name }) => `${provider}/${name}`)));
 			if (Array.isArray(parsed.usage)) {
 				const kept = parsed.usage.filter((entry): entry is [string, UsageView] =>
-					Array.isArray(entry) && typeof entry[0] === "string" && typeof entry[1] === "object" && entry[1] !== null && "kind" in entry[1]);
+					Array.isArray(entry) && asked.has(entry[0] as string) && typeof entry[1] === "object" && entry[1] !== null && "kind" in entry[1] && entry[1].kind !== "loading");
 				state.usage = new Map(kept.map(([key, view]) => [key, view.kind === "read" ? { ...view, windows: Array.isArray(view.windows) ? view.windows : [] } : view]));
 			}
 			state.cachedAt = parsed.at;
@@ -315,10 +325,17 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 	};
 
 	const read = async (): Promise<void> => {
+		const { moves, unsaved } = state;
 		try {
 			const answer = await call(CHANNELS.list);
 			state.families = familiesOf(answer);
-			state.routing = routingOf(answer);
+			const revision: unknown = typeof answer === "object" && answer !== null ? Reflect.get(answer, "revision") : undefined;
+			// Read before a move was saved, it would put the list back under the reader's finger: the next look reads it again.
+			if (unsaved > 0 || moves !== state.moves) state.seen = "";
+			else {
+				state.routing = routingOf(answer);
+				if (typeof revision === "string") state.seen = revision;
+			}
 			// The allowance is network work: once per page, after the accounts it belongs to are known.
 			// A restored page counts as not-yet-read: cached shares are minutes old by definition.
 			if (!state.usageStarted || state.cachedAt !== undefined) {
@@ -328,11 +345,13 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			}
 			state.at = Date.now();
 			state.cachedAt = undefined;
+			if (state.failed) state.notes.delete("page"); // what the failed read said
 			state.failed = false;
 			saveSnapshot();
 		} catch (error) {
 			state.notes.set("page", error instanceof Error ? error.message : "the account list could not be read");
 			state.failed = true;
+			state.seen = ""; // the next look reads it again
 		} finally {
 			state.reading = false;
 		}
@@ -500,30 +519,52 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		}
 		redraw();
 	};
-	const controls = {
+	const controls: ListControls = {
 		activate: (provider: string, name: string): void => {
 			// The old answer described the previous credential; drop it rather than let it outrank the row.
 			state.notes.delete(`${provider}/${name}`);
 			void act(`${provider}/${name}`, () => call(CHANNELS.activate, { provider, name }));
 		},
-		// Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
-		reorder: (provider: string, order: readonly string[]): void => {
-			state.notes.delete(`order/${provider}`);
-			void act(`order/${provider}`, () => call(CHANNELS.reorder, { provider, order }));
-		},
-		orderBody: (provider: string, order: readonly string[]): unknown => {
-			const move = (index: number, delta: -1 | 1): readonly string[] => {
-				const next = [...order];
-				const [held] = next.splice(index, 1);
-				next.splice(index + delta, 0, held!);
-				return next;
+		orderBody: (pool: PoolChain, names: readonly string[]): unknown => {
+			const key = `order/${pool.name}`;
+			/** Shown at once and saved after the one before, so that a second move starts from where the first has left the list. */
+			const reorder = (order: readonly string[]): void => {
+				const move = ++state.moves;
+				state.unsaved++;
+				const save = async (): Promise<void> => {
+					try {
+						await call(CHANNELS.reorder, { provider: pool.name, order: [...order] });
+					} finally {
+						state.unsaved--;
+					}
+				};
+				state.routing = { ...state.routing, pools: state.routing.pools.map((held) => (held.name === pool.name ? { name: held.name, provider: held.provider, order } : held)) };
+				state.orders = state.orders.then(async () => {
+					state.notes.delete(key); // each save holds the whole order, so it makes up for one that failed
+					// Only the last one is followed by a read: the others know less than what is on screen.
+					if (move === state.moves) await act(key, save);
+					else await save().catch((error: unknown) => { state.notes.set(key, error instanceof Error ? error.message.slice(0, 160) : "the change failed"); });
+				});
+				redraw();
 			};
-			return html`<div style="display:grid;gap:6px">${order.map((name, index) => html`<div style="display:flex;gap:8px;align-items:center">
-				<span style="flex:1;min-width:0;overflow-wrap:anywhere">${String(index + 1)}. ${name}</span>
-				${host.renderButton({ label: "Move up", disabled: index === 0, run: () => { controls.reorder(provider, move(index, -1)); } })}
-				${index === order.length - 1 ? "" : host.renderButton({ label: "Move down", run: () => { controls.reorder(provider, move(index, 1)); } })}
-			</div>`)}</div>`;
+			const muted = "color:var(--pi-muted);font-size:var(--pi-text-xs,12px)";
+			const first = pool.order[0];
+			const starts = pool.tried === undefined || first === undefined ? "" : html`<div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 8px">
+				<span style=${`flex:1 1 180px;${muted}`}>Requests start with ${pool.tried[0]}, which answered last.</span>
+				${button(`Start with ${first}`, () => { state.notes.delete(key); void act(key, async () => { for (const name of names) await call(CHANNELS.restart, { provider: name }); }); }, { disabled: state.busy.has(key) })}
+			</div>`;
+			if (pool.order.length < 2) return html`<p style=${muted}>${pool.all === true ? "It takes every account stored here." : "An account is added with /pool-add in a session."}</p>`;
+			if (pool.all !== true)
+				return html`<style>${RUNGS_STYLE}</style>${starts}${renderRungs(html, svg, {
+					rungs: pool.order.map((title) => ({ title })),
+					move: (from, to) => { reorder(moved(pool.order, from, to)); },
+				})}`;
+			return html`<style>${RUNGS_STYLE}.rung { padding: 0 var(--pi-space-4, 8px) 0 var(--pi-space-5, 12px); gap: var(--pi-space-4, 8px); }</style><div style="display:grid;gap:6px">
+				<span style=${muted}>It takes every account stored here, the active one first.</span>${starts}
+				<ol class="rungs">${pool.order.map((name, index) => html`<li class="rung"><span class="name"><span>${name}</span></span>${index === 0 ? "" : button("Try first", () => { state.notes.delete(key); void act(key, () => call(CHANNELS.activate, { provider: pool.provider, name })); }, { disabled: state.busy.has(key) })}</li>`)}</ol>
+			</div>`;
 		},
+		// Forgetting an account costs a sign-in to get back, so the press asks first; a key costs a paste.
 		remove: (provider: string, name: string): void => {
 			void askRemove(provider, name);
 		},
@@ -535,7 +576,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			stopPolling();
 			state.login = { provider, mode: name === undefined ? "add" : "renew", ...(name === undefined ? {} : { name }), draft: "" };
 			if (name !== undefined) void startLogin(state.login);
-			context.host.requestRender();
+			redraw();
 		},
 		login: () => {
 			const login = state.login;
@@ -551,6 +592,10 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 		},
 		loginBody,
 		usage: (provider: string, name: string): UsageView | undefined => state.usage.get(`${provider}/${name}`),
+		activity: (provider: string, name: string): string | undefined => {
+			const own = (state.history?.hours ?? []).flatMap((bucket) => { const spend = bucket.accounts[`${provider}/${name}`]; return spend === undefined ? [] : [{ start: bucket.start, accounts: { own: spend } }]; });
+			return own.length === 0 ? undefined : `${overviewLine(own)} in 24 h`;
+		},
 		note: (provider: string, name: string): string | undefined => state.notes.get(`${provider}/${name}`),
 		busy: (key: string): boolean => state.busy.has(key),
 		expanded: (key: string): boolean => state.open.has(key),
@@ -574,7 +619,9 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 				? ""
 				: renderAccountCharts(html, svg, { now: history.now, windows, quota: history.quota[key], hours: history.hours, key });
 			return html`${charts}<div style="display:flex;flex-wrap:wrap;gap:var(--pi-space-2,8px);padding:2px 0 6px">
-				${items.map((item) => host.renderButton({ label: item.label, primary: item.primary === true, tone: item.tone, disabled: item.disabled === true, run: item.run }))}
+				${items.map(({ label, primary, tone, disabled, run }) => typeof run === "function"
+					? host.renderButton({ label, primary: primary === true, tone, disabled: disabled === true, run })
+					: html`<a href=${run.href} target="_blank" rel="noopener noreferrer" style="display:inline-flex;align-items:center;min-height:36px;padding:0 4px;color:var(--pi-accent)">${label} ↗</a>`)}
 			</div>`;
 		},
 		spendSummary: () => state.history === undefined
@@ -587,8 +634,7 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 			// is already on screen needs no second press.
 			const current = `${state.view}|${state.metric}|${state.scale}|${state.dimension}`;
 			const viewActions = () => [
-				// Unsaved as the default is still unsaved: without a record there is nothing to keep.
-				...(state.saved === current ? [] : [{ label: "Save view", primary: true, run: () => { state.viewEdited = true; void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => { state.saved = current; redraw(); }).catch(() => undefined); } }]),
+				...((state.saved ?? DEFAULT_VIEW) === current ? [] : [{ label: "Save view", primary: true, run: () => { state.viewEdited = true; void call(CHANNELS.viewSave, { metric: state.metric, view: state.view, scale: state.scale, dimension: state.dimension }).then(() => { state.saved = current; redraw(); }).catch(() => undefined); } }]),
 				...(state.saved === undefined ? [] : [{ label: "Reset", run: () => { state.viewEdited = true; void call(CHANNELS.viewReset).then(() => { state.saved = undefined; redraw(); }).catch(() => undefined); } }]),
 			].map((item) => host.renderButton({ label: item.label, primary: item.primary === true, run: item.run }));
 			// Prices are pi's own (`models.json`, cost per model): the page states where they live.
@@ -636,10 +682,8 @@ function page(html: HtmlTemplateTag, svg: HtmlTemplateTag, call: Call | undefine
 				.then((answer) => {
 					const at = typeof answer === "object" && answer !== null ? Reflect.get(answer, "at") : undefined;
 					if (typeof at !== "string" || at === state.seen) return;
-					// Seeded on the first tick; afterwards only a real move re-reads.
-					const seeded = state.seen !== "";
 					state.seen = at;
-					if (seeded) void read().then(redraw);
+					void read().then(redraw);
 				})
 				.catch(() => undefined);
 		}, 2000);
@@ -688,7 +732,7 @@ const plugin: PiWebPlugin = {
 	name: "Accounts",
 	activate: (context) => {
 		const call: Call | undefined = context.callOperation === undefined ? undefined : (operation, input) => context.callOperation!(operation, input);
-		const state: PageState = { families: [], routing: { pools: [], routes: [] }, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: undefined, rates: undefined, notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "", cachedAt: undefined, restored: false };
+		const state: PageState = { families: [], routing: { pools: [], routes: [] }, orders: Promise.resolve(), moves: 0, unsaved: 0, usage: new Map(), usageStarted: false, scale: "hours", dimension: "accounts", view: "stacked", metric: "tokens", viewOpen: false, saved: undefined, rates: undefined, notes: new Map(), busy: new Set(), open: new Set(), at: 0, reading: false, failed: false, seen: "", cachedAt: undefined, restored: false };
 		return {
 			// A re-activation builds fresh state; the old tick would keep drawing an abandoned page.
 			dispose: (): void => {

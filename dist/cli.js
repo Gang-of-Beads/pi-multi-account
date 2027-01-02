@@ -201514,6 +201514,24 @@ var init_account_store = __esm({
   }
 });
 
+// src/core/account-ids.ts
+function accountOf(id, stored) {
+  const providers = Object.entries(stored);
+  for (const [provider2, state3] of providers) if (id === provider2 || id === activeProviderId(provider2)) return { provider: provider2, account: state3?.active };
+  for (const [provider2, state3] of providers)
+    for (const account of Object.keys(state3?.accounts ?? {})) if (id === accountProviderId(provider2, account)) return { provider: provider2, account };
+  return void 0;
+}
+var ACTIVE, activeProviderId, accountProviderId;
+var init_account_ids = __esm({
+  "src/core/account-ids.ts"() {
+    "use strict";
+    ACTIVE = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
+    activeProviderId = (provider2) => ACTIVE[provider2] ?? provider2;
+    accountProviderId = (provider2, account) => `${activeProviderId(provider2)}-${account}`;
+  }
+});
+
 // src/activity.ts
 var activity_exports = {};
 __export(activity_exports, {
@@ -201525,16 +201543,9 @@ __export(activity_exports, {
 });
 import { appendFile, open as open5, rename as rename2, stat as stat6, unlink as unlink2 } from "node:fs/promises";
 import { join as join51 } from "node:path";
-function resolveAccount(providerId, lookup) {
-  if (lookup.isPool(providerId)) return { provider: "anthropic", account: lookup.poolAccount(providerId) ?? lookup.accounts("anthropic").active };
-  const native = NATIVE[providerId];
-  if (native !== void 0) return { provider: native, account: lookup.accounts(native).active };
-  for (const [prefix, canonical] of Object.entries(PREFIXES)) {
-    if (!providerId.startsWith(`${prefix}-`)) continue;
-    const name = providerId.slice(prefix.length + 1);
-    if (lookup.accounts(canonical).names.includes(name)) return { provider: canonical, account: name };
-  }
-  return { provider: providerId };
+function resolveAccount(providerId, stored, pool) {
+  if (pool !== void 0) return { provider: "anthropic", account: pool.account ?? stored["anthropic"]?.active };
+  return accountOf(providerId, stored) ?? { provider: providerId };
 }
 function activityLine(message, resolved, now = Date.now()) {
   if (typeof message !== "object" || message === null || Reflect.get(message, "role") !== "assistant") return void 0;
@@ -201583,13 +201594,12 @@ async function recordActivity(line, path17 = activityPath()) {
   await appendRotating(path17, `${JSON.stringify(line)}
 `);
 }
-var PREFIXES, NATIVE, MAX_BYTES, activityPath;
+var MAX_BYTES, activityPath;
 var init_activity = __esm({
   "src/activity.ts"() {
     "use strict";
     init_dist11();
-    PREFIXES = { anthropic: "anthropic", codex: "openai-codex", xai: "xai", copilot: "github-copilot" };
-    NATIVE = { anthropic: "anthropic", "openai-codex": "openai-codex", codex: "openai-codex", xai: "xai", "github-copilot": "github-copilot", copilot: "github-copilot" };
+    init_account_ids();
     MAX_BYTES = 8 * 1024 * 1024;
     activityPath = (dir = getAgentDir()) => join51(dir, "pi-multi-account-activity.jsonl");
   }
@@ -201619,6 +201629,7 @@ import { join as join38 } from "node:path";
 
 // src/core/storage.ts
 init_storage();
+import { createHash as createHash6 } from "node:crypto";
 import { constants as constants8, openSync as openSync2, fstatSync as fstatSync2, readFileSync as readFileSync19, closeSync as closeSync2 } from "node:fs";
 function readJson(path17, missing) {
   let fd;
@@ -201700,6 +201711,10 @@ function positive(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 var offline = () => /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? "");
+function fingerprint(secret) {
+  if (!secret) return void 0;
+  return createHash6("sha256").update(secret).digest("hex").slice(0, 8);
+}
 
 // src/core/renames.ts
 var renamesPath = (dir) => join38(dir, "pi-multi-account-renames.json");
@@ -201730,7 +201745,7 @@ async function forgetNames(dir, provider2, given, removed) {
 // src/debug-log.ts
 init_dist11();
 import { appendFileSync as appendFileSync4, mkdirSync as mkdirSync16, renameSync as renameSync5, statSync as statSync9 } from "node:fs";
-import { createHash as createHash6, randomBytes as randomBytes2 } from "node:crypto";
+import { randomBytes as randomBytes2 } from "node:crypto";
 import { hostname } from "node:os";
 import { dirname as dirname23, join as join39 } from "node:path";
 var MAX_LOG_BYTES2 = 4 * 1024 * 1024;
@@ -201751,10 +201766,6 @@ function logLevel() {
 function logPath() {
   cachedPath ??= process.env.PI_MULTI_ACCOUNT_LOG_FILE || join39(getAgentDir(), "pi-multi-account.log");
   return cachedPath;
-}
-function fingerprint(secret) {
-  if (!secret) return void 0;
-  return createHash6("sha256").update(secret).digest("hex").slice(0, 8);
 }
 function credentialSummary(credential) {
   if (!credential) return void 0;
@@ -203104,10 +203115,8 @@ async function refreshAccountCredentialOnce(store, provider2, accountName, crede
   return refreshed;
 }
 
-// src/core/account-ids.ts
-var ACTIVE = { anthropic: "anthropic", "openai-codex": "codex", xai: "xai", "github-copilot": "copilot" };
-var activeProviderId = (provider2) => ACTIVE[provider2] ?? provider2;
-var accountProviderId = (provider2, account) => `${activeProviderId(provider2)}-${account}`;
+// src/core/engine.ts
+init_account_ids();
 
 // src/codex-catalog.ts
 init_dist11();
@@ -203151,6 +203160,7 @@ function readCachedCatalogs(file = catalogCacheFile()) {
 init_dist11();
 
 // src/core/chains-file.ts
+init_account_ids();
 import { join as join46 } from "node:path";
 function chainsPathFrom(dir) {
   return process.env.PI_MULTI_ACCOUNT_CHAINS_FILE || join46(dir, "pi-multi-account-chains.json");
@@ -203788,6 +203798,7 @@ function isDefaultPiLoginName(value) {
 
 // src/core/routes.ts
 init_dist3();
+init_account_ids();
 import { join as join49 } from "node:path";
 
 // src/core/spent.ts
@@ -205835,18 +205846,22 @@ init_dist11();
 import { readFileSync as readFileSync25 } from "node:fs";
 import { join as join53 } from "node:path";
 
+// src/core/pool-start.ts
+var { starts, sentBack } = globalThis[/* @__PURE__ */ Symbol.for("pi-multi-account.pool-starts.v1")] ??= {
+  starts: /* @__PURE__ */ new Map(),
+  sentBack: /* @__PURE__ */ new Map()
+};
+
 // src/pool.ts
 var findings = globalThis[/* @__PURE__ */ Symbol.for("pi-multi-account.pool-findings.v1")] ??= {
   notices: [],
   lastAccount: /* @__PURE__ */ new Map(),
   sessionAccounts: /* @__PURE__ */ new Map(),
-  cursor: /* @__PURE__ */ new Map(),
   names: /* @__PURE__ */ new Set(),
   sessions: /* @__PURE__ */ new Map()
 };
 var pendingNotices = findings.notices;
 var lastAccountByPool = findings.lastAccount;
-var poolCursor = findings.cursor;
 var sessionAccounts = findings.sessionAccounts;
 var poolProviderNames = findings.names;
 
@@ -205926,7 +205941,9 @@ var HELP = `pi-multi-account
   key list                                 List key metadata, never secrets
   key revoke <id>                           Revoke a key
   account add-key <name> [provider] [key]    Store a named API key profile (key: argument, or stdin)
-  account activate <provider> <name>         Make one account active, or "default" for pi's own login
+  account activate <provider> <name> [--keep-pools]
+                                             Make one account active, or "default" for pi's own login; it also
+                                             leads the pools that name it, unless told to keep their order
   account list [provider]                    List accounts; key profiles are marked
   account remove <provider> <name>           Forget one account
   usage [provider] [account] [--json] [--no-renew]  Remaining allowance of subscription accounts
@@ -205961,6 +205978,7 @@ async function main2(argv) {
       admin: { type: "boolean" },
       json: { type: "boolean" },
       "no-renew": { type: "boolean" },
+      "keep-pools": { type: "boolean" },
       help: { type: "boolean" }
     }
   });
@@ -206078,7 +206096,7 @@ async function main2(argv) {
         return { ...current, active: name };
       });
       if (!done) throw new Error(`no ${id} account "${name}"`);
-      if (id === "anthropic") prioritizeAccount(name);
+      if (id === "anthropic" && values["keep-pools"] !== true) prioritizeAccount(name);
       process.stdout.write(`active ${id} ${name}
 `);
     } else if (action === "add-key") {

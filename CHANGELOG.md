@@ -38,6 +38,18 @@ or renamed meanwhile can be chosen once the session daemon has restarted.
   login with `gpt-6.3-astra`, across a renewal: tasks on 1.10.4 dropped to "Persistent off", tasks on this version
   ran on. A model that does not support the mode is named as the reason, and choosing another model clears the
   failed check.
+- **The Accounts page says what the next request will do.** Its first line names the worst problem and whether the
+  next request costs extra, be it a plan's extra usage or an API key behind subscriptions. Every pool is listed in the
+  order the next request tries it. A pool goes on with the account that answered last, also when one before it can
+  answer again; the page says so now, and **Start with …** sends it back to its first one. The order is dragged, moved
+  with the arrow keys, or changed with a **Move up** button, here and on Fallback chains; in 1.10.4 moving an account
+  of a pool that holds every account ended in `"anthropic" has no ordered pool`. Such a pool offers **Try first**, and
+  a provider without a pool **Use**; neither changes the order of another pool any more. An account whose token ran
+  out reads "renews on use" instead of "token expired", and only a renewal the vendor refused asks for a sign-in, not
+  one that failed on the way. OpenAI accounts show their own use of the last 24 hours and link to OpenAI's usage
+  page, which is the only place that shows their allowance. The page opens about ten times faster (490 ms to 34 ms
+  on the machine it was measured on).
+- Turns on an OpenAI account are counted for that account, and an account's history follows a rename.
 - **Models that only pi knows no longer disappear (#18).** The `anthropic`, `openai-codex`, `xai` and
   `github-copilot` wrappers stand on pi's own providers, with the catalogue `pi update --models` keeps, so
   a vendor list that cannot be read no longer shrinks `/model`.

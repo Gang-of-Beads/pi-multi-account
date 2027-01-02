@@ -64,6 +64,7 @@ import { errorMessage, isEndpointTrouble } from "./errors.ts";
 import { currentPool, expandPoolAccounts, NATIVE_POOL_NAME, readPools, type PoolDefinition } from "./pools-store.ts";
 import { isCredentialSuspect, markCredentialSuspect, REFRESH_SKEW_MS, refreshAccountCredential, refreshBlockedUntil, refreshFailureDetail, refreshFailurePermanent } from "./refresh.ts";
 import { wireCredential } from "./core/credentials.ts";
+import { forgetPoolStarts, poolMover, poolStart } from "./core/pool-start.ts";
 import { SPENT_WORDS, spentAccount, type Spent } from "./core/spent.ts";
 import { storeObserver } from "./store-watch.ts";
 
@@ -112,8 +113,6 @@ interface PoolFindings {
 	lastAccount: Map<string, string>;
 	/** Session id → pool → the account its last request went out with; see `useAccountForSession`. */
 	sessionAccounts: Map<string, Map<string, string>>;
-	/** Where each pool starts its next request; see `setPoolCursor`. */
-	cursor: Map<string, { account: string; members: string }>;
 	/** The providers registered as pools. */
 	names: Set<string>;
 	/** The open sessions, each with the notice it was given last. */
@@ -123,7 +122,6 @@ const findings = ((globalThis as Record<symbol, unknown>)[Symbol.for("pi-multi-a
 	notices: [],
 	lastAccount: new Map(),
 	sessionAccounts: new Map(),
-	cursor: new Map(),
 	names: new Set(),
 	sessions: new Map(),
 } satisfies PoolFindings) as PoolFindings;
@@ -181,17 +179,6 @@ export function lastPoolAccount(poolName?: string, session?: string): string | u
 	if (poolName === undefined) return lastResolvedAccount;
 	return (session === undefined ? undefined : findings.sessionAccounts.get(session)?.get(poolName)) ?? lastAccountByPool.get(poolName);
 }
-
-/**
- * Where each pool starts its next request.
- *
- * Rotation, not scheduling: a pool keeps using the account that last worked,
- * and an error moves it to the next one, one account at a time. There is no
- * cooldown clock and no retry-after bookkeeping — a failing account simply
- * stops being the starting point. The only pacing is `poolStalls`, which slows
- * a pool down once every account has failed several calls in a row.
- */
-const poolCursor = findings.cursor;
 
 /**
  * Pacing bound for a pool that keeps failing everywhere.
@@ -297,25 +284,13 @@ export function useAccountForSession(poolName: string, sessionId: string | undef
 	logDebug("pool.session_resources_reset", { pool: poolName, from: previous, to: accountName });
 }
 
-/** Point a pool at the account that just served it. A list that is edited afterwards starts from its own first again. */
-function setPoolCursor(poolName: string, accountName: string, members: readonly string[]): void {
-	if (poolStart(poolName, members) === accountName) return;
-	poolCursor.set(poolName, { account: accountName, members: members.join() });
-	logDebug("pool.cursor", { pool: poolName, account: accountName });
-}
-
-function poolStart(poolName: string, members: readonly string[]): string | undefined {
-	const cursor = poolCursor.get(poolName);
-	return cursor?.members === members.join() ? cursor.account : undefined;
-}
-
 /** Reset rotation state and notices. Tests only. */
 export function resetPoolStateForTesting(): void {
 	pendingNotices.length = 0;
 	findings.sessions.clear();
 	lastResolvedAccount = undefined;
 	lastAccountByPool.clear();
-	poolCursor.clear();
+	forgetPoolStarts();
 	poolStalls.clear();
 	sessionAccounts.clear();
 }
@@ -655,6 +630,10 @@ export function createPoolRuntime(
 				return;
 			}
 			const members = expandPoolAccounts(definition, Object.keys(state.accounts), state.active);
+			const move = poolMover(definition.name, members);
+			const goOnWith = (account: string): void => {
+				if (move(account)) logDebug("pool.cursor", { pool: definition.name, account });
+			};
 			const accounts = planAccountOrder(members, poolStart(definition.name, members));
 			if (accounts.length === 0) {
 				outer.push(
@@ -746,7 +725,7 @@ export function createPoolRuntime(
 					// `done`, which has already resolved the outer stream's result.
 					// The account that worked becomes the next request's starting
 					// point: rotation only moves on failure.
-					setPoolCursor(definition.name, accountName, members);
+					goOnWith(accountName);
 					notePoolSuccess(definition.name);
 					const responded = sawContent || heldStart !== undefined;
 					if (heldStart) outer.push(heldStart);
@@ -815,7 +794,7 @@ export function createPoolRuntime(
 				const next = accounts[index + 1];
 				// Move the rotation on, so the next request starts at the account
 				// this one is about to try instead of failing here again.
-				if (next !== undefined) setPoolCursor(definition.name, next, members);
+				if (next !== undefined) goOnWith(next);
 				logInfo("pool.failover", {
 					pool: definition.name,
 					from: accountName,

@@ -23,7 +23,7 @@ process.env.PI_OFFLINE = "1";
 
 import { normalizeApiKeyInput, wireCredential } from "../src/core/credentials.ts";
 import { expandPoolAccounts } from "../src/pools-store.ts";
-import { fingerprint } from "../src/debug-log.ts";
+import { fingerprint } from "../src/core/storage.ts";
 
 const { PmaEngine } = await import("../src/core/engine.ts");
 const { RouteRouter } = await import("../src/core/routes.ts");

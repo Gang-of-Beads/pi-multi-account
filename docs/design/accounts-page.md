@@ -96,24 +96,28 @@ Therefore, in order of value and cost:
 
 ## 1. The verdict line
 
-**What it counts: chains, not accounts.** A chain is what a request meets; an account is detail two
-levels down. A count of accounts overstates (three dead accounts in one chain are one problem) and
-understates (one dead account in a one-member chain is an outage).
+**The line names the worst problem; the badge says whether requests are answered all the same.** An account is named
+when it is alone in its state and counted when it is not, and the other problems stand under it. Worst first:
 
-Severity ladder, highest first — the line shows the top rung that has members, and a second clause only
-when it is a *different* kind:
+| state | the line |
+|---|---|
+| an account was refused | `Anthropic work needs signing in` |
+| a pool or a provider has no account that can answer | `xAI cannot answer` |
+| a pool has come to a key behind its subscriptions | `chain/* is billed to the API key personal-api` |
+| an account is past its plan and bills extra | `Anthropic work is on paid extra usage` |
+| an account is at its limit | `Anthropic work is at its limit` |
+| an account is nearly used up | `Anthropic personal is nearly used up` |
+| none of these | `Every account can answer` |
 
-| rung | state | wording |
-|---|---|---|
-| 1 | a chain with no usable member | `2 chains cannot answer` |
-| 2 | accounts needing a sign-in | `1 account needs signing in` |
-| 3 | accounts at a limit, chain still usable | `1 account at the limit` + badge `still serving` |
-| 4 | nothing wrong | `Every chain can answer` + badge `ok` |
+The badge is `unavailable`, `needs sign-in`, `costs extra`, `still serving` or `ok`. It is `costs extra` only when the
+*next* account to answer bills for what a plan would have covered: one further down the order is that account's own row,
+and a key the reader put before every subscription is a choice, not news. An allowance nobody has read yet counts as enough, because the
+token is known to be good; `unknown` is for an account of which not even that is known.
 
-Rules: no number at zero; no adjectives in the sentence (the badge carries the state); the row's action
-is the **fix** for the rung (open the broken chain, or open the account to sign in), with `Refresh
-usage` beside it as the second action. Rung 4 keeps the row (a page that starts blank reads as broken)
-but drops its action to `Refresh usage` only.
+"Next" is where the pool really starts, with the account that answered last (`setPoolCursor` in `src/pool.ts`). It
+stays there until that one fails, so a pool that fell back to an API key goes on being billed after the plan is back.
+The server half of the page runs in the daemon, beside the sessions, and reads and resets it there; a pool in pi's
+terminal keeps a start of its own, which the page cannot see. The line's action is the fix, **Sign in**, where there is one; `Refresh usage` belongs to the page.
 
 ## 2. Heatmap and remembering the view
 
